@@ -1,0 +1,192 @@
+cmake_minimum_required(VERSION 3.15 FATAL_ERROR)
+
+# Dual-mode CMakeLists.txt:
+#   1. Standalone repo mode (default):
+#        cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+#      Uses ./NexusFlow (via add_subdirectory) or find_package(Nexusflow CONFIG).
+#   2. NexusFlow extension mode (mounted at NexusFlow/extensions/gpu):
+#        cmake -S . -B build -DNEXUSFLOW_EXTENSIONS=gpu
+#      Reuses the already-defined Nexusflow::nexusflow target.
+
+if(TARGET nexusflow)
+  set(_NF_GPU_AS_EXTENSION TRUE)
+else()
+  set(_NF_GPU_AS_EXTENSION FALSE)
+  project(NexusflowGpu VERSION 0.1.0 LANGUAGES CXX)
+
+  if(CMAKE_VERSION VERSION_GREATER_EQUAL "4.0" AND NOT DEFINED CMAKE_POLICY_VERSION_MINIMUM)
+    set(CMAKE_POLICY_VERSION_MINIMUM 3.5 CACHE STRING "Compatibility minimum for vendored projects")
+  endif()
+
+  if(NOT DEFINED CMAKE_BUILD_TYPE)
+    set(CMAKE_BUILD_TYPE "Release" CACHE STRING "Build type")
+  endif()
+
+  set(CMAKE_CXX_STANDARD 14)
+  set(CMAKE_CXX_STANDARD_REQUIRED ON)
+  set(CMAKE_CXX_EXTENSIONS OFF)
+endif()
+
+option(NF_GPU_BUILD_TESTS "Build Nexusflow-gpu unit tests" ON)
+option(NF_GPU_BUILD_EXAMPLES "Build Nexusflow-gpu examples" ON)
+option(NF_GPU_BUILD_TOOLS "Build Nexusflow-gpu tools" ON)
+option(NF_GPU_ENABLE_CUDA "Enable CUDA runtime/driver support" OFF)
+option(NF_GPU_ENABLE_TENSORRT "Enable TensorRT inference backend" OFF)
+
+# --- Locate NexusFlow core ---
+if(NOT _NF_GPU_AS_EXTENSION)
+  set(NEXUSFLOW_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/NexusFlow"
+      CACHE PATH "Path to NexusFlow source tree (used if Nexusflow package is not pre-installed)")
+
+  if(EXISTS "${NEXUSFLOW_SOURCE_DIR}/CMakeLists.txt")
+    # Keep core tests/benchmarks/examples off by default in standalone GPU builds;
+    # users can still override -DWITH_TESTING=ON etc. explicitly.
+    if(NOT DEFINED WITH_TESTING)
+      set(WITH_TESTING OFF)
+    endif()
+    if(NOT DEFINED WITH_BENCHMARK)
+      set(WITH_BENCHMARK OFF)
+    endif()
+    if(NOT DEFINED WITH_EXAMPLES)
+      set(WITH_EXAMPLES OFF)
+    endif()
+
+    add_subdirectory("${NEXUSFLOW_SOURCE_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/NexusFlow")
+    set(NEXUSFLOW_ROOT_DIR "${NEXUSFLOW_SOURCE_DIR}")
+  else()
+    find_package(Nexusflow CONFIG REQUIRED)
+  endif()
+endif()
+
+# --- Optional CUDA & TensorRT ---
+if(NF_GPU_ENABLE_TENSORRT AND NOT NF_GPU_ENABLE_CUDA)
+  message(FATAL_ERROR "NF_GPU_ENABLE_TENSORRT requires NF_GPU_ENABLE_CUDA=ON")
+endif()
+
+if(NF_GPU_ENABLE_CUDA)
+  find_package(CUDAToolkit REQUIRED)
+  enable_language(CUDA)
+  set(CMAKE_CUDA_STANDARD 14)
+  set(CMAKE_CUDA_STANDARD_REQUIRED ON)
+  set(CMAKE_CUDA_EXTENSIONS OFF)
+  if(NOT DEFINED CMAKE_CUDA_ARCHITECTURES)
+    if(CMAKE_VERSION VERSION_GREATER_EQUAL "3.24")
+      set(CMAKE_CUDA_ARCHITECTURES native CACHE STRING "CUDA architectures to compile for")
+    else()
+      set(CMAKE_CUDA_ARCHITECTURES 75 CACHE STRING "CUDA architectures to compile for")
+    endif()
+  endif()
+endif()
+
+if(NF_GPU_ENABLE_TENSORRT)
+  set(_NF_DEFAULT_TRT_ROOT "$ENV{TENSORRT_ROOT}")
+  if(NOT _NF_DEFAULT_TRT_ROOT)
+    file(GLOB _NF_LOCAL_TRT_DIRS LIST_DIRECTORIES true "${CMAKE_CURRENT_SOURCE_DIR}/third_party/TensorRT-*")
+    foreach(_dir IN LISTS _NF_LOCAL_TRT_DIRS)
+      if(IS_DIRECTORY "${_dir}" AND EXISTS "${_dir}/include/NvInfer.h")
+        set(_NF_DEFAULT_TRT_ROOT "${_dir}")
+        break()
+      endif()
+    endforeach()
+  endif()
+  set(TENSORRT_ROOT "${_NF_DEFAULT_TRT_ROOT}" CACHE PATH "Root directory of NVIDIA TensorRT SDK")
+  find_path(TENSORRT_INCLUDE_DIR
+    NAMES NvInfer.h
+    HINTS "${TENSORRT_ROOT}/include"
+  )
+  find_library(TENSORRT_LIBRARY
+    NAMES nvinfer_11 nvinfer_10 nvinfer
+    HINTS "${TENSORRT_ROOT}/lib" "${TENSORRT_ROOT}/lib64"
+  )
+  if(NOT TENSORRT_INCLUDE_DIR OR NOT TENSORRT_LIBRARY)
+    message(FATAL_ERROR
+      "TensorRT SDK not found. Set -DTENSORRT_ROOT=<path-to-TensorRT> containing include/NvInfer.h and lib/nvinfer*.lib")
+  endif()
+  message(STATUS "Found TensorRT: ${TENSORRT_LIBRARY} (headers: ${TENSORRT_INCLUDE_DIR})")
+endif()
+
+# --- Library: nexusflow_gpu (Nexusflow::gpu) ---
+set(NF_GPU_SOURCES
+  src/GpuExtension.cpp
+  src/core/GpuBuffer.cpp
+  src/core/GpuDevice.cpp
+  src/core/GpuEvent.cpp
+  src/core/GpuMemoryPool.cpp
+  src/core/GpuStream.cpp
+  src/inference/InferenceEngineFactory.cpp
+  src/inference/MockInferenceEngine.cpp
+  src/inference/TensorRtInferenceEngine.cpp
+  src/modules/GpuBatcherModule.cpp
+  src/modules/GpuInferModule.cpp
+  src/modules/GpuModuleBase.cpp
+  src/modules/GpuPostprocessModule.cpp
+  src/modules/GpuPreprocessModule.cpp
+  src/payload/GpuPayload.cpp
+)
+if(NF_GPU_ENABLE_CUDA)
+  list(APPEND NF_GPU_SOURCES src/cuda/GpuKernels.cu)
+endif()
+
+add_library(nexusflow_gpu STATIC ${NF_GPU_SOURCES})
+add_library(Nexusflow::gpu ALIAS nexusflow_gpu)
+
+target_compile_features(nexusflow_gpu PUBLIC cxx_std_14)
+target_include_directories(nexusflow_gpu
+  PUBLIC
+    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+    $<INSTALL_INTERFACE:include>
+)
+if(TARGET Nexusflow::nexusflow)
+  set(_NF_CORE_TARGET Nexusflow::nexusflow)
+else()
+  set(_NF_CORE_TARGET nexusflow)
+endif()
+
+target_link_libraries(nexusflow_gpu
+  PUBLIC
+    ${_NF_CORE_TARGET}
+)
+
+if(NF_GPU_ENABLE_CUDA)
+  target_compile_definitions(nexusflow_gpu PUBLIC NF_GPU_HAS_CUDA=1)
+  target_link_libraries(nexusflow_gpu PUBLIC CUDA::cudart)
+else()
+  target_compile_definitions(nexusflow_gpu PUBLIC NF_GPU_HAS_CUDA=0)
+endif()
+
+if(NF_GPU_ENABLE_TENSORRT)
+  target_compile_definitions(nexusflow_gpu PUBLIC NF_GPU_HAS_TENSORRT=1)
+  target_include_directories(nexusflow_gpu PRIVATE "${TENSORRT_INCLUDE_DIR}")
+  target_link_libraries(nexusflow_gpu PUBLIC "${TENSORRT_LIBRARY}")
+else()
+  target_compile_definitions(nexusflow_gpu PUBLIC NF_GPU_HAS_TENSORRT=0)
+endif()
+
+include(GNUInstallDirs)
+install(TARGETS nexusflow_gpu
+  ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
+  LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
+  RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
+)
+install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/include/nexusflow_gpu"
+  DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}
+)
+
+# --- Tests ---
+if(NF_GPU_BUILD_TESTS)
+  enable_testing()
+  if(NOT TARGET gtest AND DEFINED NEXUSFLOW_ROOT_DIR AND EXISTS "${NEXUSFLOW_ROOT_DIR}/cmake/3rdparty/gtest.cmake")
+    include("${NEXUSFLOW_ROOT_DIR}/cmake/3rdparty/gtest.cmake")
+  endif()
+  add_subdirectory(tests)
+endif()
+
+# --- Examples ---
+if(NF_GPU_BUILD_EXAMPLES)
+  add_subdirectory(examples)
+endif()
+
+# --- Tools ---
+if(NF_GPU_BUILD_TOOLS)
+  add_subdirectory(tools)
+endif()

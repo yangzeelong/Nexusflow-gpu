@@ -1,0 +1,48 @@
+graph:
+  name: GpuVisionDemoPipeline
+  messageQueueCapacity: 16
+
+  modules:
+    - name: Source
+      class: DemoPassiveSource
+
+    - name: Preprocess
+      class: GpuPreprocessModule
+      config:
+        targetWidth: 64
+        targetHeight: 64
+        swapRB: false
+        scale: 0.0039215686
+
+    - name: Batcher
+      class: GpuBatcherModule
+      config:
+        batchSize: 2
+
+    - name: Infer
+      class: GpuInferModule
+      config:
+        backend: demo_detector
+        batchSize: 2
+
+    - name: Postprocess
+      class: GpuPostprocessModule
+      config:
+        scoreThreshold: 0.5
+        nmsIouThreshold: 0.45
+        maxDetections: 10
+
+    - name: Sink
+      class: DemoDetectionSink
+
+  connections:
+    - from: Source
+      to: Preprocess
+    - from: Preprocess
+      to: Batcher
+    - from: Batcher
+      to: Infer
+    - from: Infer
+      to: Postprocess
+    - from: Postprocess
+      to: Sink
