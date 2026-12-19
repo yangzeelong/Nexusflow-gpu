@@ -1,0 +1,30 @@
+# Build directories
+build/
+build-*/
+out/
+
+# Local third-party SDKs / models
+third_party/
+*.engine
+*.plan
+*.onnx
+*.pt
+
+# IDE & Editor
+.vs/
+.vscode/
+.idea/
+*.user
+*.suo
+*.sln.docstates
+
+# Compiled binaries & artifacts
+*.exe
+*.dll
+*.lib
+*.pdb
+*.obj
+*.o
+*.a
+*.so
+*.dylib

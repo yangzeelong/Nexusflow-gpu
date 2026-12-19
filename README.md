@@ -1,0 +1,123 @@
+# Nexusflow-gpu
+
+基于 [NexusFlow](https://github.com/yangzeelong/NexusFlow) 的 GPU 流水线扩展工程，采用**双模式构建设计**：
+
+1. **独立仓库模式（默认）**：将 `NexusFlow` 作为子目录/Submodule（`NexusFlow/`），互不污染 Git 历史，零冲突同步上游。
+2. **树内扩展模式**：也可直接挂载至 `NexusFlow/extensions/gpu`，通过 `-DNEXUSFLOW_EXTENSIONS=gpu` 构建。
+
+## 目录结构
+
+```text
+Nexusflow-gpu/
+├── NexusFlow/               # 上游 NexusFlow 核心源码（只读上游）
+├── include/nexusflow_gpu/   # 公开头文件
+├── src/                     # GPU 扩展实现（含 src/cuda 内核）
+├── tests/                   # 单元测试（GoogleTest）
+├── examples/                # 示例程序
+├── tools/                   # 工具程序（如 NMS CPU/GPU A/B 基准）
+└── CMakeLists.txt           # 支持独立构建与 extensions 挂载双模式
+```
+
+## 快速构建
+
+```powershell
+# Windows (MSVC)
+cmake -S . -B build -G "Visual Studio 17 2022" -A x64 -DCMAKE_BUILD_TYPE=Release
+cmake --build build --config Release --parallel 16
+.\build\tests\Release\nexusflow_gpu_tests.exe
+```
+
+```bash
+# Linux / WSL2
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build --parallel 16
+./build/tests/nexusflow_gpu_tests
+```
+
+### 可选开关
+
+| 选项 | 默认值 | 说明 |
+| --- | --- | --- |
+| `NF_GPU_ENABLE_CUDA` | `OFF` | 启用 CUDA Toolkit 与 GPU 内核（预处理/后处理解码；默认 `CMAKE_CUDA_ARCHITECTURES=native`，可覆盖） |
+| `NF_GPU_ENABLE_TENSORRT` | `OFF` | 启用 TensorRT 推理后端（依赖 `NF_GPU_ENABLE_CUDA=ON`） |
+| `NF_GPU_BUILD_TESTS` | `ON` | 构建单元测试 `nexusflow_gpu_tests` |
+| `NF_GPU_BUILD_EXAMPLES` | `ON` | 构建示例程序 |
+| `NF_GPU_BUILD_TOOLS` | `ON` | 构建工具程序（`nexusflow_gpu_nms_benchmark`） |
+| `NEXUSFLOW_SOURCE_DIR` | `./NexusFlow` | NexusFlow 源码路径（缺省时回退 `find_package(Nexusflow)`） |
+
+`GpuPostprocessModule` 的 `nmsBackend` 配置项支持 `auto`（默认，大 batch 多类别 YOLOv8 走 GPU，其余走 CPU）、`cpu`、`gpu`。CPU/GPU NMS 对比可运行：
+
+```powershell
+.\build-cuda\tools\Release\nexusflow_gpu_nms_benchmark.exe
+```
+
+## TensorRT 推理后端
+
+### 安装与构建
+
+1. 下载 TensorRT 10.x Windows 包并解压到 `third_party/TensorRT-10.14.1.48`（SDK 体积较大，不纳入版本库）。目录需包含 `include/NvInfer.h`、`lib/nvinfer_10.lib`、`bin/nvinfer_10.dll`，`bin/` 内自带 `trtexec.exe`。
+2. 启用 CUDA + TensorRT 构建：
+
+   ```powershell
+   $env:TENSORRT_ROOT = "C:\Code\Nexusflow-gpu\third_party\TensorRT-10.14.1.48"
+   cmake -S . -B build-trt -G "Visual Studio 17 2022" -A x64 `
+     -DCMAKE_BUILD_TYPE=Release -DNF_GPU_ENABLE_CUDA=ON -DNF_GPU_ENABLE_TENSORRT=ON
+   cmake --build build-trt --config Release --parallel 16
+   ```
+
+CMake 通过 `TENSORRT_ROOT` 定位头文件与 `nvinfer_10.lib`；未找到时直接 `FATAL_ERROR` 提示设置该变量。
+
+3. 运行前把 SDK 的 `bin` 目录加入 `PATH`，否则进程加载 `nvinfer_10.dll` 会失败：
+
+   ```powershell
+   $env:PATH = "$env:TENSORRT_ROOT\bin;$env:PATH"
+   ```
+
+### 测试引擎生成
+
+`third_party/tiny_*.onnx` 是输入 `input:1x3x4x4` 的微模型（静态、动态 batch、双输出三种），用 `trtexec` 生成对应 engine：
+
+```powershell
+$trtexec = "$env:TENSORRT_ROOT\bin\trtexec.exe"
+& $trtexec --onnx=third_party\tiny_static.onnx  --saveEngine=third_party\tiny_static.engine
+& $trtexec --onnx=third_party\tiny_dynamic.onnx --saveEngine=third_party\tiny_dynamic.engine `
+  --minShapes=input:1x3x4x4 --optShapes=input:2x3x4x4 --maxShapes=input:4x3x4x4
+& $trtexec --onnx=third_party\tiny_multi.onnx   --saveEngine=third_party\tiny_multi.engine
+```
+
+### 验证
+
+```powershell
+$env:PATH = "$env:TENSORRT_ROOT\bin;$env:PATH"
+$env:NF_GPU_TENSORRT_ENGINE         = "C:\Code\Nexusflow-gpu\third_party\tiny_static.engine"
+$env:NF_GPU_TENSORRT_DYNAMIC_ENGINE = "C:\Code\Nexusflow-gpu\third_party\tiny_dynamic.engine"
+$env:NF_GPU_TENSORRT_MULTI_ENGINE   = "C:\Code\Nexusflow-gpu\third_party\tiny_multi.engine"
+.\build-trt\tests\Release\nexusflow_gpu_tests.exe
+```
+
+未设置对应环境变量时，TensorRT 用例自动 `GTEST_SKIP`，不影响纯 CPU/CUDA 构建。四个用例覆盖：
+
+| 用例 | 验证点 |
+| --- | --- |
+| `GpuTensorRtTest.StaticEngineRunsAsyncInference` | 静态 engine 异步推理结果与输入 ×2 对齐、`Unload()` 后状态复位 |
+| `GpuTensorRtTest.DynamicBatchEnginePacksInputs` | 动态 batch 把多条 `GpuTensor` 打包成 `2x3x4x4` 输出 |
+| `GpuTensorRtTest.MultiOutputEngineProducesNamedTensors` | 双输出按名称（`mul_out`/`add_out`）分别校验 |
+| `GpuTensorRtTest.GpuInferModulePipelineWithTensorRtBackend` | `GpuInferModule` 以 `backend=tensorrt` 在 Pipeline 中端到端流转 |
+
+参考环境实测：TensorRT 10.14.1.48 + RTX 4070 SUPER，`GpuTensorRtTest` 4/4 通过，全量回归 27 个用例通过。
+
+### CPU/GPU NMS A/B 结论
+
+`scoreThreshold=0.25`、`nmsIouThreshold=0.45`，每配置预热 10 次后取平均；`parity` 为逐框、逐分数与 CPU 结果严格比对：
+
+| config | kept | CPU(ms) | GPU kernel(ms) | GPU e2e(ms) | speedup(e2e) | parity |
+| --- | --- | --- | --- | --- | --- | --- |
+| N=1000 classes=80 maxDet=100 | 100 | 0.0622 | 0.2121 | 0.2631 | 0.24x | OK |
+| N=8400 classes=80 maxDet=100 | 100 | 0.7117 | 0.3241 | 0.4571 | 1.56x | OK |
+| N=8400 classes=1 maxDet=100 | 100 | 2.3660 | 3.2766 | 3.4913 | 0.68x | OK |
+| N=20000 classes=80 maxDet=300 | 300 | 4.3858 | 1.1468 | 1.1396 | 3.85x | OK |
+
+- 四组配置结果与 CPU 完全一致，GPU 解码路径语义正确。
+- GPU 优势随候选量增长：N=20000/80 类达 **3.85x**；N=8400/80 类 kernel 加速 2.20x，但 e2e 只有 1.56x，差额来自 H2D/D2H 拷贝固定开销。
+- N=1000 时 GPU 反而慢约 4 倍，纯 launch + 拷贝开销压过计算量，与 `nmsBackend=auto` 让小 batch 走 CPU 的策略一致。
+- N=8400/classes=1 是唯一计算型负例：单类内 8400 候选做 O(n²) 抑制，CPU 2.37 ms、GPU 3.28 ms，单类大候选集合仍建议走 CPU。
