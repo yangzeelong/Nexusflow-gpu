@@ -1,0 +1,107 @@
+#include <nexusflow_gpu/payload/GpuPayload.hpp>
+
+#include <stdexcept>
+
+namespace nexusflow {
+namespace gpu {
+
+std::size_t DataTypeSizeBytes(DataType dtype) {
+    switch (dtype) {
+        case DataType::kUInt8:
+        case DataType::kInt8:
+            return 1;
+        case DataType::kFloat16:
+            return 2;
+        case DataType::kInt32:
+        case DataType::kFloat32:
+            return 4;
+        case DataType::kUnknown:
+        default:
+            return 0;
+    }
+}
+
+std::size_t GpuTensor::ElementCount() const {
+    if (shape.empty()) {
+        return 0;
+    }
+    std::size_t count = 1;
+    for (std::size_t i = 0; i < shape.size(); ++i) {
+        if (shape[i] <= 0) {
+            return 0;
+        }
+        count *= static_cast<std::size_t>(shape[i]);
+    }
+    return count;
+}
+
+std::size_t GpuTensor::ExpectedBytes() const {
+    return ElementCount() * DataTypeSizeBytes(dtype);
+}
+
+} // namespace gpu
+
+gpu::GpuFrame CloneAble<gpu::GpuFrame>::Clone(const gpu::GpuFrame& src) {
+    gpu::GpuFrame copy;
+    copy.frameId = src.frameId;
+    copy.ptsUs = src.ptsUs;
+    copy.streamId = src.streamId;
+    copy.width = src.width;
+    copy.height = src.height;
+    copy.pitch = src.pitch;
+    copy.format = src.format;
+
+    if (src.readyEvent) {
+        src.readyEvent->Synchronize();
+    }
+    if (src.buffer) {
+        copy.buffer = src.buffer->Clone();
+        if (!copy.buffer) {
+            throw std::runtime_error("CloneAble<GpuFrame>::Clone: failed to clone GpuBuffer");
+        }
+    }
+    return copy;
+}
+
+gpu::GpuTensor CloneAble<gpu::GpuTensor>::Clone(const gpu::GpuTensor& src) {
+    gpu::GpuTensor copy;
+    copy.shape = src.shape;
+    copy.dtype = src.dtype;
+    copy.name = src.name;
+    copy.frameId = src.frameId;
+    copy.streamId = src.streamId;
+
+    if (src.readyEvent) {
+        src.readyEvent->Synchronize();
+    }
+    if (src.buffer) {
+        copy.buffer = src.buffer->Clone();
+        if (!copy.buffer) {
+            throw std::runtime_error("CloneAble<GpuTensor>::Clone: failed to clone GpuBuffer");
+        }
+    }
+    return copy;
+}
+
+gpu::GpuBatch CloneAble<gpu::GpuBatch>::Clone(const gpu::GpuBatch& src) {
+    gpu::GpuBatch copy;
+    copy.batchId = src.batchId;
+
+    if (src.readyEvent) {
+        src.readyEvent->Synchronize();
+    }
+
+    copy.frames.reserve(src.frames.size());
+    for (std::size_t i = 0; i < src.frames.size(); ++i) {
+        copy.frames.push_back(CloneAble<gpu::GpuFrame>::Clone(src.frames[i]));
+    }
+
+    copy.tensors.reserve(src.tensors.size());
+    for (std::size_t i = 0; i < src.tensors.size(); ++i) {
+        copy.tensors.push_back(CloneAble<gpu::GpuTensor>::Clone(src.tensors[i]));
+    }
+
+    return copy;
+}
+
+} // namespace nexusflow

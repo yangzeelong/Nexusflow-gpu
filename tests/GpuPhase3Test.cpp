@@ -1,0 +1,289 @@
+#include <nexusflow/Config.hpp>
+#include <nexusflow/Message.hpp>
+#include <nexusflow/Metrics.hpp>
+#include <nexusflow/ModuleFactory.hpp>
+#include <nexusflow/Pipeline.hpp>
+#include <nexusflow/PipelineBuilder.hpp>
+#include <nexusflow/PipelineContext.hpp>
+#include <nexusflow_gpu/GpuExtension.hpp>
+#include <nexusflow_gpu/core/GpuDevice.hpp>
+#include <nexusflow_gpu/core/GpuMemoryPool.hpp>
+#include <nexusflow_gpu/inference/IInferenceEngine.hpp>
+#include <nexusflow_gpu/modules/GpuBatcherModule.hpp>
+#include <nexusflow_gpu/modules/GpuInferModule.hpp>
+#include <nexusflow_gpu/payload/GpuPayload.hpp>
+
+#include <gtest/gtest.h>
+
+#include <atomic>
+#include <chrono>
+#include <cmath>
+#include <future>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <vector>
+
+namespace {
+
+using namespace nexusflow;
+using namespace nexusflow::gpu;
+
+class PassiveSource : public Module {
+public:
+    explicit PassiveSource(std::string name) : Module(std::move(name)) {}
+    bool IsPassiveSource() const override { return true; }
+    void Process(Message& /*inputMessage*/) override {}
+};
+
+/// Example custom accelerator/NPU backend that multiplies float32 tensors by 2.0f.
+/// Demonstrates how any future NPU runtime (Ascend/RKNN/QNN/etc.) integrates
+/// purely through IInferenceEngine + InferenceEngineFactory.
+class FakeNpuScaleEngine : public IInferenceEngine {
+public:
+    std::string BackendName() const override { return "fake_npu"; }
+
+    ErrorCode Load(const InferenceEngineConfig& config) override {
+        m_deviceId = config.deviceId;
+        m_loaded = true;
+        return ErrorCode::SUCCESS;
+    }
+
+    void Unload() override { m_loaded = false; }
+    bool IsLoaded() const override { return m_loaded; }
+
+    std::vector<TensorBindingSpec> GetInputSpecs() const override { return {}; }
+    std::vector<TensorBindingSpec> GetOutputSpecs() const override { return {}; }
+
+    ErrorCode InferAsync(const std::vector<GpuTensor>& inputs,
+                         std::vector<GpuTensor>& outputs,
+                         GpuStream& stream) override {
+        if (!m_loaded || inputs.empty()) {
+            return ErrorCode::FAILURE;
+        }
+        outputs.clear();
+        for (std::size_t i = 0; i < inputs.size(); ++i) {
+            const auto& in = inputs[i];
+            std::size_t count = in.buffer->SizeBytes() / sizeof(float);
+            std::vector<float> host(count, 0.0f);
+            if (!in.buffer->CopyToHost(host.data(), in.buffer->SizeBytes(), &stream)) {
+                return ErrorCode::FAILURE;
+            }
+            stream.Synchronize();
+            for (std::size_t j = 0; j < count; ++j) {
+                host[j] *= 2.0f;
+            }
+
+            GpuTensor out;
+            out.name = "npu_out";
+            out.shape = in.shape;
+            out.dtype = DataType::kFloat32;
+            out.frameId = in.frameId;
+            out.buffer = GpuBuffer::Allocate(in.buffer->SizeBytes(), m_deviceId, MemoryType::kDevice);
+            if (!out.buffer || !out.buffer->CopyFromHost(host.data(), in.buffer->SizeBytes(), &stream)) {
+                return ErrorCode::FAILURE;
+            }
+            stream.Synchronize();
+            outputs.push_back(std::move(out));
+        }
+        return ErrorCode::SUCCESS;
+    }
+
+private:
+    int m_deviceId = 0;
+    bool m_loaded = false;
+};
+
+class BatchTensorVerifySink : public GpuModuleBase {
+public:
+    BatchTensorVerifySink(std::string name, std::size_t expectedBatches, std::promise<void>& done)
+        : GpuModuleBase(std::move(name)), m_expectedBatches(expectedBatches), m_done(done) {}
+
+    std::vector<float> GetFirstValues() const {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        return m_firstValues;
+    }
+
+protected:
+    void ProcessGpu(Message& inputMessage, GpuStream& stream) override {
+        const auto& batch = inputMessage.Borrow<GpuBatch>();
+        ASSERT_TRUE(WaitInputReady(batch.readyEvent));
+
+        bool finished = false;
+        {
+            std::lock_guard<std::mutex> lock(m_mutex);
+            for (std::size_t i = 0; i < batch.tensors.size(); ++i) {
+                float firstVal = 0.0f;
+                ASSERT_TRUE(batch.tensors[i].buffer->CopyToHost(&firstVal, sizeof(float), &stream));
+                ASSERT_TRUE(stream.Synchronize());
+                m_firstValues.push_back(firstVal);
+            }
+            m_batchesReceived += 1;
+            if (m_batchesReceived == m_expectedBatches) {
+                finished = true;
+            }
+        }
+        if (finished) {
+            m_done.set_value();
+        }
+    }
+
+private:
+    std::size_t m_expectedBatches = 0;
+    std::size_t m_batchesReceived = 0;
+    std::promise<void>& m_done;
+    mutable std::mutex m_mutex;
+    std::vector<float> m_firstValues;
+};
+
+class SingleTensorSink : public GpuModuleBase {
+public:
+    SingleTensorSink(std::string name, std::promise<float>& resultPromise)
+        : GpuModuleBase(std::move(name)), m_resultPromise(resultPromise) {}
+
+protected:
+    void ProcessGpu(Message& inputMessage, GpuStream& stream) override {
+        const auto& tensor = inputMessage.Borrow<GpuTensor>();
+        ASSERT_TRUE(WaitInputReady(tensor.readyEvent));
+        float val = 0.0f;
+        ASSERT_TRUE(tensor.buffer->CopyToHost(&val, sizeof(float), &stream));
+        ASSERT_TRUE(stream.Synchronize());
+        m_resultPromise.set_value(val);
+    }
+
+private:
+    std::promise<float>& m_resultPromise;
+};
+
+TEST(GpuPhase3Test, FactoryRegistersAndCreatesCustomNpuBackend) {
+    RegisterBuiltinGpuModules();
+    auto& factory = InferenceEngineFactory::GetInstance();
+
+    EXPECT_TRUE(factory.HasBackend("mock"));
+    EXPECT_FALSE(factory.HasBackend("nonexistent_npu"));
+    EXPECT_EQ(nullptr, factory.Create("nonexistent_npu"));
+
+    factory.Register("fake_npu", []() {
+        return std::unique_ptr<IInferenceEngine>(new FakeNpuScaleEngine());
+    });
+    EXPECT_TRUE(factory.HasBackend("fake_npu"));
+
+    auto npuEngine = factory.Create("fake_npu");
+    ASSERT_NE(nullptr, npuEngine);
+    EXPECT_EQ("fake_npu", npuEngine->BackendName());
+}
+
+TEST(GpuPhase3Test, BatchedInferPipelineWithMockBackend) {
+    if (GpuDevice::GetDeviceCount() == 0) {
+        GTEST_SKIP() << "No GPU device available on this host";
+    }
+
+    RegisterBuiltinGpuModules();
+
+    Config batchCfg;
+    batchCfg.Add("batchSize", 3);
+    auto batcher = ModuleFactory::GetInstance().CreateModule("GpuBatcherModule", "batcher", batchCfg);
+    ASSERT_NE(nullptr, batcher);
+
+    Config inferCfg;
+    inferCfg.Add("backend", std::string("mock"));
+    inferCfg.Add("batchSize", 3);
+    auto infer = ModuleFactory::GetInstance().CreateModule("GpuInferModule", "infer", inferCfg);
+    ASSERT_NE(nullptr, infer);
+
+    std::promise<void> done;
+    auto future = done.get_future();
+
+    auto src = std::make_shared<PassiveSource>("src");
+    auto sink = std::make_shared<BatchTensorVerifySink>("sink", 2, done);
+
+    PipelineBuilder builder;
+    builder.AddModules(src, batcher, infer, sink)
+        .Connect(src, batcher)
+        .Connect(batcher, infer)
+        .Connect(infer, sink);
+    auto pipeline = builder.Build(16);
+    ASSERT_NE(nullptr, pipeline);
+    ASSERT_EQ(ErrorCode::SUCCESS, pipeline->Init());
+    ASSERT_EQ(ErrorCode::SUCCESS, pipeline->Start());
+
+    GpuMemoryPool pool(0);
+    for (int i = 1; i <= 5; ++i) {
+        GpuTensor t;
+        t.name = "input";
+        t.shape = {1, 4};
+        t.dtype = DataType::kFloat32;
+        t.frameId = static_cast<std::uint64_t>(i);
+        t.buffer = pool.Acquire(4 * sizeof(float), MemoryType::kDevice);
+        ASSERT_NE(nullptr, t.buffer);
+        std::vector<float> vals(4, static_cast<float>(i * 10));
+        ASSERT_TRUE(t.buffer->CopyFromHost(vals.data(), vals.size() * sizeof(float)));
+        ASSERT_EQ(PushResult::kOk, pipeline->Push("src", MakeMessage(std::move(t))));
+    }
+    ASSERT_EQ(PushResult::kOk, pipeline->Push("src", MakeMessage(GpuFlushSignal{1})));
+
+    ASSERT_EQ(std::future_status::ready, future.wait_for(std::chrono::seconds(5)));
+    ASSERT_EQ(ErrorCode::SUCCESS, pipeline->Stop());
+
+    auto ctx = pipeline->GetContext();
+    ASSERT_NE(nullptr, ctx);
+
+    CounterSnapshot inferCalls;
+    CounterSnapshot inferItems;
+    Summary inferMs;
+    ASSERT_TRUE(ctx->GetMetrics().GetCounter("infer.inferCallsTotal", inferCalls));
+    ASSERT_TRUE(ctx->GetMetrics().GetCounter("infer.inferItemsTotal", inferItems));
+    ASSERT_TRUE(ctx->GetMetrics().GetSummary("infer.inferMs", inferMs));
+    EXPECT_EQ(2u, inferCalls.total);
+    EXPECT_EQ(5u, inferItems.total);
+    EXPECT_EQ(5u, inferMs.itemsTotal);
+
+    ASSERT_EQ(ErrorCode::SUCCESS, pipeline->DeInit());
+
+    auto values = sink->GetFirstValues();
+    ASSERT_EQ(5u, values.size());
+    for (int i = 0; i < 5; ++i) {
+        EXPECT_FLOAT_EQ(static_cast<float>((i + 1) * 10), values[i]);
+    }
+
+    auto poolStats = pool.GetStats();
+    EXPECT_EQ(0u, poolStats.inUseBuffers);
+}
+
+TEST(GpuPhase3Test, CustomNpuEnginePlugsIntoGpuInferModule) {
+    if (GpuDevice::GetDeviceCount() == 0) {
+        GTEST_SKIP() << "No GPU device available on this host";
+    }
+
+    std::promise<float> resultPromise;
+    auto resultFuture = resultPromise.get_future();
+
+    auto src = std::make_shared<PassiveSource>("src");
+    auto infer = std::make_shared<GpuInferModule>("npu_infer");
+    infer->SetEngine(std::unique_ptr<IInferenceEngine>(new FakeNpuScaleEngine()));
+    auto sink = std::make_shared<SingleTensorSink>("sink", resultPromise);
+
+    PipelineBuilder builder;
+    builder.AddModules(src, infer, sink).Connect(src, infer).Connect(infer, sink);
+    auto pipeline = builder.Build(8);
+    ASSERT_NE(nullptr, pipeline);
+    ASSERT_EQ(ErrorCode::SUCCESS, pipeline->Init());
+    ASSERT_EQ(ErrorCode::SUCCESS, pipeline->Start());
+
+    GpuTensor t;
+    t.shape = {1, 2};
+    t.dtype = DataType::kFloat32;
+    t.buffer = GpuBuffer::Allocate(2 * sizeof(float), 0, MemoryType::kDevice);
+    ASSERT_NE(nullptr, t.buffer);
+    float inputData[2] = {3.5f, 7.0f};
+    ASSERT_TRUE(t.buffer->CopyFromHost(inputData, sizeof(inputData)));
+
+    ASSERT_EQ(PushResult::kOk, pipeline->Push("src", MakeMessage(std::move(t))));
+    ASSERT_EQ(std::future_status::ready, resultFuture.wait_for(std::chrono::seconds(5)));
+    EXPECT_FLOAT_EQ(7.0f, resultFuture.get());
+
+    ASSERT_EQ(ErrorCode::SUCCESS, pipeline->Stop());
+    ASSERT_EQ(ErrorCode::SUCCESS, pipeline->DeInit());
+}
+
+} // namespace

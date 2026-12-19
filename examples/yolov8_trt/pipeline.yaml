@@ -1,0 +1,44 @@
+graph:
+  name: YoloV8TensorRtPipeline
+  messageQueueCapacity: 16
+
+  modules:
+    - name: Source
+      class: YoloPassiveSource
+
+    - name: Preprocess
+      class: GpuPreprocessModule
+      config:
+        targetWidth: 640
+        targetHeight: 640
+        swapRB: false
+        scale: 0.0039215686
+        outputName: images
+
+    - name: Infer
+      class: GpuInferModule
+      config:
+        backend: tensorrt
+        modelPath: third_party/yolov8n.engine
+        batchSize: 1
+
+    - name: Postprocess
+      class: GpuPostprocessModule
+      config:
+        format: yolov8
+        scoreThreshold: 0.25
+        nmsIouThreshold: 0.45
+        maxDetections: 100
+
+    - name: Sink
+      class: YoloDetectionSink
+
+  connections:
+    - from: Source
+      to: Preprocess
+    - from: Preprocess
+      to: Infer
+    - from: Infer
+      to: Postprocess
+    - from: Postprocess
+      to: Sink
