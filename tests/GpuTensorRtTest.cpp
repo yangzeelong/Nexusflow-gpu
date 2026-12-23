@@ -176,6 +176,59 @@ TEST(GpuTensorRtTest, DynamicBatchEnginePacksInputs) {
     }
 }
 
+TEST(GpuTensorRtTest, RejectsInputShapeBufferMismatch) {
+    const std::string enginePath = GetEnginePathFromEnv("NF_GPU_TENSORRT_DYNAMIC_ENGINE");
+    if (enginePath.empty()) {
+        GTEST_SKIP() << "NF_GPU_TENSORRT_DYNAMIC_ENGINE not set";
+    }
+    if (GpuDevice::GetDeviceCount() == 0) {
+        GTEST_SKIP() << "No GPU device available on this host";
+    }
+
+    TensorRtInferenceEngine engine;
+    InferenceEngineConfig config;
+    config.modelPath = enginePath;
+    config.deviceId = 0;
+    config.maxBatchSize = 4;
+    ASSERT_EQ(ErrorCode::SUCCESS, engine.Load(config));
+
+    auto stream = GpuStream::Create(0);
+    ASSERT_NE(nullptr, stream);
+
+    // Shape declares 1x3x4x4 (48 floats) while the buffer only holds 24 floats.
+    std::vector<float> shortValues(24, 1.0f);
+    GpuTensor mismatched = MakeTensor({1, 3, 4, 4}, shortValues, 41);
+    ASSERT_NE(nullptr, mismatched.buffer);
+    ASSERT_EQ(24u * sizeof(float), mismatched.buffer->SizeBytes());
+
+    auto makeSentinel = []() {
+        GpuTensor sentinel;
+        sentinel.name = "sentinel";
+        sentinel.shape = {1};
+        sentinel.dtype = DataType::kFloat32;
+        sentinel.buffer = GpuBuffer::Allocate(sizeof(float), 0, MemoryType::kDevice);
+        return sentinel;
+    };
+
+    std::vector<GpuTensor> outputs;
+    outputs.push_back(makeSentinel());
+    ASSERT_NE(nullptr, outputs.back().buffer);
+    EXPECT_EQ(ErrorCode::FAILURE, engine.InferAsync({mismatched}, outputs, *stream));
+    ASSERT_EQ(1u, outputs.size());
+    EXPECT_EQ("sentinel", outputs[0].name);
+
+    // Batched packing mode must reject an undersized item as well.
+    std::vector<float> fullValues(48, 2.0f);
+    GpuTensor valid = MakeTensor({1, 3, 4, 4}, fullValues, 42);
+    ASSERT_NE(nullptr, valid.buffer);
+    outputs.clear();
+    outputs.push_back(makeSentinel());
+    ASSERT_NE(nullptr, outputs.back().buffer);
+    EXPECT_EQ(ErrorCode::FAILURE, engine.InferAsync({valid, mismatched}, outputs, *stream));
+    ASSERT_EQ(1u, outputs.size());
+    EXPECT_EQ("sentinel", outputs[0].name);
+}
+
 TEST(GpuTensorRtTest, MultiOutputEngineProducesNamedTensors) {
     const std::string enginePath = GetEnginePathFromEnv("NF_GPU_TENSORRT_MULTI_ENGINE");
     if (enginePath.empty()) {

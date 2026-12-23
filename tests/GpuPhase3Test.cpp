@@ -22,6 +22,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -136,6 +137,23 @@ private:
     std::vector<float> m_firstValues;
 };
 
+class BatchCountingSink : public GpuModuleBase {
+public:
+    explicit BatchCountingSink(std::string name) : GpuModuleBase(std::move(name)) {}
+
+    std::size_t BatchCount() const { return m_batches.load(); }
+
+protected:
+    void ProcessGpu(Message& inputMessage, GpuStream& /*stream*/) override {
+        if (inputMessage.HasType<GpuBatch>()) {
+            m_batches.fetch_add(1);
+        }
+    }
+
+private:
+    std::atomic<std::size_t> m_batches{0};
+};
+
 class SingleTensorSink : public GpuModuleBase {
 public:
     SingleTensorSink(std::string name, std::promise<float>& resultPromise)
@@ -248,6 +266,70 @@ TEST(GpuPhase3Test, BatchedInferPipelineWithMockBackend) {
 
     auto poolStats = pool.GetStats();
     EXPECT_EQ(0u, poolStats.inUseBuffers);
+}
+
+TEST(GpuPhase3Test, DeInitReportsDroppedBufferedItems) {
+    if (GpuDevice::GetDeviceCount() == 0) {
+        GTEST_SKIP() << "No GPU device available on this host";
+    }
+
+    RegisterBuiltinGpuModules();
+
+    Config batchCfg;
+    batchCfg.Add("batchSize", 3);
+    auto batcher = ModuleFactory::GetInstance().CreateModule("GpuBatcherModule", "batcher", batchCfg);
+    ASSERT_NE(nullptr, batcher);
+
+    auto src = std::make_shared<PassiveSource>("src");
+    auto sink = std::make_shared<BatchCountingSink>("sink");
+
+    PipelineBuilder builder;
+    builder.AddModules(src, batcher, sink)
+        .Connect(src, batcher)
+        .Connect(batcher, sink);
+    auto pipeline = builder.Build(16);
+    ASSERT_NE(nullptr, pipeline);
+    ASSERT_EQ(ErrorCode::SUCCESS, pipeline->Init());
+    ASSERT_EQ(ErrorCode::SUCCESS, pipeline->Start());
+
+    auto ctx = pipeline->GetContext();
+    ASSERT_NE(nullptr, ctx);
+
+    GpuMemoryPool pool(0);
+    GpuTensor t;
+    t.name = "input";
+    t.shape = {1, 4};
+    t.dtype = DataType::kFloat32;
+    t.frameId = 1;
+    t.buffer = pool.Acquire(4 * sizeof(float), MemoryType::kDevice);
+    ASSERT_NE(nullptr, t.buffer);
+    std::vector<float> vals(4, 1.0f);
+    ASSERT_TRUE(t.buffer->CopyFromHost(vals.data(), vals.size() * sizeof(float)));
+    ASSERT_EQ(PushResult::kOk, pipeline->Push("src", MakeMessage(std::move(t))));
+
+    // No GpuFlushSignal is sent and batchSize is 3, so the batcher produces no
+    // output. Poll its process counter until the single message has been
+    // consumed into the pending buffer before stopping.
+    bool processed = false;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (std::chrono::steady_clock::now() < deadline) {
+        CounterSnapshot processCount;
+        if (ctx->GetMetrics().GetCounter("batcher.gpuProcessTotal", processCount) &&
+            processCount.total >= 1) {
+            processed = true;
+            break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    ASSERT_TRUE(processed);
+
+    ASSERT_EQ(ErrorCode::SUCCESS, pipeline->Stop());
+    ASSERT_EQ(ErrorCode::SUCCESS, pipeline->DeInit());
+
+    CounterSnapshot dropped;
+    ASSERT_TRUE(ctx->GetMetrics().GetCounter("batcher.droppedItemsTotal", dropped));
+    EXPECT_EQ(1u, dropped.total);
+    EXPECT_EQ(0u, sink->BatchCount());
 }
 
 TEST(GpuPhase3Test, CustomNpuEnginePlugsIntoGpuInferModule) {

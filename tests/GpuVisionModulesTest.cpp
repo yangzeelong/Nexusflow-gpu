@@ -207,7 +207,7 @@ void RunPreprocessCase(int srcWidth,
 void RunXyxy6Postprocess(const std::vector<float>& rows,
                          const std::vector<std::int64_t>& shape,
                          FrameDetections& outDetections,
-                         const std::string& nmsBackend = "auto") {
+                         const std::string& nmsBackend = "cpu") {
     Config cfg;
     cfg.Add("format", std::string("xyxy6"));
     cfg.Add("scoreThreshold", 0.5f);
@@ -252,7 +252,7 @@ void RunXyxy6Postprocess(const std::vector<float>& rows,
 void RunYoloV8Postprocess(const std::vector<float>& data,
                           const std::vector<std::int64_t>& shape,
                           DetectionBatch& outBatch,
-                          const std::string& nmsBackend = "auto") {
+                          const std::string& nmsBackend = "cpu") {
     Config cfg;
     cfg.Add("format", std::string("yolov8"));
     cfg.Add("scoreThreshold", 0.5f);
@@ -555,12 +555,9 @@ TEST(GpuVisionModulesTest, PostprocessNmsBackendModesProduceSameDetections) {
     };
     FrameDetections xyxyCpu;
     FrameDetections xyxyGpu;
-    FrameDetections xyxyAuto;
     RunXyxy6Postprocess(xyxyRows, {3, 6}, xyxyCpu, "cpu");
     RunXyxy6Postprocess(xyxyRows, {3, 6}, xyxyGpu, "gpu");
-    RunXyxy6Postprocess(xyxyRows, {3, 6}, xyxyAuto, "auto");
     EXPECT_TRUE(sameDetections(xyxyCpu.detections, xyxyGpu.detections));
-    EXPECT_TRUE(sameDetections(xyxyCpu.detections, xyxyAuto.detections));
     EXPECT_EQ(2u, xyxyCpu.detections.size());
 
     const std::size_t yoloBatchSize = 2;
@@ -588,18 +585,116 @@ TEST(GpuVisionModulesTest, PostprocessNmsBackendModesProduceSameDetections) {
         static_cast<std::int64_t>(numAnchors)};
     DetectionBatch yoloCpu;
     DetectionBatch yoloGpu;
-    DetectionBatch yoloAuto;
     RunYoloV8Postprocess(yoloData, yoloShape, yoloCpu, "cpu");
     RunYoloV8Postprocess(yoloData, yoloShape, yoloGpu, "gpu");
-    RunYoloV8Postprocess(yoloData, yoloShape, yoloAuto, "auto");
     ASSERT_EQ(yoloBatchSize, yoloCpu.items.size());
     ASSERT_EQ(yoloBatchSize, yoloGpu.items.size());
-    ASSERT_EQ(yoloBatchSize, yoloAuto.items.size());
     for (std::size_t b = 0; b < yoloBatchSize; ++b) {
         EXPECT_TRUE(sameDetections(yoloCpu.items[b].detections, yoloGpu.items[b].detections));
-        EXPECT_TRUE(sameDetections(yoloCpu.items[b].detections, yoloAuto.items[b].detections));
         ASSERT_EQ(1u, yoloCpu.items[b].detections.size());
     }
+}
+
+TEST(GpuVisionModulesTest, PostprocessYoloV8GpuAndCpuMatchOnLargeTensor) {
+    if (GpuDevice::GetDeviceCount() == 0) {
+        GTEST_SKIP() << "No GPU device available on this host";
+    }
+
+    // batchSize must be > 1 so the module emits DetectionBatch (batch == 1
+    // emits FrameDetections).
+    const std::size_t batchSize = 2;
+    const std::size_t channels = 20;    // 4 box + 16 classes
+    const std::size_t numAnchors = 25000;
+    std::vector<float> data(batchSize * channels * numAnchors, 0.0f);
+
+    auto setAnchor = [&](std::size_t b, std::size_t a, std::size_t cls,
+                         float cx, float cy, float w, float h, float score) {
+        float* base = data.data() + b * channels * numAnchors;
+        base[0u * numAnchors + a] = cx;
+        base[1u * numAnchors + a] = cy;
+        base[2u * numAnchors + a] = w;
+        base[3u * numAnchors + a] = h;
+        base[(4u + cls) * numAnchors + a] = score;
+    };
+
+    // Each batch: anchor 0 (class 0) wins; anchor 1 overlaps with class 0 and is
+    // suppressed; anchor 2 is the same box as anchor 1 but class 1 and is kept;
+    // the last anchor is a distant class-15 detection.
+    setAnchor(0u, 0u, 0u, 10.0f, 10.0f, 4.0f, 4.0f, 0.90f);
+    setAnchor(0u, 1u, 0u, 10.5f, 10.5f, 4.0f, 4.0f, 0.80f);
+    setAnchor(0u, 2u, 1u, 10.5f, 10.5f, 4.0f, 4.0f, 0.85f);
+    setAnchor(0u, numAnchors - 1u, 15u, 100.0f, 100.0f, 20.0f, 10.0f, 0.70f);
+
+    setAnchor(1u, 0u, 0u, 30.0f, 30.0f, 6.0f, 6.0f, 0.95f);
+    setAnchor(1u, 1u, 0u, 30.5f, 30.5f, 6.0f, 6.0f, 0.85f);
+    setAnchor(1u, 2u, 1u, 30.5f, 30.5f, 6.0f, 6.0f, 0.80f);
+    setAnchor(1u, numAnchors - 1u, 15u, 200.0f, 200.0f, 10.0f, 20.0f, 0.75f);
+
+    const std::vector<std::int64_t> shape = {
+        static_cast<std::int64_t>(batchSize),
+        static_cast<std::int64_t>(channels),
+        static_cast<std::int64_t>(numAnchors)};
+    DetectionBatch cpuBatch;
+    DetectionBatch gpuBatch;
+    RunYoloV8Postprocess(data, shape, cpuBatch, "cpu");
+    RunYoloV8Postprocess(data, shape, gpuBatch, "gpu");
+
+    ASSERT_EQ(batchSize, cpuBatch.items.size());
+    ASSERT_EQ(batchSize, gpuBatch.items.size());
+    for (std::size_t b = 0; b < batchSize; ++b) {
+        EXPECT_EQ(100u + b, cpuBatch.items[b].frameId);
+        EXPECT_EQ(100u + b, gpuBatch.items[b].frameId);
+        ASSERT_EQ(3u, cpuBatch.items[b].detections.size());
+        ASSERT_EQ(cpuBatch.items[b].detections.size(), gpuBatch.items[b].detections.size());
+        for (std::size_t i = 0; i < cpuBatch.items[b].detections.size(); ++i) {
+            const Detection& cpuDet = cpuBatch.items[b].detections[i];
+            const Detection& gpuDet = gpuBatch.items[b].detections[i];
+            EXPECT_EQ(cpuDet.classId, gpuDet.classId);
+            EXPECT_FLOAT_EQ(cpuDet.score, gpuDet.score);
+            EXPECT_FLOAT_EQ(cpuDet.box.x1, gpuDet.box.x1);
+            EXPECT_FLOAT_EQ(cpuDet.box.y1, gpuDet.box.y1);
+            EXPECT_FLOAT_EQ(cpuDet.box.x2, gpuDet.box.x2);
+            EXPECT_FLOAT_EQ(cpuDet.box.y2, gpuDet.box.y2);
+        }
+    }
+
+    // Batch 0 expected detections (NMS-suppressed anchor omitted).
+    ASSERT_EQ(3u, cpuBatch.items[0].detections.size());
+    EXPECT_EQ(0, cpuBatch.items[0].detections[0].classId);
+    EXPECT_FLOAT_EQ(0.90f, cpuBatch.items[0].detections[0].score);
+    EXPECT_FLOAT_EQ(8.0f, cpuBatch.items[0].detections[0].box.x1);
+    EXPECT_FLOAT_EQ(8.0f, cpuBatch.items[0].detections[0].box.y1);
+    EXPECT_FLOAT_EQ(12.0f, cpuBatch.items[0].detections[0].box.x2);
+    EXPECT_FLOAT_EQ(12.0f, cpuBatch.items[0].detections[0].box.y2);
+    EXPECT_EQ(1, cpuBatch.items[0].detections[1].classId);
+    EXPECT_FLOAT_EQ(0.85f, cpuBatch.items[0].detections[1].score);
+    EXPECT_FLOAT_EQ(8.5f, cpuBatch.items[0].detections[1].box.x1);
+    EXPECT_FLOAT_EQ(12.5f, cpuBatch.items[0].detections[1].box.x2);
+    EXPECT_EQ(15, cpuBatch.items[0].detections[2].classId);
+    EXPECT_FLOAT_EQ(0.70f, cpuBatch.items[0].detections[2].score);
+    EXPECT_FLOAT_EQ(90.0f, cpuBatch.items[0].detections[2].box.x1);
+    EXPECT_FLOAT_EQ(95.0f, cpuBatch.items[0].detections[2].box.y1);
+    EXPECT_FLOAT_EQ(110.0f, cpuBatch.items[0].detections[2].box.x2);
+    EXPECT_FLOAT_EQ(105.0f, cpuBatch.items[0].detections[2].box.y2);
+
+    // Batch 1 expected detections.
+    ASSERT_EQ(3u, cpuBatch.items[1].detections.size());
+    EXPECT_EQ(0, cpuBatch.items[1].detections[0].classId);
+    EXPECT_FLOAT_EQ(0.95f, cpuBatch.items[1].detections[0].score);
+    EXPECT_FLOAT_EQ(27.0f, cpuBatch.items[1].detections[0].box.x1);
+    EXPECT_FLOAT_EQ(27.0f, cpuBatch.items[1].detections[0].box.y1);
+    EXPECT_FLOAT_EQ(33.0f, cpuBatch.items[1].detections[0].box.x2);
+    EXPECT_FLOAT_EQ(33.0f, cpuBatch.items[1].detections[0].box.y2);
+    EXPECT_EQ(1, cpuBatch.items[1].detections[1].classId);
+    EXPECT_FLOAT_EQ(0.80f, cpuBatch.items[1].detections[1].score);
+    EXPECT_FLOAT_EQ(27.5f, cpuBatch.items[1].detections[1].box.x1);
+    EXPECT_FLOAT_EQ(33.5f, cpuBatch.items[1].detections[1].box.x2);
+    EXPECT_EQ(15, cpuBatch.items[1].detections[2].classId);
+    EXPECT_FLOAT_EQ(0.75f, cpuBatch.items[1].detections[2].score);
+    EXPECT_FLOAT_EQ(195.0f, cpuBatch.items[1].detections[2].box.x1);
+    EXPECT_FLOAT_EQ(190.0f, cpuBatch.items[1].detections[2].box.y1);
+    EXPECT_FLOAT_EQ(205.0f, cpuBatch.items[1].detections[2].box.x2);
+    EXPECT_FLOAT_EQ(210.0f, cpuBatch.items[1].detections[2].box.y2);
 }
 
 TEST(GpuVisionModulesTest, SupportsMaxBatchSizeAliasAndMixedBatchSize) {

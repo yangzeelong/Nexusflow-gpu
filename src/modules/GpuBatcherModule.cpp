@@ -11,7 +11,8 @@ GpuBatcherModule::GpuBatcherModule(std::string name, std::size_t maxBatchSize, i
     : GpuModuleBase(std::move(name), defaultDeviceId),
       m_maxBatchSize(maxBatchSize),
       m_metricBatchesTotal(GetModuleName() + ".batchesEmittedTotal"),
-      m_metricItemsTotal(GetModuleName() + ".batchedItemsTotal") {}
+      m_metricItemsTotal(GetModuleName() + ".batchedItemsTotal"),
+      m_metricDroppedItemsTotal(GetModuleName() + ".droppedItemsTotal") {}
 
 ErrorCode GpuBatcherModule::Configure(const Config& config) {
     ErrorCode baseCode = GpuModuleBase::Configure(config);
@@ -33,6 +34,16 @@ ErrorCode GpuBatcherModule::Configure(const Config& config) {
 }
 
 ErrorCode GpuBatcherModule::OnGpuDeInit() {
+    const std::size_t pendingCount = m_pendingFrames.size() + m_pendingTensors.size();
+    if (pendingCount > 0) {
+        LOG_WARN("GpuBatcherModule '{}': discarding {} buffered item(s) that were never flushed on deinit",
+                 GetModuleName(), pendingCount);
+        auto ctx = GetContext();
+        if (ctx) {
+            ctx->GetMetrics().IncrementCounter(m_metricDroppedItemsTotal,
+                                               static_cast<std::uint64_t>(pendingCount));
+        }
+    }
     m_pendingFrames.clear();
     m_pendingTensors.clear();
     return ErrorCode::SUCCESS;

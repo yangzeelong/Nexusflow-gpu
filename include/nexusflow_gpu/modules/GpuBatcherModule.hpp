@@ -24,6 +24,11 @@ namespace gpu {
 /// - `GpuFrame`: waits on `readyEvent`, buffers until `maxBatchSize`, then emits one `GpuBatch`.
 /// - `GpuTensor`: waits on `readyEvent`, buffers until `maxBatchSize`, then emits one `GpuBatch`.
 /// - `GpuFlushSignal`: immediately emits any buffered frames/tensors as a partial `GpuBatch`.
+///
+/// A partial (not yet full) batch is only emitted in response to `GpuFlushSignal`;
+/// the module never flushes on its own. When the module is stopped/de-initialized,
+/// any frames/tensors still buffered are discarded: a warning is logged and the
+/// dropped count is reported as `<moduleName>.droppedItemsTotal`.
 class GpuBatcherModule : public GpuModuleBase {
 public:
     explicit GpuBatcherModule(std::string name, std::size_t maxBatchSize = 4, int defaultDeviceId = 0);
@@ -48,6 +53,7 @@ private:
 
     std::string m_metricBatchesTotal;
     std::string m_metricItemsTotal;
+    std::string m_metricDroppedItemsTotal;
 };
 
 } // namespace gpu

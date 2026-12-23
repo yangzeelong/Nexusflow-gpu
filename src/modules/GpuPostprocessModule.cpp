@@ -75,7 +75,7 @@ ErrorCode GpuPostprocessModule::Configure(const Config& config) {
     int maxDet = config.GetValueOrDefault<int>("maxDetections", static_cast<int>(m_maxDetections));
     if (maxDet <= 0 || m_nmsIouThreshold < 0.0f || m_nmsIouThreshold > 1.0f ||
         (m_format != "xyxy6" && m_format != "yolov8") ||
-        (m_nmsBackend != "auto" && m_nmsBackend != "cpu" && m_nmsBackend != "gpu")) {
+        (m_nmsBackend != "cpu" && m_nmsBackend != "gpu")) {
         LOG_ERROR("GpuPostprocessModule '{}': invalid config (format='{}', nmsIou={}, maxDetections={}, nmsBackend='{}')",
                   GetModuleName(), m_format, m_nmsIouThreshold, maxDet, m_nmsBackend);
         return ErrorCode::FAILURE;
@@ -84,32 +84,10 @@ ErrorCode GpuPostprocessModule::Configure(const Config& config) {
     return ErrorCode::SUCCESS;
 }
 
-bool GpuPostprocessModule::ShouldUseGpuNms(bool isYolo,
-                                           std::size_t batchSize,
-                                           std::size_t channels,
-                                           std::size_t numAnchors,
-                                           std::size_t numRows) const {
+bool GpuPostprocessModule::ShouldUseGpuNms() const {
 #if NF_GPU_HAS_CUDA
-    if (m_nmsBackend == "cpu") {
-        return false;
-    }
-    if (m_nmsBackend == "gpu") {
-        return true;
-    }
-    if (!isYolo) {
-        // xyxy6 has no known class count up front; the CPU path is typically
-        // faster for its small candidate tables.
-        return false;
-    }
-    const std::size_t numClasses = channels > 4 ? channels - 4 : 0;
-    const std::size_t workEstimate = batchSize * numAnchors * m_maxDetections;
-    return numClasses >= 16 && workEstimate >= 2000000u;
+    return m_nmsBackend == "gpu";
 #else
-    (void)isYolo;
-    (void)batchSize;
-    (void)channels;
-    (void)numAnchors;
-    (void)numRows;
     return false;
 #endif
 }
@@ -207,7 +185,7 @@ FrameDetections GpuPostprocessModule::DecodeTensor(const GpuTensor& tensor, GpuS
 
 #if NF_GPU_HAS_CUDA
     if (tensor.buffer->Type() == MemoryType::kDevice && m_scratchPool) {
-        const bool useGpuNms = ShouldUseGpuNms(false, 1, 0, 0, numRows);
+        const bool useGpuNms = ShouldUseGpuNms();
         auto countBuf = m_scratchPool->Acquire(sizeof(unsigned int), MemoryType::kDevice);
         auto candidateBuf = m_scratchPool->Acquire(requiredBytes, MemoryType::kDevice);
         if (!countBuf || !candidateBuf ||
@@ -378,7 +356,7 @@ std::vector<FrameDetections> GpuPostprocessModule::DecodeYoloV8Tensor(const GpuT
 
 #if NF_GPU_HAS_CUDA
     if (tensor.buffer->Type() == MemoryType::kDevice && m_scratchPool) {
-        const bool useGpuNms = ShouldUseGpuNms(true, batchSize, channels, numAnchors, 0);
+        const bool useGpuNms = ShouldUseGpuNms();
         const std::size_t countsBytes = batchSize * sizeof(unsigned int);
         const std::size_t candidatesBytes = batchSize * numAnchors * 6u * sizeof(float);
         auto countsBuf = m_scratchPool->Acquire(countsBytes, MemoryType::kDevice);

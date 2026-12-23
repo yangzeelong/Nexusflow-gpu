@@ -130,4 +130,82 @@ $env:PATH = "$PWD\third_party\TensorRT-10.14.1.48\bin;$env:PATH"
 2. **显存换并行（可通过队列深度调节）**：直连模式同时只有 1 帧在飞（峰值 7~11 MiB），NexusFlow 默认配置 `messageQueueCapacity: 16` 允许最多 16 帧在队列中缓冲（1080p 峰值 108 MiB）；若需压低显存，只需在 YAML 中把 `messageQueueCapacity` 调小（如 `2`~`4`）即可。
 3. **复杂图收益会更大**：当前测试只有单个轻量检测模型；当流水线扩展为「视频硬解 + 多阶段级联推理（如 detect → pose / track）+ 扇出多分支」时，NexusFlow 的多流/多线程重叠收益与声明式编排优势会进一步放大。
 
+---
+
+## 4. CPU/GPU NMS A/B
+
+数据来源：README 实测记录与 [tools/nms_ab_benchmark.cpp](../tools/nms_ab_benchmark.cpp)。
+
+`scoreThreshold=0.25`、`nmsIouThreshold=0.45`，每配置预热 10 次后取平均；`parity` 为逐框、逐分数与 CPU 结果严格比对：
+
+| config | kept | CPU(ms) | GPU kernel(ms) | GPU e2e(ms) | speedup(e2e) | parity |
+| --- | --- | --- | --- | --- | --- | --- |
+| N=1000 classes=80 maxDet=100 | 100 | 0.0622 | 0.2121 | 0.2631 | 0.24x | OK |
+| N=8400 classes=80 maxDet=100 | 100 | 0.7117 | 0.3241 | 0.4571 | 1.56x | OK |
+| N=8400 classes=1 maxDet=100 | 100 | 2.3660 | 3.2766 | 3.4913 | 0.68x | OK |
+| N=20000 classes=80 maxDet=300 | 300 | 4.3858 | 1.1468 | 1.1396 | 3.85x | OK |
+
+复现命令：
+
+```powershell
+.\build-cuda\tools\Release\nexusflow_gpu_nms_benchmark.exe
+```
+
+- 四组配置结果与 CPU 完全一致，GPU 解码路径语义正确。
+- GPU 优势随候选量增长：N=20000/80 类达 **3.85x**；N=8400/80 类 kernel 加速 2.20x，但 e2e 只有 1.56x，差额来自 H2D/D2H 拷贝固定开销。
+- N=1000 时 GPU 反而慢约 4 倍，纯 launch + 拷贝开销压过计算量，该场景保持默认 `nmsBackend: cpu` 即可。
+- N=8400/classes=1 是唯一计算型负例：单类内 8400 候选做 O(n²) 抑制，CPU 2.37 ms、GPU 3.28 ms，单类大候选集合仍建议走 CPU。
+
+---
+
+## 5. TensorRT 后端验证
+
+TensorRT 构建与运行前提：`TENSORRT_ROOT` 指向 SDK（见 README「TensorRT 后端」构建说明），并且**运行前需把 TensorRT 的 `bin` 目录加入 `PATH`**，否则进程加载 `nvinfer_10.dll` 会失败：
+
+```powershell
+$env:PATH = "$env:TENSORRT_ROOT\bin;$env:PATH"
+```
+
+### 5.1 测试引擎生成
+
+`third_party/tiny_*.onnx` 是输入 `input:1x3x4x4` 的微模型（静态、动态 batch、双输出三种），用 `trtexec` 生成对应 engine：
+
+```powershell
+$trtexec = "$env:TENSORRT_ROOT\bin\trtexec.exe"
+& $trtexec --onnx=third_party\tiny_static.onnx  --saveEngine=third_party\tiny_static.engine
+& $trtexec --onnx=third_party\tiny_dynamic.onnx --saveEngine=third_party\tiny_dynamic.engine `
+  --minShapes=input:1x3x4x4 --optShapes=input:2x3x4x4 --maxShapes=input:4x3x4x4
+& $trtexec --onnx=third_party\tiny_multi.onnx   --saveEngine=third_party\tiny_multi.engine
+```
+
+### 5.2 环境变量与用例
+
+测试通过以下环境变量定位引擎，未设置时对应 TensorRT 用例自动 `GTEST_SKIP`，不影响纯 CPU/CUDA 构建：
+
+| 环境变量 | 用途 |
+| --- | --- |
+| `NF_GPU_TENSORRT_ENGINE` | 静态 engine，用于静态推理与 `GpuInferModule` 流水线用例 |
+| `NF_GPU_TENSORRT_DYNAMIC_ENGINE` | 动态 batch engine，用于批量打包与非法输入校验用例 |
+| `NF_GPU_TENSORRT_MULTI_ENGINE` | 双输出 engine，用于多输出命名张量用例 |
+
+```powershell
+$env:PATH = "$env:TENSORRT_ROOT\bin;$env:PATH"
+$env:NF_GPU_TENSORRT_ENGINE         = "C:\Code\Nexusflow-gpu\third_party\tiny_static.engine"
+$env:NF_GPU_TENSORRT_DYNAMIC_ENGINE = "C:\Code\Nexusflow-gpu\third_party\tiny_dynamic.engine"
+$env:NF_GPU_TENSORRT_MULTI_ENGINE   = "C:\Code\Nexusflow-gpu\third_party\tiny_multi.engine"
+.\build-trt\tests\Release\nexusflow_gpu_tests.exe
+```
+
+五个 TensorRT 检查用例覆盖：
+
+| 用例 | 验证点 |
+| --- | --- |
+| `GpuTensorRtTest.StaticEngineRunsAsyncInference` | 静态 engine 异步推理结果与输入 ×2 对齐、`Unload()` 后状态复位 |
+| `GpuTensorRtTest.DynamicBatchEnginePacksInputs` | 动态 batch 把多条 `GpuTensor` 打包成 `2x3x4x4` 输出 |
+| `GpuTensorRtTest.RejectsInputShapeBufferMismatch` | 输入 shape 与 buffer 大小不匹配（含批量打包路径）时返回 `FAILURE` |
+| `GpuTensorRtTest.MultiOutputEngineProducesNamedTensors` | 双输出按名称（`mul_out`/`add_out`）分别校验 |
+| `GpuTensorRtTest.GpuInferModulePipelineWithTensorRtBackend` | `GpuInferModule` 以 `backend=tensorrt` 在 Pipeline 中端到端流转 |
+
+参考环境实测：TensorRT 10.14.1.48 + RTX 4070 SUPER，TensorRT 后端用例全部通过；全量回归结果以实际运行 `nexusflow_gpu_tests.exe` 输出为准。
+
 

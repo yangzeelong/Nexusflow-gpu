@@ -29,6 +29,7 @@ graph:
         scoreThreshold: 0.25
         nmsIouThreshold: 0.45
         maxDetections: 100
+        nmsBackend: gpu
 
     - name: Sink
       class: YoloDetectionSink

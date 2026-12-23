@@ -9,13 +9,37 @@
 
 ```text
 Nexusflow-gpu/
-├── NexusFlow/               # 上游 NexusFlow 核心源码（只读上游）
-├── include/nexusflow_gpu/   # 公开头文件
-├── src/                     # GPU 扩展实现（含 src/cuda 内核）
-├── tests/                   # 单元测试（GoogleTest）
-├── examples/                # 示例程序
-├── tools/                   # 工具程序（如 NMS CPU/GPU A/B 基准）
-└── CMakeLists.txt           # 支持独立构建与 extensions 挂载双模式
+├── NexusFlow/                     # 上游 NexusFlow 核心源码（只读 Submodule，禁止 GPU 专属修改）
+├── include/nexusflow_gpu/         # 公开头文件
+│   ├── core/                      #   GpuBuffer / GpuDevice / GpuEvent / GpuMemoryPool / GpuStream
+│   ├── inference/                 #   IInferenceEngine / MockInferenceEngine / TensorRtInferenceEngine
+│   ├── modules/                   #   GpuModuleBase / Preprocess / Infer / Batcher / Postprocess
+│   ├── payload/                   #   GpuPayload（自定义 Payload：张量、批、检测结果）
+│   └── GpuExtension.hpp           #   扩展注册入口（版本与后台上报）
+├── src/                           # GPU 扩展实现
+│   ├── core/                      #   显存池、流、事件、设备查询
+│   ├── cuda/                      #   GpuKernels.cu/.hpp（预处理、YOLOv8 解码、NMS 内核）
+│   ├── inference/                 #   TensorRT 引擎、Mock 引擎、后端工厂
+│   ├── modules/                   #   各 GPU 模块实现
+│   ├── payload/                   #   GpuPayload 实现
+│   └── GpuExtension.cpp
+├── tests/                         # 单元测试（GoogleTest，目标 nexusflow_gpu_tests）
+├── examples/                      # 示例程序
+│   ├── hello_gpu/                 #   环境自检（打印版本与 CUDA 开关）
+│   ├── vision_pipeline/           #   Preprocess → Batcher → Infer(demo) → Postprocess 声明式流水线
+│   └── yolov8_trt/                #   YOLOv8n+TensorRT 端到端流水线与单线程直连基线
+├── tools/                         # 工具程序
+│   ├── nms_ab_benchmark.cpp       #   NMS CPU/GPU A/B 基准
+│   └── export_yolov8_trt.py       #   YOLOv8 ONNX → TensorRT engine 导出（封装 trtexec）
+├── docs/                          # 文档（BENCHMARK.md：端到端实测数据与复现命令）
+├── third_party/                   # 本地 SDK/模型/测试数据（.gitignore 排除）
+│   ├── TensorRT-10.14.1.48/       #   TensorRT SDK（include/lib/bin/trtexec/python）
+│   └── *.onnx / *.engine / bus*   #   tiny 微模型、YOLOv8n 引擎、基准输入帧
+├── build/                         # 构建产物（build-cuda / build-trt 分别为 CUDA、CUDA+TRT 配置）
+├── CMakeLists.txt                 # 支持独立构建与 extensions 挂载双模式
+├── AGENTS.md                      # 扩展开发规则（核心契约、构建与测试要求）
+├── .gitmodules                    # NexusFlow 子模块声明
+└── README.md
 ```
 
 ## 快速构建
@@ -45,7 +69,7 @@ cmake --build build --parallel 16
 | `NF_GPU_BUILD_TOOLS` | `ON` | 构建工具程序（`nexusflow_gpu_nms_benchmark`） |
 | `NEXUSFLOW_SOURCE_DIR` | `./NexusFlow` | NexusFlow 源码路径（缺省时回退 `find_package(Nexusflow)`） |
 
-`GpuPostprocessModule` 的 `nmsBackend` 配置项支持 `auto`（默认，大 batch 多类别 YOLOv8 走 GPU，其余走 CPU）、`cpu`、`gpu`。CPU/GPU NMS 对比可运行：
+`GpuPostprocessModule` 的 `nmsBackend` 配置项支持 `cpu`、`gpu`（默认 `cpu`；配置 `gpu` 后 CUDA 构建下 device tensor 在 GPU 执行，非 CUDA 或非 device buffer 自动回退 CPU）。CPU/GPU NMS 对比可运行：
 
 ```powershell
 .\build-cuda\tools\Release\nexusflow_gpu_nms_benchmark.exe
@@ -95,16 +119,17 @@ $env:NF_GPU_TENSORRT_MULTI_ENGINE   = "C:\Code\Nexusflow-gpu\third_party\tiny_mu
 .\build-trt\tests\Release\nexusflow_gpu_tests.exe
 ```
 
-未设置对应环境变量时，TensorRT 用例自动 `GTEST_SKIP`，不影响纯 CPU/CUDA 构建。四个用例覆盖：
+未设置对应环境变量时，TensorRT 用例自动 `GTEST_SKIP`，不影响纯 CPU/CUDA 构建。五个检查用例覆盖：
 
 | 用例 | 验证点 |
 | --- | --- |
 | `GpuTensorRtTest.StaticEngineRunsAsyncInference` | 静态 engine 异步推理结果与输入 ×2 对齐、`Unload()` 后状态复位 |
 | `GpuTensorRtTest.DynamicBatchEnginePacksInputs` | 动态 batch 把多条 `GpuTensor` 打包成 `2x3x4x4` 输出 |
+| `GpuTensorRtTest.RejectsInputShapeBufferMismatch` | 输入 shape 与 buffer 大小不匹配（含批量打包路径）时返回 `FAILURE` |
 | `GpuTensorRtTest.MultiOutputEngineProducesNamedTensors` | 双输出按名称（`mul_out`/`add_out`）分别校验 |
 | `GpuTensorRtTest.GpuInferModulePipelineWithTensorRtBackend` | `GpuInferModule` 以 `backend=tensorrt` 在 Pipeline 中端到端流转 |
 
-参考环境实测：TensorRT 10.14.1.48 + RTX 4070 SUPER，`GpuTensorRtTest` 4/4 通过，全量回归 27 个用例通过。
+参考环境实测：TensorRT 10.14.1.48 + RTX 4070 SUPER，`GpuTensorRtTest` 5/5 通过，全量回归 31 个用例通过。
 
 ### CPU/GPU NMS A/B 结论
 
@@ -119,5 +144,5 @@ $env:NF_GPU_TENSORRT_MULTI_ENGINE   = "C:\Code\Nexusflow-gpu\third_party\tiny_mu
 
 - 四组配置结果与 CPU 完全一致，GPU 解码路径语义正确。
 - GPU 优势随候选量增长：N=20000/80 类达 **3.85x**；N=8400/80 类 kernel 加速 2.20x，但 e2e 只有 1.56x，差额来自 H2D/D2H 拷贝固定开销。
-- N=1000 时 GPU 反而慢约 4 倍，纯 launch + 拷贝开销压过计算量，与 `nmsBackend=auto` 让小 batch 走 CPU 的策略一致。
+- N=1000 时 GPU 反而慢约 4 倍，纯 launch + 拷贝开销压过计算量，该场景保持默认 `nmsBackend: cpu` 即可。
 - N=8400/classes=1 是唯一计算型负例：单类内 8400 候选做 O(n²) 抑制，CPU 2.37 ms、GPU 3.28 ms，单类大候选集合仍建议走 CPU。

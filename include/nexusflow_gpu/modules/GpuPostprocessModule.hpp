@@ -17,8 +17,8 @@ namespace gpu {
 /// class-aware Greedy NMS.
 ///
 /// On CUDA builds, device-resident tensors are decoded by a CUDA kernel on the
-/// module stream (candidate filtering/decode on GPU, NMS on host); host/mock
-/// builds use the CPU decode path.
+/// module stream, and NMS runs either on the GPU or on the host according to
+/// `nmsBackend`; host/mock builds always use the CPU decode and NMS path.
 ///
 /// Supported decode formats (`format` config key):
 /// - `"xyxy6"` (default): `[N, 6]` rows of `(x1, y1, x2, y2, score, classId)`
@@ -34,10 +34,10 @@ namespace gpu {
 /// - `scoreThreshold` (float, default 0.25)
 /// - `nmsIouThreshold` (float, default 0.45)
 /// - `maxDetections` (int, default 100)
-/// - `nmsBackend` (string, default "auto"): "cpu", "gpu", or "auto".
+/// - `nmsBackend` (string, default "cpu"): "cpu" or "gpu".
 ///   "gpu" runs NMS on the module stream for device-resident tensors (falls
-///   back to CPU when CUDA/device buffers are unavailable); "auto" picks GPU
-///   only for large multi-class YOLOv8 batches where it beats the CPU path.
+///   back to CPU when CUDA/device buffers are unavailable); "cpu" always runs
+///   NMS on the host.
 /// - `deviceId` (int, default 0)
 class GpuPostprocessModule : public GpuModuleBase {
 public:
@@ -63,17 +63,13 @@ protected:
 private:
     FrameDetections DecodeTensor(const GpuTensor& tensor, GpuStream& stream) const;
     std::vector<FrameDetections> DecodeYoloV8Tensor(const GpuTensor& tensor, GpuStream& stream) const;
-    bool ShouldUseGpuNms(bool isYolo,
-                         std::size_t batchSize,
-                         std::size_t channels,
-                         std::size_t numAnchors,
-                         std::size_t numRows) const;
+    bool ShouldUseGpuNms() const;
 
     std::string m_format = "xyxy6";
     float m_scoreThreshold = 0.25f;
     float m_nmsIouThreshold = 0.45f;
     std::size_t m_maxDetections = 100;
-    std::string m_nmsBackend = "auto";
+    std::string m_nmsBackend = "cpu";
 
     std::unique_ptr<GpuMemoryPool> m_scratchPool;
 

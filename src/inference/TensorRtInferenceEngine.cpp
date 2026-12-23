@@ -242,10 +242,39 @@ ErrorCode TensorRtInferenceEngine::InferAsync(const std::vector<GpuTensor>& inpu
             LOG_ERROR("TensorRtInferenceEngine::InferAsync input 0 is invalid");
             return ErrorCode::FAILURE;
         }
-        const std::size_t perItemBytes = inputs[0].buffer->SizeBytes();
+        if (inputs[0].shape.empty()) {
+            LOG_ERROR("TensorRtInferenceEngine::InferAsync input 0 has empty shape in batched mode");
+            return ErrorCode::FAILURE;
+        }
+        if (spec.dtype != DataType::kUnknown && inputs[0].dtype != spec.dtype) {
+            LOG_ERROR("TensorRtInferenceEngine::InferAsync input 0 dtype mismatch with engine spec '{}'", spec.name);
+            return ErrorCode::FAILURE;
+        }
+        // Derive the per-item copy size from the declared shape/dtype so that
+        // oversized buffers or mismatched shapes cannot silently corrupt the batch.
+        const std::size_t perItemBytes = inputs[0].ExpectedBytes();
+        if (perItemBytes == 0) {
+            LOG_ERROR("TensorRtInferenceEngine::InferAsync input 0 has unresolved shape or dtype");
+            return ErrorCode::FAILURE;
+        }
         for (std::size_t i = 0; i < inputs.size(); ++i) {
-            if (!inputs[i].IsValid() || inputs[i].buffer->SizeBytes() != perItemBytes) {
-                LOG_ERROR("TensorRtInferenceEngine::InferAsync input {} is invalid or size-mismatched", i);
+            if (!inputs[i].IsValid()) {
+                LOG_ERROR("TensorRtInferenceEngine::InferAsync input {} is invalid", i);
+                return ErrorCode::FAILURE;
+            }
+            if (spec.dtype != DataType::kUnknown && inputs[i].dtype != spec.dtype) {
+                LOG_ERROR("TensorRtInferenceEngine::InferAsync input {} dtype mismatch with engine spec '{}'",
+                          i, spec.name);
+                return ErrorCode::FAILURE;
+            }
+            if (inputs[i].ExpectedBytes() != perItemBytes) {
+                LOG_ERROR("TensorRtInferenceEngine::InferAsync input {} expected bytes {} mismatch item bytes {}",
+                          i, inputs[i].ExpectedBytes(), perItemBytes);
+                return ErrorCode::FAILURE;
+            }
+            if (inputs[i].buffer->SizeBytes() < perItemBytes) {
+                LOG_ERROR("TensorRtInferenceEngine::InferAsync input {} buffer size {} smaller than required {}",
+                          i, inputs[i].buffer->SizeBytes(), perItemBytes);
                 return ErrorCode::FAILURE;
             }
         }
@@ -286,11 +315,34 @@ ErrorCode TensorRtInferenceEngine::InferAsync(const std::vector<GpuTensor>& inpu
                       m_impl->inputSpecs.size(), inputs.size());
             return ErrorCode::FAILURE;
         }
+        // Validate every input before touching context bindings so rejected
+        // inputs leave the execution context and output vector untouched.
         for (std::size_t i = 0; i < inputs.size(); ++i) {
             const auto& spec = m_impl->inputSpecs[i];
             if (!inputs[i].IsValid()) {
+                LOG_ERROR("TensorRtInferenceEngine::InferAsync input {} is invalid", i);
                 return ErrorCode::FAILURE;
             }
+            if (!inputs[i].shape.empty()) {
+                if (spec.dtype != DataType::kUnknown && inputs[i].dtype != spec.dtype) {
+                    LOG_ERROR("TensorRtInferenceEngine::InferAsync input {} dtype mismatch with engine spec '{}'",
+                              i, spec.name);
+                    return ErrorCode::FAILURE;
+                }
+                const std::size_t expectedBytes = inputs[i].ExpectedBytes();
+                if (expectedBytes == 0) {
+                    LOG_ERROR("TensorRtInferenceEngine::InferAsync input {} has unresolved shape or dtype", i);
+                    return ErrorCode::FAILURE;
+                }
+                if (inputs[i].buffer->SizeBytes() < expectedBytes) {
+                    LOG_ERROR("TensorRtInferenceEngine::InferAsync input {} buffer size {} smaller than expected {}",
+                              i, inputs[i].buffer->SizeBytes(), expectedBytes);
+                    return ErrorCode::FAILURE;
+                }
+            }
+        }
+        for (std::size_t i = 0; i < inputs.size(); ++i) {
+            const auto& spec = m_impl->inputSpecs[i];
             if (!inputs[i].shape.empty()) {
                 if (!m_impl->context->setInputShape(spec.name.c_str(), ToTrtDims(inputs[i].shape))) {
                     LOG_ERROR("TensorRtInferenceEngine setInputShape failed for '{}'", spec.name);
