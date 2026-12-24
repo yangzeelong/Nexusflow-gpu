@@ -20,6 +20,8 @@ struct DisplayFrame {
     int height = 0;
     std::vector<std::uint8_t> rgb;
     std::vector<Detection> detections;
+    /// Track id per detection, same order and length as `detections`.
+    std::vector<int> trackIds;
 };
 
 /// Single-slot hand-off between the pipeline worker and the UI thread.

@@ -83,17 +83,30 @@ void DisplaySink::ProcessGpu(Message& inputMessage, GpuStream& stream) {
                     raw.data() + static_cast<std::size_t>(y) * static_cast<std::size_t>(pitch),
                     rowBytes);
     }
-    out.detections = detections->detections;
+    // Track in the model space the boxes were produced in: it is identical for
+    // every frame, so IoU association stays consistent.
+    const std::vector<int> trackIds = m_tracker.Update(detections->detections);
 
     // Detections are in the preprocessed model space (e.g. 640x640); map them
-    // back onto the source frame before the window draws them.
+    // back onto the source frame before the window draws them. Detections that
+    // got no track (low score, nothing to associate with) are dropped so that
+    // `detections` and `trackIds` stay index-aligned.
     const double scaleX = static_cast<double>(width) / static_cast<double>(m_modelWidth);
     const double scaleY = static_cast<double>(height) / static_cast<double>(m_modelHeight);
-    for (auto& detection : out.detections) {
+    out.detections.reserve(detections->detections.size());
+    out.trackIds.reserve(detections->detections.size());
+    for (std::size_t i = 0; i < detections->detections.size(); ++i) {
+        const int trackId = i < trackIds.size() ? trackIds[i] : -1;
+        if (trackId < 0) {
+            continue;
+        }
+        Detection detection = detections->detections[i];
         detection.box.x1 = static_cast<float>(detection.box.x1 * scaleX);
         detection.box.y1 = static_cast<float>(detection.box.y1 * scaleY);
         detection.box.x2 = static_cast<float>(detection.box.x2 * scaleX);
         detection.box.y2 = static_cast<float>(detection.box.y2 * scaleY);
+        out.detections.push_back(detection);
+        out.trackIds.push_back(trackId);
     }
 
     m_slot->Publish(std::move(out));

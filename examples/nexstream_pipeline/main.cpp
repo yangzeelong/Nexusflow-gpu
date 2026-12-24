@@ -56,14 +56,16 @@ const char* CocoClassName(int classId) {
     return "unknown";
 }
 
-COLORREF ClassColor(int classId) {
+COLORREF TrackColor(int trackId) {
     static const COLORREF kPalette[] = {
         RGB(255, 64, 64),   RGB(64, 255, 64),   RGB(64, 128, 255), RGB(255, 200, 0),
         RGB(255, 64, 255),  RGB(0, 220, 220),   RGB(180, 120, 255), RGB(255, 140, 0),
     };
+    if (trackId < 0) {
+        return RGB(160, 160, 160);
+    }
     const std::size_t count = sizeof(kPalette) / sizeof(kPalette[0]);
-    const std::size_t index = static_cast<std::size_t>(classId < 0 ? 0 : classId) % count;
-    return kPalette[index];
+    return kPalette[static_cast<std::size_t>(trackId) % count];
 }
 
 void DrawOverlay(HDC hdc, const RECT& rc) {
@@ -74,12 +76,14 @@ void DrawOverlay(HDC hdc, const RECT& rc) {
     const double sy = static_cast<double>(rc.bottom) / static_cast<double>(g_current.height);
 
     SetBkMode(hdc, TRANSPARENT);
-    for (const auto& detection : g_current.detections) {
+    for (std::size_t i = 0; i < g_current.detections.size(); ++i) {
+        const Detection& detection = g_current.detections[i];
+        const int trackId = i < g_current.trackIds.size() ? g_current.trackIds[i] : -1;
         const int x1 = static_cast<int>(detection.box.x1 * sx);
         const int y1 = static_cast<int>(detection.box.y1 * sy);
         const int x2 = static_cast<int>(detection.box.x2 * sx);
         const int y2 = static_cast<int>(detection.box.y2 * sy);
-        const COLORREF color = ClassColor(detection.classId);
+        const COLORREF color = TrackColor(trackId);
 
         HPEN pen = CreatePen(PS_SOLID, 2, color);
         HGDIOBJ oldPen = SelectObject(hdc, pen);
@@ -90,7 +94,8 @@ void DrawOverlay(HDC hdc, const RECT& rc) {
         DeleteObject(pen);
 
         char label[64];
-        std::snprintf(label, sizeof(label), "%s %.2f", CocoClassName(detection.classId), detection.score);
+        std::snprintf(label, sizeof(label), "#%d %s %.2f", trackId,
+                      CocoClassName(detection.classId), detection.score);
         SetTextColor(hdc, color);
         TextOutA(hdc, x1, y1 > 16 ? y1 - 16 : y1, label, static_cast<int>(std::strlen(label)));
     }
@@ -139,7 +144,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
 } // namespace
 
 int main(int argc, char** argv) {
-    std::string uri = "third_party/pubg_1080p.mp4";
+    std::string uri = "third_party/test_clip_1080p.mp4";
     std::string enginePath = "third_party/yolov8n.engine";
     int width = 1920;
     int height = 1080;

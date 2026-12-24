@@ -1,6 +1,7 @@
 #ifndef NEXUSFLOW_GPU_EXAMPLES_NEXSTREAM_PIPELINE_DISPLAY_SINK_HPP
 #define NEXUSFLOW_GPU_EXAMPLES_NEXSTREAM_PIPELINE_DISPLAY_SINK_HPP
 
+#include "ByteTracker.hpp"
 #include "FrameCache.hpp"
 #include "FrameSlot.hpp"
 
@@ -35,6 +36,10 @@ private:
     std::shared_ptr<FrameSlot> m_slot;
     std::shared_ptr<FrameCache> m_cache;
     std::string m_metricDisplayedTotal;
+
+    /// Assigns stable ids to the detections of every published frame. Only
+    /// touched from this module's worker thread.
+    ByteTracker m_tracker;
 
     /// Model input size the detections were produced in. GpuPostprocessModule
     /// reports boxes in the preprocessed tensor space, so they must be scaled
