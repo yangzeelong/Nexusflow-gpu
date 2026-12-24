@@ -34,11 +34,11 @@ namespace {
 
 /// Upper bound on the number of routes: the tiles are laid out in one window and
 /// the engine batch dimension grows with the route count.
-const int kMaxRoutes = 8;
-/// Batch limit of the exported engine profile (tools/export_yolov8_trt.py
-/// defaults to --max-batch 4). Asking for more routes than this fails on every
-/// inference, so the demo refuses it up front.
-const int kMaxEngineBatch = 4;
+const int kMaxRoutes = 32;
+/// Batch limit of the exported engine profile (tools/export_yolov8_trt.py is run
+/// with --max-batch 16 for this demo). Asking for more routes than this fails on
+/// every inference, so the demo refuses it up front.
+const int kMaxEngineBatch = 16;
 
 /// Largest tile a multi-route grid uses before it is shrunk to fit the screen.
 /// A 1920x1080 tile would make a 2x2 grid larger than most displays, so tiles are
