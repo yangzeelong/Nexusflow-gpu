@@ -42,12 +42,14 @@ namespace gpu {
 /// set to the route index in `[0, routeCount)`. Items whose `streamId` is out of
 /// range are logged and dropped.
 ///
-/// Every route owns one pending queue capped at `maxBatchSize` items; on overflow
-/// the oldest item of that route is dropped (and counted). A `GpuBatch` is emitted
-/// only when *every* route has at least one pending item: one item is taken from
-/// each route, so `tensors` (or `frames`) are ordered by route index `0..N-1` and
-/// `GpuBatch::routeIds` is filled with `0..N-1`, parallel to the items. This keeps
-/// the batch dimension equal to `routeCount`, as a batched engine expects.
+/// Every route owns one pending queue capped at `max(maxBatchSize, 4)` items; on
+/// overflow the oldest item of that route is dropped (and counted). A `GpuBatch`
+/// is emitted only when *every* route has at least one pending item: one item is
+/// taken from each route, so `tensors` (or `frames`) are ordered by route index
+/// `0..N-1` and `GpuBatch::routeIds` is filled with `0..N-1`, parallel to the
+/// items. `GpuBatch::frameIds` carries each item's source frameId, because a
+/// batched engine only reports the first input's frameId on its output. This
+/// keeps the batch dimension equal to `routeCount`, as a batched engine expects.
 ///
 /// `frames` and `tensors` are never mixed in one multi-route batch: when both are
 /// ready, `tensors` win and the buffered `frames` wait for the next emission.

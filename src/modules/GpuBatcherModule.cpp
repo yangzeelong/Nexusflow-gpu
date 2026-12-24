@@ -154,8 +154,8 @@ void GpuBatcherModule::ProcessMultiRoute(Message& inputMessage) {
             return;
         }
         if (result == RouteEnqueueResult::kOverflow) {
-            LOG_WARN("GpuBatcherModule '{}': route {} queue overflow (maxBatchSize {}), dropping oldest GpuFrame",
-                     GetModuleName(), frame.streamId, m_maxBatchSize);
+            LOG_WARN("GpuBatcherModule '{}': route {} queue overflow (capacity {}), dropping oldest GpuFrame",
+                     GetModuleName(), frame.streamId, RouteQueueCapacity());
             ReportDroppedItems(1);
         }
         TryEmitMultiRouteBatch();
@@ -174,8 +174,8 @@ void GpuBatcherModule::ProcessMultiRoute(Message& inputMessage) {
             return;
         }
         if (result == RouteEnqueueResult::kOverflow) {
-            LOG_WARN("GpuBatcherModule '{}': route {} queue overflow (maxBatchSize {}), dropping oldest GpuTensor",
-                     GetModuleName(), tensor.streamId, m_maxBatchSize);
+            LOG_WARN("GpuBatcherModule '{}': route {} queue overflow (capacity {}), dropping oldest GpuTensor",
+                     GetModuleName(), tensor.streamId, RouteQueueCapacity());
             ReportDroppedItems(1);
         }
         TryEmitMultiRouteBatch();
@@ -281,7 +281,8 @@ std::size_t GpuBatcherModule::RouteQueueCapacity() const {
     return std::max<std::size_t>(m_maxBatchSize, 4);
 }
 
-void GpuBatcherModule::ReportDroppedItems(std::uint64_t count) {    auto ctx = GetContext();
+void GpuBatcherModule::ReportDroppedItems(std::uint64_t count) {
+    auto ctx = GetContext();
     if (ctx) {
         ctx->GetMetrics().IncrementCounter(m_metricDroppedItemsTotal, count);
     }
