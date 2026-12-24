@@ -154,6 +154,58 @@ private:
     std::atomic<std::size_t> m_batches{0};
 };
 
+/// Records the per-item metadata of every GpuBatch it receives, so multi-route
+/// aggregation can be verified (routeIds, per-item streamId/frameId ordering).
+class RouteBatchRecordingSink : public GpuModuleBase {
+public:
+    struct RecordedBatch {
+        std::uint64_t batchId = 0;
+        std::vector<std::uint32_t> routeIds;
+        std::vector<std::uint32_t> streamIds;
+        std::vector<std::uint64_t> frameIds;
+    };
+
+    RouteBatchRecordingSink(std::string name, std::size_t expectedBatches, std::promise<void>& done)
+        : GpuModuleBase(std::move(name)), m_expectedBatches(expectedBatches), m_done(done) {}
+
+    std::vector<RecordedBatch> GetBatches() const {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        return m_batches;
+    }
+
+protected:
+    void ProcessGpu(Message& inputMessage, GpuStream& /*stream*/) override {
+        if (!inputMessage.HasType<GpuBatch>()) {
+            return;
+        }
+        const auto& batch = inputMessage.Borrow<GpuBatch>();
+        bool finished = false;
+        {
+            std::lock_guard<std::mutex> lock(m_mutex);
+            RecordedBatch record;
+            record.batchId = batch.batchId;
+            record.routeIds = batch.routeIds;
+            for (const auto& tensor : batch.tensors) {
+                record.streamIds.push_back(tensor.streamId);
+                record.frameIds.push_back(tensor.frameId);
+            }
+            m_batches.push_back(std::move(record));
+            if (m_batches.size() == m_expectedBatches) {
+                finished = true;
+            }
+        }
+        if (finished) {
+            m_done.set_value();
+        }
+    }
+
+private:
+    std::size_t m_expectedBatches = 0;
+    std::vector<RecordedBatch> m_batches;
+    std::promise<void>& m_done;
+    mutable std::mutex m_mutex;
+};
+
 class SingleTensorSink : public GpuModuleBase {
 public:
     SingleTensorSink(std::string name, std::promise<float>& resultPromise)
@@ -330,6 +382,110 @@ TEST(GpuPhase3Test, DeInitReportsDroppedBufferedItems) {
     ASSERT_TRUE(ctx->GetMetrics().GetCounter("batcher.droppedItemsTotal", dropped));
     EXPECT_EQ(1u, dropped.total);
     EXPECT_EQ(0u, sink->BatchCount());
+}
+
+TEST(GpuPhase3Test, GpuBatcherModuleAggregatesMultipleRoutes) {
+    if (GpuDevice::GetDeviceCount() == 0) {
+        GTEST_SKIP() << "No GPU device available on this host";
+    }
+
+    RegisterBuiltinGpuModules();
+
+    const std::uint32_t routeCount = 3;
+
+    Config batchCfg;
+    batchCfg.Add("routeCount", static_cast<int>(routeCount));
+    batchCfg.Add("maxBatchSize", 2);
+    auto batcher = ModuleFactory::GetInstance().CreateModule("GpuBatcherModule", "batcher", batchCfg);
+    ASSERT_NE(nullptr, batcher);
+
+    std::promise<void> done;
+    auto future = done.get_future();
+
+    auto src = std::make_shared<PassiveSource>("src");
+    auto sink = std::make_shared<RouteBatchRecordingSink>("sink", 2, done);
+
+    PipelineBuilder builder;
+    builder.AddModules(src, batcher, sink).Connect(src, batcher).Connect(batcher, sink);
+    auto pipeline = builder.Build(16);
+    ASSERT_NE(nullptr, pipeline);
+    ASSERT_EQ(ErrorCode::SUCCESS, pipeline->Init());
+    ASSERT_EQ(ErrorCode::SUCCESS, pipeline->Start());
+
+    auto ctx = pipeline->GetContext();
+    ASSERT_NE(nullptr, ctx);
+
+    GpuMemoryPool pool(0);
+    // Two rounds; each round pushes one frame per route, so a batch can only be
+    // emitted once the last route of that round has arrived.
+    for (std::uint64_t round = 1; round <= 2; ++round) {
+        for (std::uint32_t route = 0; route < routeCount; ++route) {
+            GpuTensor t;
+            t.name = "input";
+            t.shape = {1, 4};
+            t.dtype = DataType::kFloat32;
+            t.streamId = route;
+            t.frameId = static_cast<std::uint64_t>(route) * 10 + round;
+            t.buffer = pool.Acquire(4 * sizeof(float), MemoryType::kDevice);
+            ASSERT_NE(nullptr, t.buffer);
+            std::vector<float> vals(4, static_cast<float>(t.frameId));
+            ASSERT_TRUE(t.buffer->CopyFromHost(vals.data(), vals.size() * sizeof(float)));
+            ASSERT_EQ(PushResult::kOk, pipeline->Push("src", MakeMessage(std::move(t))));
+        }
+    }
+
+    ASSERT_EQ(std::future_status::ready, future.wait_for(std::chrono::seconds(5)));
+
+    auto batches = sink->GetBatches();
+    ASSERT_EQ(2u, batches.size());
+    for (std::size_t b = 0; b < batches.size(); ++b) {
+        const auto& batch = batches[b];
+        EXPECT_EQ(static_cast<std::uint64_t>(b + 1), batch.batchId);
+        ASSERT_EQ(static_cast<std::size_t>(routeCount), batch.routeIds.size());
+        EXPECT_EQ((std::vector<std::uint32_t>{0, 1, 2}), batch.routeIds);
+        ASSERT_EQ(static_cast<std::size_t>(routeCount), batch.streamIds.size());
+        ASSERT_EQ(static_cast<std::size_t>(routeCount), batch.frameIds.size());
+        for (std::uint32_t route = 0; route < routeCount; ++route) {
+            EXPECT_EQ(route, batch.streamIds[route]);
+            EXPECT_EQ(static_cast<std::uint64_t>(route) * 10 + (b + 1), batch.frameIds[route]);
+        }
+    }
+
+    // A streamId outside [0, routeCount) must be dropped without emitting a batch.
+    GpuTensor stray;
+    stray.name = "input";
+    stray.shape = {1, 4};
+    stray.dtype = DataType::kFloat32;
+    stray.streamId = routeCount;
+    stray.frameId = 99;
+    stray.buffer = pool.Acquire(4 * sizeof(float), MemoryType::kDevice);
+    ASSERT_NE(nullptr, stray.buffer);
+    std::vector<float> strayVals(4, 1.0f);
+    ASSERT_TRUE(stray.buffer->CopyFromHost(strayVals.data(), strayVals.size() * sizeof(float)));
+    ASSERT_EQ(PushResult::kOk, pipeline->Push("src", MakeMessage(std::move(stray))));
+
+    // Wait until the batcher has consumed the stray message (6 + 1 = 7 calls).
+    bool processed = false;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (std::chrono::steady_clock::now() < deadline) {
+        CounterSnapshot processCount;
+        if (ctx->GetMetrics().GetCounter("batcher.gpuProcessTotal", processCount) &&
+            processCount.total >= 7) {
+            processed = true;
+            break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    ASSERT_TRUE(processed);
+
+    EXPECT_EQ(2u, sink->GetBatches().size());
+
+    CounterSnapshot dropped;
+    ASSERT_TRUE(ctx->GetMetrics().GetCounter("batcher.droppedItemsTotal", dropped));
+    EXPECT_EQ(1u, dropped.total);
+
+    ASSERT_EQ(ErrorCode::SUCCESS, pipeline->Stop());
+    ASSERT_EQ(ErrorCode::SUCCESS, pipeline->DeInit());
 }
 
 TEST(GpuPhase3Test, CustomNpuEnginePlugsIntoGpuInferModule) {

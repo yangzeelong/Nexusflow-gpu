@@ -61,8 +61,10 @@ protected:
     void ProcessGpu(Message& inputMessage, GpuStream& stream) override;
 
 private:
-    FrameDetections DecodeTensor(const GpuTensor& tensor, GpuStream& stream) const;
-    std::vector<FrameDetections> DecodeYoloV8Tensor(const GpuTensor& tensor, GpuStream& stream) const;
+    FrameDetections DecodeTensor(const GpuTensor& tensor, GpuStream& stream, std::uint64_t frameIdBase) const;
+    std::vector<FrameDetections> DecodeYoloV8Tensor(const GpuTensor& tensor,
+                                                    GpuStream& stream,
+                                                    std::uint64_t frameIdBase) const;
     bool ShouldUseGpuNms() const;
 
     std::string m_format = "xyxy6";

@@ -83,6 +83,16 @@ struct GpuBatch {
 
     std::uint64_t batchId = 0;
 
+    /// Route (input stream) each item came from, parallel to `frames` followed
+    /// by `tensors`. Empty for single-route batches. A multi-route batcher fills
+    /// it so downstream stages can split results back per stream.
+    std::vector<std::uint32_t> routeIds;
+
+    /// Source frameId of each item, parallel to `routeIds`. A batched inference
+    /// engine only reports the first input's frameId on its output tensor, so
+    /// downstream stages need this to restore per-item identity.
+    std::vector<std::uint64_t> frameIds;
+
     std::size_t Size() const { return frames.size() + tensors.size(); }
     bool Empty() const { return frames.empty() && tensors.empty(); }
 };
@@ -119,6 +129,10 @@ struct FrameDetections {
 struct DetectionBatch {
     std::uint64_t batchId = 0;
     std::vector<FrameDetections> items;
+
+    /// Route (input stream) each item came from, parallel to `items`. Empty for
+    /// single-route batches.
+    std::vector<std::uint32_t> routeIds;
 };
 
 } // namespace gpu

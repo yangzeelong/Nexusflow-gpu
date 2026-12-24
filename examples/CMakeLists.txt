@@ -63,6 +63,7 @@ if(NF_GPU_ENABLE_CUDA AND NF_GPU_ENABLE_TENSORRT)
       nexstream_pipeline/main.cpp
       nexstream_pipeline/NexStreamSourceModule.cpp
       nexstream_pipeline/DisplaySink.cpp
+      nexstream_pipeline/MultiDisplaySink.cpp
       nexstream_pipeline/ByteTracker.cpp
     )
     target_compile_definitions(nexusflow_gpu_nexstream_demo

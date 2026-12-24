@@ -186,6 +186,11 @@ void GpuInferModule::ProcessGpu(Message& inputMessage, GpuStream& stream) {
         outBatch.batchId = inBatch.batchId;
         outBatch.tensors = std::move(outputs);
         outBatch.readyEvent = readyEvent;
+        // Preserve per-item identity: the engine reports only the first input's
+        // frameId on its output tensors, and downstream stages need the route
+        // and frameId of every item to split results back per stream.
+        outBatch.routeIds = inBatch.routeIds;
+        outBatch.frameIds = inBatch.frameIds;
         Broadcast(MakeMessage(std::move(outBatch), GetModuleName()));
 
         if (ctx) {

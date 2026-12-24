@@ -294,6 +294,64 @@ void RunYoloV8Postprocess(const std::vector<float>& data,
     ASSERT_EQ(ErrorCode::SUCCESS, pipeline->DeInit());
 }
 
+GpuTensor MakeYoloV8Tensor(const std::vector<float>& data,
+                           const std::vector<std::int64_t>& shape,
+                           std::uint64_t frameId,
+                           std::uint32_t streamId) {
+    GpuTensor tensor;
+    tensor.name = "yolov8";
+    tensor.shape = shape;
+    tensor.dtype = DataType::kFloat32;
+    tensor.frameId = frameId;
+    tensor.streamId = streamId;
+    tensor.buffer = GpuBuffer::Allocate(data.size() * sizeof(float), 0, MemoryType::kDevice);
+    EXPECT_NE(nullptr, tensor.buffer);
+    if (tensor.buffer) {
+        EXPECT_TRUE(tensor.buffer->CopyFromHost(data.data(), data.size() * sizeof(float)));
+    }
+    return tensor;
+}
+
+void RunYoloV8BatchPostprocess(const std::vector<GpuTensor>& tensors,
+                               const std::vector<std::uint32_t>& routeIds,
+                               DetectionBatch& outBatch,
+                               const std::string& nmsBackend = "cpu") {
+    Config cfg;
+    cfg.Add("format", std::string("yolov8"));
+    cfg.Add("scoreThreshold", 0.5f);
+    cfg.Add("nmsIouThreshold", 0.45f);
+    cfg.Add("maxDetections", 10);
+    cfg.Add("nmsBackend", nmsBackend);
+
+    std::promise<DetectionBatch> promise;
+    auto future = promise.get_future();
+
+    auto src = std::make_shared<PassiveSource>("src");
+    auto post = std::make_shared<GpuPostprocessModule>("post");
+    ASSERT_EQ(ErrorCode::SUCCESS, post->Configure(cfg));
+    auto sink = std::make_shared<DetectionBatchSink>("sink", promise);
+
+    PipelineBuilder builder;
+    builder.AddModules(src, post, sink).Connect(src, post).Connect(post, sink);
+    auto pipeline = builder.Build(8);
+    ASSERT_NE(nullptr, pipeline);
+    ASSERT_EQ(ErrorCode::SUCCESS, pipeline->Init());
+    ASSERT_EQ(ErrorCode::SUCCESS, pipeline->Start());
+
+    GpuBatch batch;
+    batch.batchId = 77;
+    batch.tensors = tensors;
+    batch.routeIds = routeIds;
+
+    ASSERT_EQ(PushResult::kOk, pipeline->Push("src", MakeMessage(std::move(batch))));
+    ASSERT_EQ(std::future_status::ready, future.wait_for(std::chrono::seconds(5)));
+
+    outBatch = future.get();
+
+    ASSERT_EQ(ErrorCode::SUCCESS, pipeline->Stop());
+    ASSERT_EQ(ErrorCode::SUCCESS, pipeline->DeInit());
+}
+
 TEST(GpuVisionModulesTest, PreprocessKernelMatchesReferenceForResizeAndNormalization) {
     if (GpuDevice::GetDeviceCount() == 0) {
         GTEST_SKIP() << "No GPU device available on this host";
@@ -746,6 +804,82 @@ TEST(GpuVisionModulesTest, SupportsMaxBatchSizeAliasAndMixedBatchSize) {
     mixed.tensors.resize(3);
     EXPECT_EQ(5u, mixed.Size());
     EXPECT_FALSE(mixed.Empty());
+}
+
+TEST(GpuVisionModulesTest, PostprocessPropagatesRouteIdsFromBatch) {
+    if (GpuDevice::GetDeviceCount() == 0) {
+        GTEST_SKIP() << "No GPU device available on this host";
+    }
+
+    // One single-frame yolov8 tensor per route: [1, 5, 2] (4 box + 1 class).
+    const std::size_t channels = 5;
+    const std::size_t numAnchors = 2;
+    std::vector<float> data(channels * numAnchors, 0.0f);
+    // Anchor 0: (10, 10, 4, 4) score 0.90; anchor 1 overlaps and is suppressed.
+    data[0u * numAnchors + 0u] = 10.0f;
+    data[1u * numAnchors + 0u] = 10.0f;
+    data[2u * numAnchors + 0u] = 4.0f;
+    data[3u * numAnchors + 0u] = 4.0f;
+    data[4u * numAnchors + 0u] = 0.90f;
+    data[0u * numAnchors + 1u] = 10.5f;
+    data[1u * numAnchors + 1u] = 10.5f;
+    data[2u * numAnchors + 1u] = 4.0f;
+    data[3u * numAnchors + 1u] = 4.0f;
+    data[4u * numAnchors + 1u] = 0.80f;
+
+    const std::vector<std::int64_t> shape = {1, 5, 2};
+
+    std::vector<GpuTensor> tensors;
+    tensors.push_back(MakeYoloV8Tensor(data, shape, 200, 0));
+    tensors.push_back(MakeYoloV8Tensor(data, shape, 201, 1));
+
+    DetectionBatch batch;
+    RunYoloV8BatchPostprocess(tensors, {0u, 1u}, batch);
+
+    ASSERT_EQ(2u, batch.items.size());
+    ASSERT_EQ(2u, batch.routeIds.size());
+    EXPECT_EQ(0u, batch.routeIds[0]);
+    EXPECT_EQ(1u, batch.routeIds[1]);
+    EXPECT_EQ(200u, batch.items[0].frameId);
+    EXPECT_EQ(201u, batch.items[1].frameId);
+    EXPECT_EQ(0u, batch.items[0].streamId);
+    EXPECT_EQ(1u, batch.items[1].streamId);
+    ASSERT_EQ(1u, batch.items[0].detections.size());
+    ASSERT_EQ(1u, batch.items[1].detections.size());
+
+    // A tensor with batch > 1 emits several items that all share its route id.
+    std::vector<float> twoFrameData(2u * channels * numAnchors, 0.0f);
+    for (std::size_t b = 0; b < 2u; ++b) {
+        for (std::size_t f = 0; f < data.size(); ++f) {
+            twoFrameData[b * data.size() + f] = data[f];
+        }
+    }
+    const std::vector<std::int64_t> twoFrameShape = {2, 5, 2};
+
+    std::vector<GpuTensor> multiTensors;
+    multiTensors.push_back(MakeYoloV8Tensor(twoFrameData, twoFrameShape, 300, 0));
+    multiTensors.push_back(MakeYoloV8Tensor(twoFrameData, twoFrameShape, 400, 1));
+
+    DetectionBatch multiBatch;
+    RunYoloV8BatchPostprocess(multiTensors, {0u, 1u}, multiBatch);
+
+    ASSERT_EQ(4u, multiBatch.items.size());
+    ASSERT_EQ(4u, multiBatch.routeIds.size());
+    EXPECT_EQ(0u, multiBatch.routeIds[0]);
+    EXPECT_EQ(0u, multiBatch.routeIds[1]);
+    EXPECT_EQ(1u, multiBatch.routeIds[2]);
+    EXPECT_EQ(1u, multiBatch.routeIds[3]);
+    EXPECT_EQ(300u, multiBatch.items[0].frameId);
+    EXPECT_EQ(301u, multiBatch.items[1].frameId);
+    EXPECT_EQ(400u, multiBatch.items[2].frameId);
+    EXPECT_EQ(401u, multiBatch.items[3].frameId);
+
+    // Single-route compatibility: a batch without route ids keeps them empty.
+    DetectionBatch singleRouteBatch;
+    RunYoloV8BatchPostprocess(tensors, {}, singleRouteBatch);
+
+    ASSERT_EQ(2u, singleRouteBatch.items.size());
+    EXPECT_TRUE(singleRouteBatch.routeIds.empty());
 }
 
 } // namespace
