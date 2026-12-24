@@ -54,6 +54,17 @@ std::vector<float> CopyTensorToHost(const GpuTensor& tensor, GpuStream& stream) 
     return host;
 }
 
+/// Pre-populates the caller's output vector so a rejected InferAsync call can be
+/// verified to leave it untouched.
+GpuTensor MakeSentinelTensor() {
+    GpuTensor sentinel;
+    sentinel.name = "sentinel";
+    sentinel.shape = {1};
+    sentinel.dtype = DataType::kFloat32;
+    sentinel.buffer = GpuBuffer::Allocate(sizeof(float), 0, MemoryType::kDevice);
+    return sentinel;
+}
+
 class TensorCaptureSink : public GpuModuleBase {
 public:
     TensorCaptureSink(std::string name, std::promise<std::vector<float>>& promise)
@@ -225,6 +236,121 @@ TEST(GpuTensorRtTest, RejectsInputShapeBufferMismatch) {
     outputs.push_back(makeSentinel());
     ASSERT_NE(nullptr, outputs.back().buffer);
     EXPECT_EQ(ErrorCode::FAILURE, engine.InferAsync({valid, mismatched}, outputs, *stream));
+    ASSERT_EQ(1u, outputs.size());
+    EXPECT_EQ("sentinel", outputs[0].name);
+}
+
+TEST(GpuTensorRtTest, RejectsBatchedItemWithMultipleFrames) {
+    const std::string enginePath = GetEnginePathFromEnv("NF_GPU_TENSORRT_DYNAMIC_ENGINE");
+    if (enginePath.empty()) {
+        GTEST_SKIP() << "NF_GPU_TENSORRT_DYNAMIC_ENGINE not set";
+    }
+    if (GpuDevice::GetDeviceCount() == 0) {
+        GTEST_SKIP() << "No GPU device available on this host";
+    }
+
+    TensorRtInferenceEngine engine;
+    InferenceEngineConfig config;
+    config.modelPath = enginePath;
+    config.deviceId = 0;
+    config.maxBatchSize = 4;
+    ASSERT_EQ(ErrorCode::SUCCESS, engine.Load(config));
+
+    auto stream = GpuStream::Create(0);
+    ASSERT_NE(nullptr, stream);
+
+    // Batched items must be single frames. Both items declare shape[0] == 2, so
+    // they agree on ExpectedBytes and own large enough buffers; the batch-dim
+    // check is the only validation that can reject this batch.
+    std::vector<float> firstValues(96, 1.0f);
+    GpuTensor firstMultiFrame = MakeTensor({2, 3, 4, 4}, firstValues, 61);
+    ASSERT_NE(nullptr, firstMultiFrame.buffer);
+    ASSERT_EQ(96u * sizeof(float), firstMultiFrame.buffer->SizeBytes());
+
+    std::vector<float> secondValues(96, 2.0f);
+    GpuTensor secondMultiFrame = MakeTensor({2, 3, 4, 4}, secondValues, 62);
+    ASSERT_NE(nullptr, secondMultiFrame.buffer);
+    ASSERT_EQ(96u * sizeof(float), secondMultiFrame.buffer->SizeBytes());
+
+    std::vector<GpuTensor> outputs;
+    outputs.push_back(MakeSentinelTensor());
+    ASSERT_NE(nullptr, outputs.back().buffer);
+    EXPECT_EQ(ErrorCode::FAILURE, engine.InferAsync({firstMultiFrame, secondMultiFrame}, outputs, *stream));
+    ASSERT_EQ(1u, outputs.size());
+    EXPECT_EQ("sentinel", outputs[0].name);
+}
+
+TEST(GpuTensorRtTest, RejectsBatchedItemsWithMismatchedExpectedBytes) {
+    const std::string enginePath = GetEnginePathFromEnv("NF_GPU_TENSORRT_DYNAMIC_ENGINE");
+    if (enginePath.empty()) {
+        GTEST_SKIP() << "NF_GPU_TENSORRT_DYNAMIC_ENGINE not set";
+    }
+    if (GpuDevice::GetDeviceCount() == 0) {
+        GTEST_SKIP() << "No GPU device available on this host";
+    }
+
+    TensorRtInferenceEngine engine;
+    InferenceEngineConfig config;
+    config.modelPath = enginePath;
+    config.deviceId = 0;
+    config.maxBatchSize = 4;
+    ASSERT_EQ(ErrorCode::SUCCESS, engine.Load(config));
+
+    auto stream = GpuStream::Create(0);
+    ASSERT_NE(nullptr, stream);
+
+    // Second item declares a smaller shape (12 floats) but owns an oversized
+    // 96-float buffer, so the failure must come from the per-item expected-bytes
+    // mismatch rather than from the undersized-buffer branch.
+    std::vector<float> validValues(48, 1.0f);
+    GpuTensor valid = MakeTensor({1, 3, 4, 4}, validValues, 71);
+    ASSERT_NE(nullptr, valid.buffer);
+
+    std::vector<float> oversizedValues(96, 2.0f);
+    GpuTensor smallerShape = MakeTensor({1, 3, 2, 2}, oversizedValues, 72);
+    ASSERT_NE(nullptr, smallerShape.buffer);
+    ASSERT_EQ(96u * sizeof(float), smallerShape.buffer->SizeBytes());
+    ASSERT_EQ(12u * sizeof(float), smallerShape.ExpectedBytes());
+
+    std::vector<GpuTensor> outputs;
+    outputs.push_back(MakeSentinelTensor());
+    ASSERT_NE(nullptr, outputs.back().buffer);
+    EXPECT_EQ(ErrorCode::FAILURE, engine.InferAsync({valid, smallerShape}, outputs, *stream));
+    ASSERT_EQ(1u, outputs.size());
+    EXPECT_EQ("sentinel", outputs[0].name);
+}
+
+TEST(GpuTensorRtTest, RejectsUnshapedInputWithMismatchedDtype) {
+    const std::string enginePath = GetEnginePathFromEnv("NF_GPU_TENSORRT_DYNAMIC_ENGINE");
+    if (enginePath.empty()) {
+        GTEST_SKIP() << "NF_GPU_TENSORRT_DYNAMIC_ENGINE not set";
+    }
+    if (GpuDevice::GetDeviceCount() == 0) {
+        GTEST_SKIP() << "No GPU device available on this host";
+    }
+
+    TensorRtInferenceEngine engine;
+    InferenceEngineConfig config;
+    config.modelPath = enginePath;
+    config.deviceId = 0;
+    config.maxBatchSize = 1;
+    ASSERT_EQ(ErrorCode::SUCCESS, engine.Load(config));
+
+    auto stream = GpuStream::Create(0);
+    ASSERT_NE(nullptr, stream);
+
+    // Non-batched path with an empty shape: byte counts are not inferred for
+    // dynamic dims, but the dtype must still match the engine binding.
+    std::vector<float> values(48, 1.0f);
+    GpuTensor unshaped = MakeTensor({}, values, 81);
+    ASSERT_NE(nullptr, unshaped.buffer);
+    ASSERT_TRUE(unshaped.shape.empty());
+    unshaped.dtype = DataType::kFloat16;
+
+    std::vector<GpuTensor> outputs;
+    outputs.push_back(MakeSentinelTensor());
+    ASSERT_NE(nullptr, outputs.back().buffer);
+    EXPECT_EQ(ErrorCode::FAILURE, engine.InferAsync({unshaped}, outputs, *stream));
     ASSERT_EQ(1u, outputs.size());
     EXPECT_EQ("sentinel", outputs[0].name);
 }

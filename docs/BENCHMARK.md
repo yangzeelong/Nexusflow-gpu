@@ -196,16 +196,19 @@ $env:NF_GPU_TENSORRT_MULTI_ENGINE   = "C:\Code\Nexusflow-gpu\third_party\tiny_mu
 .\build-trt\tests\Release\nexusflow_gpu_tests.exe
 ```
 
-五个 TensorRT 检查用例覆盖：
+八个 TensorRT 检查用例覆盖：
 
 | 用例 | 验证点 |
 | --- | --- |
 | `GpuTensorRtTest.StaticEngineRunsAsyncInference` | 静态 engine 异步推理结果与输入 ×2 对齐、`Unload()` 后状态复位 |
 | `GpuTensorRtTest.DynamicBatchEnginePacksInputs` | 动态 batch 把多条 `GpuTensor` 打包成 `2x3x4x4` 输出 |
 | `GpuTensorRtTest.RejectsInputShapeBufferMismatch` | 输入 shape 与 buffer 大小不匹配（含批量打包路径）时返回 `FAILURE` |
+| `GpuTensorRtTest.RejectsBatchedItemWithMultipleFrames` | 打包模式拒绝 `shape[0] != 1` 的多帧输入 |
+| `GpuTensorRtTest.RejectsBatchedItemsWithMismatchedExpectedBytes` | 打包模式拒绝条目间字节数不一致的输入 |
+| `GpuTensorRtTest.RejectsUnshapedInputWithMismatchedDtype` | 空 shape 输入仍校验 dtype 与引擎绑定一致 |
 | `GpuTensorRtTest.MultiOutputEngineProducesNamedTensors` | 双输出按名称（`mul_out`/`add_out`）分别校验 |
 | `GpuTensorRtTest.GpuInferModulePipelineWithTensorRtBackend` | `GpuInferModule` 以 `backend=tensorrt` 在 Pipeline 中端到端流转 |
 
-参考环境实测：TensorRT 10.14.1.48 + RTX 4070 SUPER，TensorRT 后端用例全部通过；全量回归结果以实际运行 `nexusflow_gpu_tests.exe` 输出为准。
+参考环境实测：TensorRT 10.14.1.48 + RTX 4070 SUPER，TensorRT 后端用例 8/8 通过；全量回归 35 个用例通过（无 SKIP）。
 
 

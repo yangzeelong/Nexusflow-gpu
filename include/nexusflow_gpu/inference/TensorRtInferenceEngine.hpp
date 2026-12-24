@@ -28,6 +28,19 @@ public:
     std::vector<TensorBindingSpec> GetInputSpecs() const override;
     std::vector<TensorBindingSpec> GetOutputSpecs() const override;
 
+    /// Enqueues one inference pass on @p stream.
+    ///
+    /// Accepted input layouts:
+    /// - 1-to-1: `inputs.size() == GetInputSpecs().size()`, each tensor bound directly.
+    /// - Batched packing: one engine input and `inputs.size() > 1`; every item is
+    ///   copied contiguously into an internal staging buffer and the batch dim is
+    ///   set from `inputs.size()`.
+    ///
+    /// Batched packing requires every item to describe exactly one frame
+    /// (`shape[0] == 1`) and every item to report the same `ExpectedBytes()`.
+    /// Inputs are fully validated before any context binding is touched; when
+    /// validation fails, `InferAsync` returns `ErrorCode::FAILURE` and leaves the
+    /// caller's @p outputs untouched.
     ErrorCode InferAsync(const std::vector<GpuTensor>& inputs,
                          std::vector<GpuTensor>& outputs,
                          GpuStream& stream) override;

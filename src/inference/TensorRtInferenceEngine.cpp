@@ -267,6 +267,14 @@ ErrorCode TensorRtInferenceEngine::InferAsync(const std::vector<GpuTensor>& inpu
                           i, spec.name);
                 return ErrorCode::FAILURE;
             }
+            // Every packed item must describe exactly one frame; the batch
+            // dimension is provided by the packer, not by the caller's shape.
+            if (!inputs[i].shape.empty() && inputs[i].shape[0] != 1) {
+                LOG_ERROR("TensorRtInferenceEngine::InferAsync input {} batch dim {} invalid: "
+                          "batched mode requires single-frame inputs (shape[0] == 1)",
+                          i, inputs[i].shape[0]);
+                return ErrorCode::FAILURE;
+            }
             if (inputs[i].ExpectedBytes() != perItemBytes) {
                 LOG_ERROR("TensorRtInferenceEngine::InferAsync input {} expected bytes {} mismatch item bytes {}",
                           i, inputs[i].ExpectedBytes(), perItemBytes);
@@ -298,9 +306,7 @@ ErrorCode TensorRtInferenceEngine::InferAsync(const std::vector<GpuTensor>& inpu
         }
 
         std::vector<std::int64_t> batchShape = inputs[0].shape;
-        if (!batchShape.empty()) {
-            batchShape[0] = static_cast<std::int64_t>(inputs.size());
-        }
+        batchShape[0] = static_cast<std::int64_t>(inputs.size());
         if (!m_impl->context->setInputShape(spec.name.c_str(), ToTrtDims(batchShape))) {
             LOG_ERROR("TensorRtInferenceEngine setInputShape failed for '{}'", spec.name);
             return ErrorCode::FAILURE;
@@ -323,12 +329,15 @@ ErrorCode TensorRtInferenceEngine::InferAsync(const std::vector<GpuTensor>& inpu
                 LOG_ERROR("TensorRtInferenceEngine::InferAsync input {} is invalid", i);
                 return ErrorCode::FAILURE;
             }
+            // dtype agreement is shape-independent, so enforce it even when the
+            // caller omits the shape (dynamic engine dims cannot be resolved
+            // here, hence no expected byte count is inferred in that case).
+            if (spec.dtype != DataType::kUnknown && inputs[i].dtype != spec.dtype) {
+                LOG_ERROR("TensorRtInferenceEngine::InferAsync input {} dtype mismatch with engine spec '{}'",
+                          i, spec.name);
+                return ErrorCode::FAILURE;
+            }
             if (!inputs[i].shape.empty()) {
-                if (spec.dtype != DataType::kUnknown && inputs[i].dtype != spec.dtype) {
-                    LOG_ERROR("TensorRtInferenceEngine::InferAsync input {} dtype mismatch with engine spec '{}'",
-                              i, spec.name);
-                    return ErrorCode::FAILURE;
-                }
                 const std::size_t expectedBytes = inputs[i].ExpectedBytes();
                 if (expectedBytes == 0) {
                     LOG_ERROR("TensorRtInferenceEngine::InferAsync input {} has unresolved shape or dtype", i);
@@ -339,6 +348,9 @@ ErrorCode TensorRtInferenceEngine::InferAsync(const std::vector<GpuTensor>& inpu
                               i, inputs[i].buffer->SizeBytes(), expectedBytes);
                     return ErrorCode::FAILURE;
                 }
+            } else if (inputs[i].buffer->SizeBytes() == 0) {
+                LOG_ERROR("TensorRtInferenceEngine::InferAsync input {} has empty shape and empty buffer", i);
+                return ErrorCode::FAILURE;
             }
         }
         for (std::size_t i = 0; i < inputs.size(); ++i) {

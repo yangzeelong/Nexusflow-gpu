@@ -697,6 +697,21 @@ TEST(GpuVisionModulesTest, PostprocessYoloV8GpuAndCpuMatchOnLargeTensor) {
     EXPECT_FLOAT_EQ(210.0f, cpuBatch.items[1].detections[2].box.y2);
 }
 
+TEST(GpuVisionModulesTest, PostprocessRejectsUnsupportedNmsBackend) {
+    // No pipeline / GPU device needed: Configure() validates the config directly.
+    auto configureWith = [](const std::string& backend) {
+        Config cfg;
+        cfg.Add("nmsBackend", backend);
+        GpuPostprocessModule post("post_nms_backend");
+        return post.Configure(cfg);
+    };
+
+    EXPECT_EQ(ErrorCode::FAILURE, configureWith("auto"));
+    EXPECT_EQ(ErrorCode::FAILURE, configureWith("bogus"));
+    EXPECT_EQ(ErrorCode::SUCCESS, configureWith("cpu"));
+    EXPECT_EQ(ErrorCode::SUCCESS, configureWith("gpu"));
+}
+
 TEST(GpuVisionModulesTest, SupportsMaxBatchSizeAliasAndMixedBatchSize) {
     Config batcherCfg;
     batcherCfg.Add("maxBatchSize", 3);
