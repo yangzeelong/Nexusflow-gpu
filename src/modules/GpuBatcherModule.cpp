@@ -4,6 +4,8 @@
 #include <nexusflow/Metrics.hpp>
 #include <nexusflow/PipelineContext.hpp>
 
+#include <algorithm>
+
 namespace nexusflow {
 namespace gpu {
 
@@ -144,7 +146,7 @@ void GpuBatcherModule::ProcessMultiRoute(Message& inputMessage) {
         const auto& frame = inputMessage.Borrow<GpuFrame>();
         WaitInputReady(frame.readyEvent);
         const RouteEnqueueResult result =
-            EnqueueRouteItem(m_routeFrames, frame.streamId, frame, m_maxBatchSize);
+            EnqueueRouteItem(m_routeFrames, frame.streamId, frame, RouteQueueCapacity());
         if (result == RouteEnqueueResult::kOutOfRange) {
             LOG_WARN("GpuBatcherModule '{}': dropping GpuFrame with streamId {} (routeCount {})",
                      GetModuleName(), frame.streamId, m_routeCount);
@@ -164,7 +166,7 @@ void GpuBatcherModule::ProcessMultiRoute(Message& inputMessage) {
         const auto& tensor = inputMessage.Borrow<GpuTensor>();
         WaitInputReady(tensor.readyEvent);
         const RouteEnqueueResult result =
-            EnqueueRouteItem(m_routeTensors, tensor.streamId, tensor, m_maxBatchSize);
+            EnqueueRouteItem(m_routeTensors, tensor.streamId, tensor, RouteQueueCapacity());
         if (result == RouteEnqueueResult::kOutOfRange) {
             LOG_WARN("GpuBatcherModule '{}': dropping GpuTensor with streamId {} (routeCount {})",
                      GetModuleName(), tensor.streamId, m_routeCount);
@@ -275,8 +277,11 @@ void GpuBatcherModule::EmitMultiRouteFrameBatch() {
     }
 }
 
-void GpuBatcherModule::ReportDroppedItems(std::uint64_t count) {
-    auto ctx = GetContext();
+std::size_t GpuBatcherModule::RouteQueueCapacity() const {
+    return std::max<std::size_t>(m_maxBatchSize, 4);
+}
+
+void GpuBatcherModule::ReportDroppedItems(std::uint64_t count) {    auto ctx = GetContext();
     if (ctx) {
         ctx->GetMetrics().IncrementCounter(m_metricDroppedItemsTotal, count);
     }

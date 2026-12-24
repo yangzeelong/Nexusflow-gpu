@@ -86,6 +86,10 @@ gpu::GpuTensor CloneAble<gpu::GpuTensor>::Clone(const gpu::GpuTensor& src) {
 gpu::GpuBatch CloneAble<gpu::GpuBatch>::Clone(const gpu::GpuBatch& src) {
     gpu::GpuBatch copy;
     copy.batchId = src.batchId;
+    // Per-item identity must survive a deep clone: a fan-out that clones a
+    // multi-route batch would otherwise lose which stream each item came from.
+    copy.routeIds = src.routeIds;
+    copy.frameIds = src.frameIds;
 
     if (src.readyEvent) {
         src.readyEvent->Synchronize();

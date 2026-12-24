@@ -84,6 +84,11 @@ private:
     void EmitMultiRouteFrameBatch();
     void ReportDroppedItems(std::uint64_t count);
 
+    /// Per-route queue depth in multi-route mode. Decoupled from the batch width:
+    /// a route that decodes faster than the batch is consumed must be able to
+    /// buffer a few frames instead of overflowing on every message.
+    std::size_t RouteQueueCapacity() const;
+
     std::size_t m_maxBatchSize = 4;
     std::uint64_t m_nextBatchId = 0;
 
