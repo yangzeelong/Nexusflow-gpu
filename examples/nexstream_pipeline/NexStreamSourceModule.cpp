@@ -8,12 +8,26 @@
 #include <chrono>
 #include <cstring>
 #include <utility>
+#include <vector>
 
 namespace nexusflow {
 namespace gpu {
 namespace demo {
 
 namespace {
+
+/// Placeholder frames are emitted on a fixed 33 ms interval during the start
+/// delay. Emitting one per `Process()` call would spin the worker at thousands of
+/// frames per second and saturate the GPU with preprocess work for frames nobody
+/// sees. The effective rate is a little below 30 fps: a skipped call returns
+/// without an output, so the worker's own idle backoff (sourceIdleMs, 1 ms) plus
+/// the OS timer granularity add to the interval.
+constexpr int kPlaceholderIntervalMs = 33;
+
+/// Fallback placeholder geometry when `outputWidth`/`outputHeight` are 0 (native
+/// size), which is only known after the reader has opened the stream.
+constexpr int kDefaultPlaceholderWidth = 1280;
+constexpr int kDefaultPlaceholderHeight = 720;
 
 /// Converts a NexStream timestamp (in `TimeBase()` units) to microseconds.
 std::int64_t PtsToMicroseconds(const nexstream::VideoFrame& frame) {
@@ -65,6 +79,7 @@ ErrorCode NexStreamSourceModule::Configure(const Config& config) {
     m_outputHeight = config.GetValueOrDefault<int>("outputHeight", m_outputHeight);
     m_liveDropOldFrames = config.GetValueOrDefault<bool>("liveDropOldFrames", m_liveDropOldFrames);
     m_loopFile = config.GetValueOrDefault<bool>("loopFile", m_loopFile);
+    m_startDelayMs = config.GetValueOrDefault<int>("startDelayMs", m_startDelayMs);
 
     if (m_uri.empty()) {
         LOG_ERROR("NexStreamSourceModule '{}': empty uri", GetModuleName());
@@ -73,6 +88,11 @@ ErrorCode NexStreamSourceModule::Configure(const Config& config) {
     if (m_outputWidth < 0 || m_outputHeight < 0) {
         LOG_ERROR("NexStreamSourceModule '{}': invalid output size {}x{}",
                   GetModuleName(), m_outputWidth, m_outputHeight);
+        return ErrorCode::FAILURE;
+    }
+    if (m_startDelayMs < 0) {
+        LOG_ERROR("NexStreamSourceModule '{}': invalid startDelayMs {} (must be >= 0)",
+                  GetModuleName(), m_startDelayMs);
         return ErrorCode::FAILURE;
     }
     return ErrorCode::SUCCESS;
@@ -131,8 +151,78 @@ ErrorCode NexStreamSourceModule::OnGpuInit() {
     if (!OpenReader()) {
         return ErrorCode::FAILURE;
     }
+
+    // The delay is measured from Init(), so every route's clock starts when the
+    // pipeline starts and a per-route `startDelayMs` staggers the routes.
+    m_startTime = std::chrono::steady_clock::now();
+    m_delayActive = m_startDelayMs > 0;
+    m_placeholderFrames = 0;
+    if (m_delayActive) {
+        if (!AllocatePlaceholderFrame()) {
+            CloseReader();
+            return ErrorCode::FAILURE;
+        }
+        // Backdate the last emission so the first placeholder goes out at once.
+        m_lastPlaceholderTime = m_startTime - std::chrono::milliseconds(kPlaceholderIntervalMs);
+        LOG_INFO("NexStreamSourceModule '{}': delaying decoded frames by {} ms; emitting {}x{} placeholder frames",
+                 GetModuleName(), m_startDelayMs, m_placeholderWidth, m_placeholderHeight);
+    }
+
+    // The reader starts immediately even when delayed: it keeps decoding into the
+    // bounded queue, so the first real frame is ready when the delay ends.
     m_readerThread = std::thread([this]() { ReaderLoop(); });
     return ErrorCode::SUCCESS;
+}
+
+bool NexStreamSourceModule::AllocatePlaceholderFrame() {
+    m_placeholderWidth = m_outputWidth > 0 ? m_outputWidth : kDefaultPlaceholderWidth;
+    m_placeholderHeight = m_outputHeight > 0 ? m_outputHeight : kDefaultPlaceholderHeight;
+    const std::size_t bytes = static_cast<std::size_t>(m_placeholderWidth) *
+                              static_cast<std::size_t>(m_placeholderHeight) * 3u;
+
+    m_placeholderBuffer = GpuBuffer::Allocate(bytes, GetDeviceId(), MemoryType::kDevice);
+    if (!m_placeholderBuffer) {
+        LOG_ERROR("NexStreamSourceModule '{}': failed to allocate a {}x{} placeholder frame",
+                  GetModuleName(), m_placeholderWidth, m_placeholderHeight);
+        return false;
+    }
+    // Zeroed once: every placeholder frame reuses this buffer and its pixels never
+    // change, so the black fill is a one-time upload.
+    std::vector<std::uint8_t> zeros(bytes, 0);
+    if (!m_placeholderBuffer->CopyFromHost(zeros.data(), bytes)) {
+        LOG_ERROR("NexStreamSourceModule '{}': failed to clear the placeholder frame",
+                  GetModuleName());
+        m_placeholderBuffer.reset();
+        return false;
+    }
+    return true;
+}
+
+void NexStreamSourceModule::EmitPlaceholderFrame() {
+    if (!m_placeholderBuffer) {
+        return;
+    }
+
+    GpuFrame out;
+    // Shared, not copied: the buffer is read-only after Init().
+    out.buffer = m_placeholderBuffer;
+    out.readyEvent = RecordOutputReady();
+    // Same counter as real frames, so FrameCache lookups stay contiguous.
+    out.frameId = ++m_nextFrameId;
+    out.ptsUs = 0;
+    // Left at the source's default, exactly like real frames; RouteTagModule
+    // stamps the route index downstream.
+    out.streamId = 0;
+    out.width = m_placeholderWidth;
+    out.height = m_placeholderHeight;
+    out.pitch = m_placeholderWidth * 3;
+    out.format = PixelFormat::kBGR8;
+    ++m_placeholderFrames;
+
+    if (m_cache) {
+        m_cache->Put(out);
+    }
+    Broadcast(MakeMessage(std::move(out), GetModuleName()));
 }
 
 ErrorCode NexStreamSourceModule::OnGpuDeInit() {
@@ -145,6 +235,10 @@ ErrorCode NexStreamSourceModule::OnGpuDeInit() {
         std::lock_guard<std::mutex> lock(m_queueMutex);
         m_queue.clear();
     }
+    // Frames already handed downstream keep the buffer alive through their own
+    // shared_ptr; this only drops the module's reference.
+    m_placeholderBuffer.reset();
+    m_delayActive = false;
     return ErrorCode::SUCCESS;
 }
 
@@ -218,6 +312,26 @@ void NexStreamSourceModule::ReaderLoop() {
 }
 
 void NexStreamSourceModule::ProcessGpu(Message& /*inputMessage*/, GpuStream& /*stream*/) {
+    if (m_delayActive) {
+        const auto now = std::chrono::steady_clock::now();
+        const auto elapsedMs =
+            std::chrono::duration_cast<std::chrono::milliseconds>(now - m_startTime).count();
+        if (elapsedMs < m_startDelayMs) {
+            // Paced placeholder output. Returning without an output lets the
+            // worker's own idle backoff (sourceIdleMs) set the pace, so
+            // ReportBlockedWaitEnded() is deliberately not called here: the module
+            // is not waiting on anything, it is throttling itself.
+            if (now - m_lastPlaceholderTime >= std::chrono::milliseconds(kPlaceholderIntervalMs)) {
+                m_lastPlaceholderTime = now;
+                EmitPlaceholderFrame();
+            }
+            return;
+        }
+        m_delayActive = false;
+        LOG_INFO("NexStreamSourceModule '{}': start delay of {} ms elapsed after {} placeholder frames; switching to decoded frames",
+                 GetModuleName(), m_startDelayMs, m_placeholderFrames);
+    }
+
     nexstream::VideoFrame frame;
     {
         std::lock_guard<std::mutex> lock(m_queueMutex);
