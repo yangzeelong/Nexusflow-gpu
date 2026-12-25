@@ -77,6 +77,7 @@ ErrorCode GpuBatcherModule::Configure(const Config& config) {
     }
     m_maxWaitMs = maxWaitMs;
     m_hasPartialWaitStart = false;
+    m_roundRobinCursor = 0;
     m_routeCount = static_cast<std::size_t>(routeCount);
     if (m_routeCount > 0) {
         m_routeFrames.assign(m_routeCount, std::deque<GpuFrame>());
@@ -110,6 +111,7 @@ ErrorCode GpuBatcherModule::OnGpuDeInit() {
         queue.clear();
     }
     m_hasPartialWaitStart = false;
+    m_roundRobinCursor = 0;
     return ErrorCode::SUCCESS;
 }
 
@@ -203,50 +205,32 @@ void GpuBatcherModule::ProcessMultiRoute(Message& inputMessage) {
              GetModuleName(), inputMessage.ToString());
 }
 
-bool GpuBatcherModule::AllRoutesReady(const std::vector<std::deque<GpuTensor>>& queues) const {
-    if (queues.size() != m_routeCount) {
-        return false;
-    }
-    for (const auto& queue : queues) {
-        if (queue.empty()) {
-            return false;
-        }
-    }
-    return true;
+std::size_t GpuBatcherModule::TargetMultiRouteBatchSize() const {
+    return std::min(m_routeCount, m_maxBatchSize);
 }
 
-bool GpuBatcherModule::AllRoutesReady(const std::vector<std::deque<GpuFrame>>& queues) const {
-    if (queues.size() != m_routeCount) {
-        return false;
-    }
-    for (const auto& queue : queues) {
-        if (queue.empty()) {
-            return false;
-        }
-    }
-    return true;
-}
-
-bool GpuBatcherModule::AnyRouteNonEmpty(const std::vector<std::deque<GpuTensor>>& queues) const {
+std::size_t GpuBatcherModule::CountReadyRoutes(const std::vector<std::deque<GpuTensor>>& queues) const {
+    std::size_t ready = 0;
     for (const auto& queue : queues) {
         if (!queue.empty()) {
-            return true;
+            ++ready;
         }
     }
-    return false;
+    return ready;
 }
 
-bool GpuBatcherModule::AnyRouteNonEmpty(const std::vector<std::deque<GpuFrame>>& queues) const {
+std::size_t GpuBatcherModule::CountReadyRoutes(const std::vector<std::deque<GpuFrame>>& queues) const {
+    std::size_t ready = 0;
     for (const auto& queue : queues) {
         if (!queue.empty()) {
-            return true;
+            ++ready;
         }
     }
-    return false;
+    return ready;
 }
 
 bool GpuBatcherModule::HasAnyPendingMultiRoute() const {
-    return AnyRouteNonEmpty(m_routeTensors) || AnyRouteNonEmpty(m_routeFrames);
+    return CountReadyRoutes(m_routeTensors) > 0 || CountReadyRoutes(m_routeFrames) > 0;
 }
 
 void GpuBatcherModule::RefreshPartialWaitTimer(std::chrono::steady_clock::time_point now) {
@@ -261,41 +245,47 @@ void GpuBatcherModule::RefreshPartialWaitTimer(std::chrono::steady_clock::time_p
 void GpuBatcherModule::TryEmitMultiRouteBatch(bool forcePartialOnFlush) {
     // Tensors take priority; buffered frames wait for the next emission so that
     // one batch never mixes frames and tensors.
+    const std::size_t targetBatch = TargetMultiRouteBatchSize();
+    if (targetBatch == 0) {
+        return;
+    }
+
+    const std::size_t readyTensors = CountReadyRoutes(m_routeTensors);
+    const std::size_t readyFrames = CountReadyRoutes(m_routeFrames);
+
     if (m_maxWaitMs <= 0) {
-        if (AllRoutesReady(m_routeTensors)) {
-            EmitMultiRouteTensorBatch();
+        if (readyTensors >= targetBatch) {
+            EmitMultiRouteTensorBatch(targetBatch);
             return;
         }
-        if (AllRoutesReady(m_routeFrames)) {
-            EmitMultiRouteFrameBatch();
+        if (readyFrames >= targetBatch) {
+            EmitMultiRouteFrameBatch(targetBatch);
         }
         return;
     }
 
     const auto now = std::chrono::steady_clock::now();
-    if (AllRoutesReady(m_routeTensors)) {
-        EmitMultiRouteTensorBatch();
+    if (readyTensors >= targetBatch) {
+        EmitMultiRouteTensorBatch(targetBatch);
         RefreshPartialWaitTimer(now);
         return;
     }
-    if (AllRoutesReady(m_routeFrames)) {
-        EmitMultiRouteFrameBatch();
+    if (readyFrames >= targetBatch) {
+        EmitMultiRouteFrameBatch(targetBatch);
         RefreshPartialWaitTimer(now);
         return;
     }
 
-    const bool hasTensors = AnyRouteNonEmpty(m_routeTensors);
-    const bool hasFrames = AnyRouteNonEmpty(m_routeFrames);
-    if (!hasTensors && !hasFrames) {
+    if (readyTensors == 0 && readyFrames == 0) {
         m_hasPartialWaitStart = false;
         return;
     }
 
     if (forcePartialOnFlush) {
-        if (hasTensors) {
-            EmitMultiRouteTensorBatch();
+        if (readyTensors > 0) {
+            EmitMultiRouteTensorBatch(readyTensors);
         } else {
-            EmitMultiRouteFrameBatch();
+            EmitMultiRouteFrameBatch(readyFrames);
         }
         RefreshPartialWaitTimer(now);
         return;
@@ -308,22 +298,31 @@ void GpuBatcherModule::TryEmitMultiRouteBatch(bool forcePartialOnFlush) {
     }
 
     if (now - m_partialWaitStart >= std::chrono::milliseconds(m_maxWaitMs)) {
-        if (hasTensors) {
-            EmitMultiRouteTensorBatch();
+        if (readyTensors > 0) {
+            EmitMultiRouteTensorBatch(readyTensors);
         } else {
-            EmitMultiRouteFrameBatch();
+            EmitMultiRouteFrameBatch(readyFrames);
         }
         RefreshPartialWaitTimer(now);
     }
 }
 
-void GpuBatcherModule::EmitMultiRouteTensorBatch() {
+void GpuBatcherModule::EmitMultiRouteTensorBatch(std::size_t maxItems) {
+    const std::size_t targetBatch = TargetMultiRouteBatchSize();
+    const std::size_t limit = std::min(maxItems, targetBatch);
+    if (limit == 0 || m_routeCount == 0) {
+        return;
+    }
+
     GpuBatch batch;
-    batch.batchId = ++m_nextBatchId;
-    batch.tensors.reserve(m_routeCount);
-    batch.routeIds.reserve(m_routeCount);
-    batch.frameIds.reserve(m_routeCount);
-    for (std::size_t route = 0; route < m_routeCount; ++route) {
+    batch.tensors.reserve(limit);
+    batch.routeIds.reserve(limit);
+    batch.frameIds.reserve(limit);
+
+    std::size_t lastTakenRoute = m_roundRobinCursor;
+    bool tookAny = false;
+    for (std::size_t offset = 0; offset < m_routeCount && batch.tensors.size() < limit; ++offset) {
+        const std::size_t route = (m_roundRobinCursor + offset) % m_routeCount;
         if (m_routeTensors[route].empty()) {
             continue;
         }
@@ -331,11 +330,15 @@ void GpuBatcherModule::EmitMultiRouteTensorBatch() {
         batch.routeIds.push_back(static_cast<std::uint32_t>(route));
         batch.frameIds.push_back(m_routeTensors[route].front().frameId);
         m_routeTensors[route].pop_front();
+        lastTakenRoute = route;
+        tookAny = true;
     }
     const std::size_t itemCount = batch.Size();
-    if (itemCount == 0) {
+    if (!tookAny || itemCount == 0) {
         return;
     }
+    m_roundRobinCursor = (lastTakenRoute + 1u) % m_routeCount;
+    batch.batchId = ++m_nextBatchId;
     batch.readyEvent = RecordOutputReady();
 
     Broadcast(MakeMessage(std::move(batch), GetModuleName()));
@@ -344,19 +347,28 @@ void GpuBatcherModule::EmitMultiRouteTensorBatch() {
     if (ctx) {
         ctx->GetMetrics().IncrementCounter(m_metricBatchesTotal, 1);
         ctx->GetMetrics().IncrementCounter(m_metricItemsTotal, static_cast<std::uint64_t>(itemCount));
-        if (itemCount < m_routeCount) {
+        if (itemCount < targetBatch) {
             ctx->GetMetrics().IncrementCounter(m_metricPartialBatchesTotal, 1);
         }
     }
 }
 
-void GpuBatcherModule::EmitMultiRouteFrameBatch() {
+void GpuBatcherModule::EmitMultiRouteFrameBatch(std::size_t maxItems) {
+    const std::size_t targetBatch = TargetMultiRouteBatchSize();
+    const std::size_t limit = std::min(maxItems, targetBatch);
+    if (limit == 0 || m_routeCount == 0) {
+        return;
+    }
+
     GpuBatch batch;
-    batch.batchId = ++m_nextBatchId;
-    batch.frames.reserve(m_routeCount);
-    batch.routeIds.reserve(m_routeCount);
-    batch.frameIds.reserve(m_routeCount);
-    for (std::size_t route = 0; route < m_routeCount; ++route) {
+    batch.frames.reserve(limit);
+    batch.routeIds.reserve(limit);
+    batch.frameIds.reserve(limit);
+
+    std::size_t lastTakenRoute = m_roundRobinCursor;
+    bool tookAny = false;
+    for (std::size_t offset = 0; offset < m_routeCount && batch.frames.size() < limit; ++offset) {
+        const std::size_t route = (m_roundRobinCursor + offset) % m_routeCount;
         if (m_routeFrames[route].empty()) {
             continue;
         }
@@ -364,11 +376,15 @@ void GpuBatcherModule::EmitMultiRouteFrameBatch() {
         batch.routeIds.push_back(static_cast<std::uint32_t>(route));
         batch.frameIds.push_back(m_routeFrames[route].front().frameId);
         m_routeFrames[route].pop_front();
+        lastTakenRoute = route;
+        tookAny = true;
     }
     const std::size_t itemCount = batch.Size();
-    if (itemCount == 0) {
+    if (!tookAny || itemCount == 0) {
         return;
     }
+    m_roundRobinCursor = (lastTakenRoute + 1u) % m_routeCount;
+    batch.batchId = ++m_nextBatchId;
     batch.readyEvent = RecordOutputReady();
 
     Broadcast(MakeMessage(std::move(batch), GetModuleName()));
@@ -377,7 +393,7 @@ void GpuBatcherModule::EmitMultiRouteFrameBatch() {
     if (ctx) {
         ctx->GetMetrics().IncrementCounter(m_metricBatchesTotal, 1);
         ctx->GetMetrics().IncrementCounter(m_metricItemsTotal, static_cast<std::uint64_t>(itemCount));
-        if (itemCount < m_routeCount) {
+        if (itemCount < targetBatch) {
             ctx->GetMetrics().IncrementCounter(m_metricPartialBatchesTotal, 1);
         }
     }
