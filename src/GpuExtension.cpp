@@ -7,6 +7,7 @@
 #include <nexusflow_gpu/inference/TensorRtInferenceEngine.hpp>
 #include <nexusflow_gpu/modules/GpuBatcherModule.hpp>
 #include <nexusflow_gpu/modules/GpuInferModule.hpp>
+#include <nexusflow_gpu/modules/GpuPosePostprocessModule.hpp>
 #include <nexusflow_gpu/modules/GpuPostprocessModule.hpp>
 #include <nexusflow_gpu/modules/GpuPreprocessModule.hpp>
 
@@ -33,6 +34,7 @@ void RegisterBuiltinGpuModules() {
     auto& moduleFactory = nexusflow::ModuleFactory::GetInstance();
     moduleFactory.Register<GpuBatcherModule>("GpuBatcherModule");
     moduleFactory.Register<GpuInferModule>("GpuInferModule");
+    moduleFactory.Register<GpuPosePostprocessModule>("GpuPosePostprocessModule");
     moduleFactory.Register<GpuPostprocessModule>("GpuPostprocessModule");
     moduleFactory.Register<GpuPreprocessModule>("GpuPreprocessModule");
 

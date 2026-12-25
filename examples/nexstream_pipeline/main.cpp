@@ -11,6 +11,7 @@
 #include <nexusflow_gpu/GpuExtension.hpp>
 #include <nexusflow_gpu/modules/GpuBatcherModule.hpp>
 #include <nexusflow_gpu/modules/GpuInferModule.hpp>
+#include <nexusflow_gpu/modules/GpuPosePostprocessModule.hpp>
 #include <nexusflow_gpu/modules/GpuPostprocessModule.hpp>
 #include <nexusflow_gpu/modules/GpuPreprocessModule.hpp>
 
@@ -135,6 +136,84 @@ COLORREF TrackColor(int trackId) {
     return kPalette[static_cast<std::size_t>(trackId) % count];
 }
 
+/// COCO body keypoint connections of the 17-point YOLOv8-pose layout, drawn as
+/// the skeleton of every pose.
+const int kPoseSkeleton[][2] = {
+    {0, 1},   {0, 2},   {1, 3},   {2, 4},   {5, 6},   {5, 7},   {7, 9},   {6, 8},
+    {8, 10},  {5, 11},  {6, 12},  {11, 12}, {11, 13}, {13, 15}, {12, 14}, {14, 16},
+};
+
+/// Keypoints below this score are not drawn: the model reports low confidence
+/// for occluded joints, which would otherwise show up as noise.
+const float kPoseKeypointMinScore = 0.3f;
+
+/// Radius in pixels of the dot drawn at every visible keypoint.
+const int kPoseKeypointRadius = 3;
+
+/// Draws the pose boxes and skeletons of @p frame. Coordinates are mapped with
+/// the same @p offsetX/@p offsetY/@p scale the detection boxes use.
+void DrawPoseOverlay(HDC hdc, int offsetX, int offsetY, double scale, const DisplayFrame& frame) {
+    for (std::size_t i = 0; i < frame.poses.size(); ++i) {
+        const PoseDetection& pose = frame.poses[i];
+        const int trackId = i < frame.poseTrackIds.size() ? frame.poseTrackIds[i] : -1;
+        const COLORREF color = TrackColor(trackId);
+
+        const int x1 = offsetX + static_cast<int>(pose.box.x1 * scale);
+        const int y1 = offsetY + static_cast<int>(pose.box.y1 * scale);
+        const int x2 = offsetX + static_cast<int>(pose.box.x2 * scale);
+        const int y2 = offsetY + static_cast<int>(pose.box.y2 * scale);
+
+        HPEN pen = CreatePen(PS_SOLID, 2, color);
+        HGDIOBJ oldPen = SelectObject(hdc, pen);
+        HGDIOBJ oldBrush = SelectObject(hdc, GetStockObject(NULL_BRUSH));
+        Rectangle(hdc, x1, y1, x2, y2);
+
+        // A bone is drawn only when both of its keypoints are confident enough.
+        const std::size_t keypointCount = pose.keypoints.size();
+        for (const auto& bone : kPoseSkeleton) {
+            const std::size_t from = static_cast<std::size_t>(bone[0]);
+            const std::size_t to = static_cast<std::size_t>(bone[1]);
+            if (from >= keypointCount || to >= keypointCount) {
+                continue;
+            }
+            const Keypoint& a = pose.keypoints[from];
+            const Keypoint& b = pose.keypoints[to];
+            if (a.score < kPoseKeypointMinScore || b.score < kPoseKeypointMinScore) {
+                continue;
+            }
+            MoveToEx(hdc, offsetX + static_cast<int>(a.x * scale),
+                     offsetY + static_cast<int>(a.y * scale), nullptr);
+            LineTo(hdc, offsetX + static_cast<int>(b.x * scale),
+                   offsetY + static_cast<int>(b.y * scale));
+        }
+        SelectObject(hdc, oldBrush);
+        SelectObject(hdc, oldPen);
+        DeleteObject(pen);
+
+        HBRUSH brush = CreateSolidBrush(color);
+        HGDIOBJ oldDotBrush = SelectObject(hdc, brush);
+        HGDIOBJ oldDotPen = SelectObject(hdc, GetStockObject(NULL_PEN));
+        for (std::size_t k = 0; k < keypointCount; ++k) {
+            const Keypoint& keypoint = pose.keypoints[k];
+            if (keypoint.score < kPoseKeypointMinScore) {
+                continue;
+            }
+            const int cx = offsetX + static_cast<int>(keypoint.x * scale);
+            const int cy = offsetY + static_cast<int>(keypoint.y * scale);
+            Ellipse(hdc, cx - kPoseKeypointRadius, cy - kPoseKeypointRadius,
+                    cx + kPoseKeypointRadius, cy + kPoseKeypointRadius);
+        }
+        SelectObject(hdc, oldDotPen);
+        SelectObject(hdc, oldDotBrush);
+        DeleteObject(brush);
+
+        char label[64];
+        std::snprintf(label, sizeof(label), "#%d pose %.2f", trackId, pose.score);
+        SetTextColor(hdc, color);
+        TextOutA(hdc, x1, y1 > 16 ? y1 - 16 : y1, label, static_cast<int>(std::strlen(label)));
+    }
+}
+
 /// Draws the detection boxes of @p frame into the area the frame was stretched
 /// to: @p offsetX/@p offsetY is the top-left of the drawn picture and @p scale
 /// maps frame pixels to screen pixels.
@@ -143,6 +222,11 @@ void DrawOverlay(HDC hdc, int offsetX, int offsetY, double scale, const DisplayF
         return;
     }
     SetBkMode(hdc, TRANSPARENT);
+    // The pose branch fills `poses`, the detection branch fills `detections`.
+    if (!frame.poses.empty()) {
+        DrawPoseOverlay(hdc, offsetX, offsetY, scale, frame);
+        return;
+    }
     for (std::size_t i = 0; i < frame.detections.size(); ++i) {
         const Detection& detection = frame.detections[i];
         const int trackId = i < frame.trackIds.size() ? frame.trackIds[i] : -1;
@@ -344,19 +428,29 @@ bool CreateDemoWindow(HINSTANCE hInstance, int routes, int tileWidth, int tileHe
     return true;
 }
 
-/// Single-route topology, unchanged: source -> preprocess -> infer -> postprocess
-/// -> DisplaySink -> the shared window (one full-window tile).
+/// Single-route topology: source -> preprocess -> infer -> postprocess ->
+/// DisplaySink -> the shared window (one full-window tile).
+///
+/// With @p poseMode the postprocess stage is GpuPosePostprocessModule (yolov8-pose
+/// output -> FramePoses) instead of GpuPostprocessModule (-> FrameDetections);
+/// every other stage is identical.
 std::unique_ptr<Pipeline> BuildSingleRoutePipeline(const std::string& uri,
                                                    const std::string& enginePath,
                                                    int width,
-                                                   int height) {
+                                                   int height,
+                                                   bool poseMode) {
     auto slot = std::make_shared<FrameSlot>();
     auto frameCache = std::make_shared<FrameCache>(8);
 
     auto source = std::make_shared<NexStreamSourceModule>("Source", uri, frameCache);
     auto preprocess = std::make_shared<GpuPreprocessModule>("Preprocess");
     auto infer = std::make_shared<GpuInferModule>("Infer");
-    auto postprocess = std::make_shared<GpuPostprocessModule>("Postprocess");
+    std::shared_ptr<Module> postprocess;
+    if (poseMode) {
+        postprocess = std::make_shared<GpuPosePostprocessModule>("Postprocess");
+    } else {
+        postprocess = std::make_shared<GpuPostprocessModule>("Postprocess");
+    }
     auto display = std::make_shared<DisplaySink>("Display", slot, frameCache);
 
     Config sourceCfg;
@@ -389,7 +483,11 @@ std::unique_ptr<Pipeline> BuildSingleRoutePipeline(const std::string& uri,
     }
 
     Config postprocessCfg;
-    postprocessCfg.Add("format", std::string("yolov8"));
+    // GpuPosePostprocessModule decodes the yolov8-pose layout unconditionally, so
+    // only the detection decoder takes a `format` key.
+    if (!poseMode) {
+        postprocessCfg.Add("format", std::string("yolov8"));
+    }
     postprocessCfg.Add("scoreThreshold", 0.25f);
     postprocessCfg.Add("nmsIouThreshold", 0.45f);
     postprocessCfg.Add("maxDetections", 100);
@@ -563,10 +661,12 @@ std::unique_ptr<Pipeline> BuildMultiRoutePipeline(const std::vector<std::string>
 int main(int argc, char** argv) {
     std::string uri = "third_party/test_clip_1080p.mp4";
     std::string enginePath = "third_party/yolov8n.engine";
+    std::string poseEnginePath = "third_party/yolov8n-pose.engine";
     int width = 1920;
     int height = 1080;
     int routes = 1;
     int staggerMs = 0;
+    bool pose = false;
     std::vector<std::string> uris;
 
     // Fall back to the bundled clip when the local 1080p capture is absent.
@@ -586,6 +686,10 @@ int main(int argc, char** argv) {
             uris.push_back(uri);
         } else if (arg == "--engine" && i + 1 < argc) {
             enginePath = argv[++i];
+        } else if (arg == "--pose") {
+            pose = true;
+        } else if (arg == "--pose-engine" && i + 1 < argc) {
+            poseEnginePath = argv[++i];
         } else if (arg == "--width" && i + 1 < argc) {
             width = std::atoi(argv[++i]);
         } else if (arg == "--height" && i + 1 < argc) {
@@ -612,6 +716,12 @@ int main(int argc, char** argv) {
                   routes, kMaxEngineBatch);
         return 1;
     }
+    // The pose branch has no batched postprocess stage yet, so it only runs on
+    // the single-route topology.
+    if (pose && routes > 1) {
+        LOG_ERROR("--pose currently supports a single route; drop --routes or run without --pose");
+        return 1;
+    }
     if (staggerMs < 0) {
         LOG_WARN("--stagger-ms must be >= 0, clamping {} to 0", staggerMs);
         staggerMs = 0;
@@ -621,8 +731,10 @@ int main(int argc, char** argv) {
 
     std::unique_ptr<Pipeline> pipeline;
     if (routes == 1) {
-        // A single route ignores --stagger-ms.
-        pipeline = BuildSingleRoutePipeline(uri, enginePath, width, height);
+        // A single route ignores --stagger-ms. --pose swaps the engine and the
+        // postprocess stage; the rest of the topology is unchanged.
+        const std::string& singleEnginePath = pose ? poseEnginePath : enginePath;
+        pipeline = BuildSingleRoutePipeline(uri, singleEnginePath, width, height, pose);
     } else {
         pipeline = BuildMultiRoutePipeline(uris, routes, enginePath, width, height, staggerMs);
     }
@@ -688,16 +800,24 @@ int main(int argc, char** argv) {
             // Aggregate FPS: frames from every route over the elapsed time.
             const double fps = static_cast<double>(g_framesShown - g_lastFpsFrames) / elapsed;
             std::size_t detections = 0;
+            std::size_t poses = 0;
             for (const RouteState& state : g_routes) {
                 if (state.hasFrame) {
                     detections += state.current.detections.size();
+                    poses += state.current.poses.size();
                 }
             }
             char title[160];
             if (g_routes.size() == 1) {
-                std::snprintf(title, sizeof(title),
-                              "Nexusflow-gpu + NexStream demo  |  %.1f FPS  |  %zu detections",
-                              fps, detections);
+                if (pose) {
+                    std::snprintf(title, sizeof(title),
+                                  "Nexusflow-gpu + NexStream demo  |  %.1f FPS  |  %zu poses",
+                                  fps, poses);
+                } else {
+                    std::snprintf(title, sizeof(title),
+                                  "Nexusflow-gpu + NexStream demo  |  %.1f FPS  |  %zu detections",
+                                  fps, detections);
+                }
             } else {
                 std::snprintf(title, sizeof(title),
                               "Nexusflow-gpu + NexStream demo  |  %zu routes  |  %.1f FPS  |  %zu detections",

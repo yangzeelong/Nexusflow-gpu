@@ -135,6 +135,29 @@ struct DetectionBatch {
     std::vector<std::uint32_t> routeIds;
 };
 
+/// One 2D body keypoint, in the same coordinate space as the owning
+/// PoseDetection box (the preprocessed model input, e.g. 640x640).
+struct Keypoint {
+    float x = 0.0f;
+    float y = 0.0f;
+    float score = 0.0f;
+};
+
+/// One person pose produced by GpuPosePostprocessModule: a bounding box plus the
+/// COCO body keypoints (17 points for the standard YOLOv8-pose layout).
+struct PoseDetection {
+    BoundingBox box;
+    float score = 0.0f;
+    std::vector<Keypoint> keypoints;
+};
+
+/// Poses associated with a single frame.
+struct FramePoses {
+    std::uint64_t frameId = 0;
+    std::uint32_t streamId = 0;
+    std::vector<PoseDetection> poses;
+};
+
 } // namespace gpu
 
 // --- Explicit deep-clone specializations for nexusflow::Message::Clone() ---

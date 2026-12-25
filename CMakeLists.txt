@@ -119,6 +119,7 @@ set(NF_GPU_SOURCES
   src/modules/GpuBatcherModule.cpp
   src/modules/GpuInferModule.cpp
   src/modules/GpuModuleBase.cpp
+  src/modules/GpuPosePostprocessModule.cpp
   src/modules/GpuPostprocessModule.cpp
   src/modules/GpuPreprocessModule.cpp
   src/payload/GpuPayload.cpp

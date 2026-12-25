@@ -13,7 +13,10 @@ namespace gpu {
 namespace demo {
 
 /// One frame ready for on-screen display: BGR24 in host memory (the byte order
-/// Windows DIB expects) plus the detections that belong to it.
+/// Windows DIB expects) plus the detections or poses that belong to it.
+///
+/// The two result vectors are mutually exclusive: the detection branch fills
+/// `detections`/`trackIds`, the pose branch fills `poses`/`poseTrackIds`.
 struct DisplayFrame {
     std::uint64_t frameId = 0;
     int width = 0;
@@ -22,6 +25,9 @@ struct DisplayFrame {
     std::vector<Detection> detections;
     /// Track id per detection, same order and length as `detections`.
     std::vector<int> trackIds;
+    std::vector<PoseDetection> poses;
+    /// Track id per pose, same order and length as `poses`.
+    std::vector<int> poseTrackIds;
 };
 
 /// Single-slot hand-off between the pipeline worker and the UI thread.
