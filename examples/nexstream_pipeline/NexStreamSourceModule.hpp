@@ -53,6 +53,10 @@ namespace demo {
 ///   the stream fails, hits a terminal read error, or reaches non-looping EOF,
 ///   emits paced placeholder black frames instead of going silent so a single
 ///   broken route does not stall a multi-route batcher.
+/// - `inferInterval` (int, default 1, must be >= 1): inference frame-skip
+///   interval. When > 1, only 1 of every `inferInterval` decoded frames is
+///   cached and forwarded downstream; skipped frames do not advance `frameId`
+///   or write to `FrameCache`.
 ///
 /// Why placeholder frames instead of staying silent: `GpuBatcherModule` in
 /// multi-route mode only emits a batch once *every* route has an item (the batch
@@ -76,6 +80,12 @@ public:
     ~NexStreamSourceModule() override;
 
     ErrorCode Configure(const Config& config) override;
+
+    /// Non-blocking stop signal for parallel multi-route teardown.
+    /// Sets `m_stopping` and wakes any wait condition so `ReaderLoop()` exits
+    /// promptly without touching `VideoReader::Close()`, preserving single-threaded
+    /// teardown safety in offline synchronous mode.
+    void RequestStop();
 
     const std::string& GetUri() const { return m_uri; }
 
@@ -101,6 +111,7 @@ private:
     bool m_loopFile = true;
     int m_startDelayMs = 0;
     bool m_fallbackPlaceholderOnFailure = false;
+    int m_inferInterval = 1;
 
     std::mutex m_readerMutex;
     std::shared_ptr<nexstream::VideoReader> m_reader;
@@ -117,6 +128,7 @@ private:
     std::size_t m_maxQueueDepth = 4;
 
     std::uint64_t m_nextFrameId = 0;
+    std::uint64_t m_decodedFrameCount = 0;
     std::uint32_t m_lastEpoch = 0;
     bool m_hasEpoch = false;
 

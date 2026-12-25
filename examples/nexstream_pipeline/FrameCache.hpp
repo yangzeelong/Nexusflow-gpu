@@ -45,6 +45,20 @@ public:
         return true;
     }
 
+    /// Non-destructive lookup that shares the underlying GpuBuffer/GpuEvent
+    /// handles without removing the entry from the cache. Used when multiple
+    /// downstream sinks (e.g. MultiDisplaySink and StructuredOutputSink in
+    /// `--output-mode both`) read the same frame concurrently.
+    bool Peek(std::uint64_t frameId, GpuFrame& out) const {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        auto it = m_frames.find(frameId);
+        if (it == m_frames.end()) {
+            return false;
+        }
+        out = it->second;
+        return true;
+    }
+
     void Clear() {
         std::lock_guard<std::mutex> lock(m_mutex);
         m_frames.clear();
