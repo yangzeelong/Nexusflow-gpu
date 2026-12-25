@@ -1,8 +1,10 @@
 #include "DisplaySink.hpp"
+#include "OsdStyle.hpp"
 
 #include <nexusflow/Logging.hpp>
 #include <nexusflow/Metrics.hpp>
 #include <nexusflow/PipelineContext.hpp>
+#include <nexusflow_gpu/core/GpuImageOps.hpp>
 
 #include <cstring>
 #include <limits>
@@ -15,10 +17,18 @@ namespace demo {
 
 namespace {
 
-/// Tracker parameters for the pose branch. Pose scores are already filtered at
-/// the postprocess threshold (0.25), so the high-score stage starts there: with
-/// ByteTracker's default 0.5 a pose below 0.5 that matches no track would be
-/// dropped, which would hide most poses on the first frames.
+struct StreamSyncGuard {
+    GpuStream& stream;
+    bool active = false;
+    ~StreamSyncGuard() {
+        if (active) {
+            stream.Synchronize();
+        }
+    }
+    void Activate() { active = true; }
+    void Dismiss() { active = false; }
+};
+
 ByteTracker::Params PoseTrackerParams() {
     ByteTracker::Params params;
     params.highThreshold = 0.25f;
@@ -45,6 +55,7 @@ ErrorCode DisplaySink::Configure(const Config& config) {
     }
     m_modelWidth = config.GetValueOrDefault<int>("modelWidth", m_modelWidth);
     m_modelHeight = config.GetValueOrDefault<int>("modelHeight", m_modelHeight);
+    m_consumeCache = config.GetValueOrDefault<bool>("consumeCache", m_consumeCache);
     if (m_modelWidth <= 0 || m_modelHeight <= 0) {
         LOG_ERROR("DisplaySink '{}': invalid model size {}x{}",
                   GetModuleName(), m_modelWidth, m_modelHeight);
@@ -53,9 +64,22 @@ ErrorCode DisplaySink::Configure(const Config& config) {
     return ErrorCode::SUCCESS;
 }
 
+ErrorCode DisplaySink::OnGpuInit() {
+    if (!m_osdRenderer.Init(GetDeviceId(), OsdGlyphAtlas::CreateBuiltinAscii(), GetStream())) {
+        LOG_ERROR("DisplaySink '{}': failed to initialize GpuOsdRenderer", GetModuleName());
+        return ErrorCode::FAILURE;
+    }
+    return ErrorCode::SUCCESS;
+}
+
+ErrorCode DisplaySink::OnGpuDeInit() {
+    m_osdRenderer.Reset();
+    m_workCanvas.reset();
+    m_pinnedFrame.reset();
+    return ErrorCode::SUCCESS;
+}
+
 void DisplaySink::ProcessGpu(Message& inputMessage, GpuStream& stream) {
-    // The pose branch replaces the postprocess stage, so the payload type tells
-    // the two topologies apart without any extra configuration.
     if (inputMessage.HasType<FrameDetections>()) {
         ProcessDetections(inputMessage.Borrow<FrameDetections>(), stream);
         return;
@@ -68,26 +92,27 @@ void DisplaySink::ProcessGpu(Message& inputMessage, GpuStream& stream) {
              GetModuleName(), inputMessage.ToString());
 }
 
-bool DisplaySink::DownloadFrame(std::uint64_t frameId, GpuStream& stream, DisplayFrame& out) {
-    GpuFrame frame;
-    if (!m_cache->Take(frameId, frame)) {
-        // The frame was already evicted (slow branch) or has not been parked yet.
+bool DisplaySink::FetchFrame(std::uint64_t frameId, GpuFrame& outFrame) {
+    const bool found = m_consumeCache ? m_cache->Take(frameId, outFrame)
+                                      : m_cache->Peek(frameId, outFrame);
+    if (!found) {
         return false;
     }
-    if (!frame.IsValid() || frame.width <= 0 || frame.height <= 0) {
+    if (!outFrame.IsValid() || outFrame.width <= 0 || outFrame.height <= 0 || outFrame.pitch < 0) {
         LOG_WARN("DisplaySink '{}': invalid frame {} from cache", GetModuleName(), frameId);
         return false;
     }
+    return true;
+}
 
-    WaitInputReady(frame.readyEvent);
-
+bool DisplaySink::RenderAndDownload(const GpuFrame& frame,
+                                    const std::vector<OsdRect>& rects,
+                                    const std::vector<OsdLine>& lines,
+                                    const std::vector<OsdText>& texts,
+                                    GpuStream& stream,
+                                    DisplayFrame& out) {
     const int width = frame.width;
     const int height = frame.height;
-    if (frame.pitch < 0) {
-        LOG_WARN("DisplaySink '{}': negative pitch={} for frame {}",
-                 GetModuleName(), frame.pitch, frame.frameId);
-        return false;
-    }
     if (static_cast<std::size_t>(width) > (std::numeric_limits<std::size_t>::max() - 3u) / 3u) {
         LOG_WARN("DisplaySink '{}': width {} overflows DIB stride for frame {}",
                  GetModuleName(), width, frame.frameId);
@@ -105,18 +130,84 @@ bool DisplaySink::DownloadFrame(std::uint64_t frameId, GpuStream& stream, Displa
         return false;
     }
     const std::size_t rawBytes = pitchBytes * static_cast<std::size_t>(height);
+    const std::size_t dstBytes = dibStride * static_cast<std::size_t>(height);
     if (frame.buffer->SizeBytes() < rawBytes) {
         LOG_WARN("DisplaySink '{}': buffer size {} smaller than required {} for frame {}",
                  GetModuleName(), frame.buffer->SizeBytes(), rawBytes, frame.frameId);
         return false;
     }
 
-    std::vector<std::uint8_t> raw(rawBytes, 0);
-    if (!frame.buffer->CopyToHost(raw.data(), rawBytes, &stream)) {
-        LOG_ERROR("DisplaySink '{}': failed to download frame {}", GetModuleName(), frame.frameId);
+    const bool needWorkRealloc = (!m_workCanvas || m_workCanvas->SizeBytes() < dstBytes);
+    const bool needPinnedRealloc = (!m_pinnedFrame || m_pinnedFrame->SizeBytes() < dstBytes);
+    if ((needWorkRealloc && m_workCanvas) || (needPinnedRealloc && m_pinnedFrame)) {
+        if (!stream.Synchronize()) {
+            LOG_ERROR("DisplaySink '{}': stream synchronize failed before canvas reallocation",
+                      GetModuleName());
+            return false;
+        }
+    }
+    if (needWorkRealloc) {
+        m_workCanvas = GpuBuffer::Allocate(dstBytes, GetDeviceId(), MemoryType::kDevice);
+    }
+    if (needPinnedRealloc) {
+        m_pinnedFrame = GpuBuffer::Allocate(dstBytes, GetDeviceId(), MemoryType::kPinnedHost);
+    }
+    if (!m_workCanvas || !m_workCanvas->IsValid() ||
+        !m_pinnedFrame || !m_pinnedFrame->IsValid()) {
+        LOG_ERROR("DisplaySink '{}': failed to allocate {} bytes work/pinned canvas",
+                  GetModuleName(), dstBytes);
         return false;
     }
-    if (!stream.Synchronize()) {
+
+    WaitInputReady(frame.readyEvent);
+
+    // Guarantee stream synchronization before caller releases `frame.buffer`
+    // even if OSD rendering or host download exits early.
+    StreamSyncGuard syncGuard{stream, false};
+
+    // Copy original raw frame into our private work canvas so we never mutate
+    // the shared FrameCache buffer (essential in `--output-mode both`).
+    if (pitchBytes == dibStride && frame.buffer->SizeBytes() == dstBytes) {
+        if (!m_workCanvas->CopyFrom(*frame.buffer, &stream)) {
+            LOG_ERROR("DisplaySink '{}': CopyFrom failed for frame {}",
+                      GetModuleName(), frame.frameId);
+            return false;
+        }
+    } else {
+        if (!ResizeBlitBgr24(*frame.buffer,
+                             width,
+                             height,
+                             pitchBytes,
+                             *m_workCanvas,
+                             width,
+                             height,
+                             dibStride,
+                             0,
+                             0,
+                             width,
+                             height,
+                             stream)) {
+            LOG_ERROR("DisplaySink '{}': ResizeBlitBgr24 copy failed for frame {}",
+                      GetModuleName(), frame.frameId);
+            return false;
+        }
+    }
+    syncGuard.Activate();
+
+    if (!m_osdRenderer.Render(*m_workCanvas, width, height, dibStride, rects, lines, texts, stream)) {
+        LOG_ERROR("DisplaySink '{}': GpuOsdRenderer::Render failed for frame {}",
+                  GetModuleName(), frame.frameId);
+        return false;
+    }
+
+    if (!m_workCanvas->CopyToHost(m_pinnedFrame->Data(), dstBytes, &stream)) {
+        LOG_ERROR("DisplaySink '{}': failed to download rendered frame {}",
+                  GetModuleName(), frame.frameId);
+        return false;
+    }
+    const bool synced = stream.Synchronize();
+    syncGuard.Dismiss();
+    if (!synced) {
         LOG_ERROR("DisplaySink '{}': stream synchronization failed for frame {}",
                   GetModuleName(), frame.frameId);
         return false;
@@ -125,38 +216,31 @@ bool DisplaySink::DownloadFrame(std::uint64_t frameId, GpuStream& stream, Displa
     out.frameId = frame.frameId;
     out.width = width;
     out.height = height;
-    const std::size_t dstBytes = dibStride * static_cast<std::size_t>(height);
-    out.rgb.assign(dstBytes, 0);
-    if (pitchBytes == dibStride && dibStride == rowBytes) {
-        std::memcpy(out.rgb.data(), raw.data(), dstBytes);
-    } else {
-        for (int y = 0; y < height; ++y) {
-            std::memcpy(out.rgb.data() + static_cast<std::size_t>(y) * dibStride,
-                        raw.data() + static_cast<std::size_t>(y) * pitchBytes,
-                        rowBytes);
-        }
-    }
+    out.rgb.resize(dstBytes);
+    std::memcpy(out.rgb.data(), m_pinnedFrame->Data(), dstBytes);
     return true;
 }
 
 void DisplaySink::ProcessDetections(const FrameDetections& detections, GpuStream& stream) {
-    DisplayFrame out;
-    if (!DownloadFrame(detections.frameId, stream, out)) {
+    GpuFrame frame;
+    if (!FetchFrame(detections.frameId, frame)) {
         return;
     }
 
-    // Track in the model space the boxes were produced in: it is identical for
-    // every frame, so IoU association stays consistent.
     const std::vector<int> trackIds = m_tracker.Update(detections.detections);
+    const double scaleX = static_cast<double>(frame.width) / static_cast<double>(m_modelWidth);
+    const double scaleY = static_cast<double>(frame.height) / static_cast<double>(m_modelHeight);
 
-    // Detections are in the preprocessed model space (e.g. 640x640); map them
-    // back onto the source frame before the window draws them. Detections that
-    // got no track (low score, nothing to associate with) are dropped so that
-    // `detections` and `trackIds` stay index-aligned.
-    const double scaleX = static_cast<double>(out.width) / static_cast<double>(m_modelWidth);
-    const double scaleY = static_cast<double>(out.height) / static_cast<double>(m_modelHeight);
+    DisplayFrame out;
     out.detections.reserve(detections.detections.size());
     out.trackIds.reserve(detections.detections.size());
+
+    std::vector<OsdRect> rects;
+    std::vector<OsdLine> lines;
+    std::vector<OsdText> texts;
+    rects.reserve(detections.detections.size());
+    texts.reserve(detections.detections.size());
+
     for (std::size_t i = 0; i < detections.detections.size(); ++i) {
         const int trackId = i < trackIds.size() ? trackIds[i] : -1;
         if (trackId < 0) {
@@ -167,39 +251,48 @@ void DisplaySink::ProcessDetections(const FrameDetections& detections, GpuStream
         detection.box.y1 = static_cast<float>(detection.box.y1 * scaleY);
         detection.box.x2 = static_cast<float>(detection.box.x2 * scaleX);
         detection.box.y2 = static_cast<float>(detection.box.y2 * scaleY);
+        AppendDetectionOsd(detection, trackId, rects, texts);
         out.detections.push_back(detection);
         out.trackIds.push_back(trackId);
     }
 
+    if (!RenderAndDownload(frame, rects, lines, texts, stream, out)) {
+        return;
+    }
     PublishFrame(std::move(out));
 }
 
 void DisplaySink::ProcessPoses(const FramePoses& poses, GpuStream& stream) {
-    DisplayFrame out;
-    if (!DownloadFrame(poses.frameId, stream, out)) {
+    GpuFrame frame;
+    if (!FetchFrame(poses.frameId, frame)) {
         return;
     }
 
-    // The tracker associates boxes, so the pose boxes are handed over as person
-    // detections (classId 0) to reuse the same IoU association.
     std::vector<Detection> boxes;
     boxes.reserve(poses.poses.size());
     for (const PoseDetection& pose : poses.poses) {
         Detection detection;
         detection.box = pose.box;
-        detection.classId = 0; // person
+        detection.classId = 0;
         detection.score = pose.score;
         boxes.push_back(detection);
     }
     const std::vector<int> trackIds = m_poseTracker.Update(boxes);
 
-    // Boxes and keypoints share the preprocessed model space, so both are mapped
-    // back onto the source frame with the same scale. Poses without a track are
-    // dropped so that `poses` and `poseTrackIds` stay index-aligned.
-    const double scaleX = static_cast<double>(out.width) / static_cast<double>(m_modelWidth);
-    const double scaleY = static_cast<double>(out.height) / static_cast<double>(m_modelHeight);
+    const double scaleX = static_cast<double>(frame.width) / static_cast<double>(m_modelWidth);
+    const double scaleY = static_cast<double>(frame.height) / static_cast<double>(m_modelHeight);
+
+    DisplayFrame out;
     out.poses.reserve(poses.poses.size());
     out.poseTrackIds.reserve(poses.poses.size());
+
+    std::vector<OsdRect> rects;
+    std::vector<OsdLine> lines;
+    std::vector<OsdText> texts;
+    rects.reserve(poses.poses.size() * 18u);
+    lines.reserve(poses.poses.size() * 16u);
+    texts.reserve(poses.poses.size());
+
     for (std::size_t i = 0; i < poses.poses.size(); ++i) {
         const int trackId = i < trackIds.size() ? trackIds[i] : -1;
         if (trackId < 0) {
@@ -214,10 +307,14 @@ void DisplaySink::ProcessPoses(const FramePoses& poses, GpuStream& stream) {
             keypoint.x = static_cast<float>(keypoint.x * scaleX);
             keypoint.y = static_cast<float>(keypoint.y * scaleY);
         }
+        AppendPoseOsd(pose, trackId, rects, lines, texts);
         out.poses.push_back(std::move(pose));
         out.poseTrackIds.push_back(trackId);
     }
 
+    if (!RenderAndDownload(frame, rects, lines, texts, stream, out)) {
+        return;
+    }
     PublishFrame(std::move(out));
 }
 

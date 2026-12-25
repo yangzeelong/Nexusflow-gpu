@@ -546,6 +546,576 @@ __global__ void ResizeBlitBgr24Kernel(const std::uint8_t* __restrict__ src,
     }
 }
 
+__device__ __forceinline__ void BlendBgr24Reg(std::uint8_t& dstB,
+                                              std::uint8_t& dstG,
+                                              std::uint8_t& dstR,
+                                              std::uint8_t srcB,
+                                              std::uint8_t srcG,
+                                              std::uint8_t srcR,
+                                              std::uint8_t a) {
+    if (a == 0u) {
+        return;
+    }
+    if (a == 255u) {
+        dstB = srcB;
+        dstG = srcG;
+        dstR = srcR;
+        return;
+    }
+    const unsigned int alpha = static_cast<unsigned int>(a);
+    const unsigned int invAlpha = 255u - alpha;
+    dstB = static_cast<std::uint8_t>((static_cast<unsigned int>(srcB) * alpha +
+                                      static_cast<unsigned int>(dstB) * invAlpha + 127u) /
+                                     255u);
+    dstG = static_cast<std::uint8_t>((static_cast<unsigned int>(srcG) * alpha +
+                                      static_cast<unsigned int>(dstG) * invAlpha + 127u) /
+                                     255u);
+    dstR = static_cast<std::uint8_t>((static_cast<unsigned int>(srcR) * alpha +
+                                      static_cast<unsigned int>(dstR) * invAlpha + 127u) /
+                                     255u);
+}
+
+// Exact round-half-away-from-zero of (delta * s / steps) without float rounding
+// drift or 64-bit overflow for all 32-bit endpoint differences (|delta| <= steps <= 2^32 - 1).
+__device__ __forceinline__ long long ScaleStepRoundDevice(long long delta,
+                                                          long long s,
+                                                          long long steps) {
+    const bool neg = (delta < 0LL);
+    const unsigned long long absDelta =
+        static_cast<unsigned long long>(neg ? -delta : delta);
+    const unsigned long long us = static_cast<unsigned long long>(s);
+    const unsigned long long usteps = static_cast<unsigned long long>(steps);
+    const unsigned long long q = (absDelta * us + (usteps >> 1u)) / usteps;
+    return neg ? -static_cast<long long>(q) : static_cast<long long>(q);
+}
+
+__device__ __forceinline__ bool RectIntersectsTile(const OsdRectCmd& cmd,
+                                                   long long tileX0,
+                                                   long long tileY0,
+                                                   long long tileX1,
+                                                   long long tileY1) {
+    if (cmd.width <= 0 || cmd.height <= 0 || cmd.a == 0u) {
+        return false;
+    }
+    const long long x0 = static_cast<long long>(cmd.x);
+    const long long y0 = static_cast<long long>(cmd.y);
+    const long long x1 = x0 + static_cast<long long>(cmd.width);
+    const long long y1 = y0 + static_cast<long long>(cmd.height);
+    if (x1 <= tileX0 || x0 >= tileX1 || y1 <= tileY0 || y0 >= tileY1) {
+        return false;
+    }
+    const long long t = cmd.thickness > 0 ? static_cast<long long>(cmd.thickness) : 1LL;
+    const bool isFilled = (cmd.filled != 0u) ||
+                          (2LL * t >= static_cast<long long>(cmd.width)) ||
+                          (2LL * t >= static_cast<long long>(cmd.height));
+    if (!isFilled) {
+        // Cull tiles strictly inside the hollow interior.
+        if (tileX0 >= x0 + t && tileX1 <= x1 - t && tileY0 >= y0 + t && tileY1 <= y1 - t) {
+            return false;
+        }
+    }
+    return true;
+}
+
+__device__ __forceinline__ bool LineIntersectsTile(const OsdLineCmd& cmd,
+                                                   long long tileX0,
+                                                   long long tileY0,
+                                                   long long tileX1,
+                                                   long long tileY1) {
+    if (cmd.a == 0u) {
+        return false;
+    }
+    const long long t = cmd.thickness > 0 ? static_cast<long long>(cmd.thickness) : 1LL;
+    const long long halfNeg = (t - 1LL) / 2LL;
+    const long long halfPos = t - 1LL - halfNeg;
+
+    const long long x1 = static_cast<long long>(cmd.x1);
+    const long long y1 = static_cast<long long>(cmd.y1);
+    const long long x2 = static_cast<long long>(cmd.x2);
+    const long long y2 = static_cast<long long>(cmd.y2);
+    const long long dx = x2 - x1;
+    const long long dy = y2 - y1;
+    const long long adx = dx < 0LL ? -dx : dx;
+    const long long ady = dy < 0LL ? -dy : dy;
+
+    if (adx == 0LL && ady == 0LL) {
+        return (x1 + halfPos + 1LL > tileX0) && (x1 - halfNeg < tileX1) &&
+               (y1 + halfPos + 1LL > tileY0) && (y1 - halfNeg < tileY1);
+    }
+
+    if (adx >= ady) {
+        const long long xStart = dx >= 0LL ? x1 : x2;
+        const long long yStart = dx >= 0LL ? y1 : y2;
+        const long long xEnd = dx >= 0LL ? x2 : x1;
+        const long long yEnd = dx >= 0LL ? y2 : y1;
+        if (xEnd < tileX0 || xStart >= tileX1) {
+            return false;
+        }
+        const long long steps = xEnd - xStart;
+        const long long deltaY = yEnd - yStart;
+        const long long s0 = tileX0 > xStart ? (tileX0 - xStart) : 0LL;
+        const long long s1 = (tileX1 - 1LL) < xEnd ? ((tileX1 - 1LL) - xStart) : steps;
+        const long long cy0 = yStart + ScaleStepRoundDevice(deltaY, s0, steps);
+        const long long cy1 = yStart + ScaleStepRoundDevice(deltaY, s1, steps);
+        const long long minY = (cy0 < cy1 ? cy0 : cy1) - halfNeg;
+        const long long maxY = (cy0 > cy1 ? cy0 : cy1) + halfPos;
+        return (maxY >= tileY0) && (minY < tileY1);
+    } else {
+        const long long xStart = dy >= 0LL ? x1 : x2;
+        const long long yStart = dy >= 0LL ? y1 : y2;
+        const long long xEnd = dy >= 0LL ? x2 : x1;
+        const long long yEnd = dy >= 0LL ? y2 : y1;
+        if (yEnd < tileY0 || yStart >= tileY1) {
+            return false;
+        }
+        const long long steps = yEnd - yStart;
+        const long long deltaX = xEnd - xStart;
+        const long long s0 = tileY0 > yStart ? (tileY0 - yStart) : 0LL;
+        const long long s1 = (tileY1 - 1LL) < yEnd ? ((tileY1 - 1LL) - yStart) : steps;
+        const long long cx0 = xStart + ScaleStepRoundDevice(deltaX, s0, steps);
+        const long long cx1 = xStart + ScaleStepRoundDevice(deltaX, s1, steps);
+        const long long minX = (cx0 < cx1 ? cx0 : cx1) - halfNeg;
+        const long long maxX = (cx0 > cx1 ? cx0 : cx1) + halfPos;
+        return (maxX >= tileX0) && (minX < tileX1);
+    }
+}
+
+__device__ __forceinline__ bool GlyphIntersectsTile(const OsdGlyphCmd& cmd,
+                                                    long long tileX0,
+                                                    long long tileY0,
+                                                    long long tileX1,
+                                                    long long tileY1) {
+    if (cmd.width <= 0 || cmd.height <= 0 || cmd.a == 0u) {
+        return false;
+    }
+    const long long x0 = static_cast<long long>(cmd.dstX);
+    const long long y0 = static_cast<long long>(cmd.dstY);
+    const long long x1 = x0 + static_cast<long long>(cmd.width);
+    const long long y1 = y0 + static_cast<long long>(cmd.height);
+    return (x1 > tileX0) && (x0 < tileX1) && (y1 > tileY0) && (y0 < tileY1);
+}
+
+constexpr unsigned int kOsdTileDim = 16u;
+constexpr unsigned int kOsdChunkSize = 256u; // 16 * 16 threads per tile block
+
+__global__ void DrawOsdRectsKernel(std::uint8_t* __restrict__ canvas,
+                                   int canvasWidth,
+                                   int canvasHeight,
+                                   std::size_t canvasPitchBytes,
+                                   const OsdRectCmd* __restrict__ rects,
+                                   std::size_t numRects) {
+    __shared__ OsdRectCmd sHitCmds[kOsdChunkSize];
+    __shared__ int sWarpOffsets[8];
+    __shared__ int sHitCount;
+
+    const unsigned int tid = threadIdx.y * kOsdTileDim + threadIdx.x;
+    const unsigned int warpId = tid >> 5u;
+    const unsigned int lane = tid & 31u;
+
+    const long long tileX0 = static_cast<long long>(blockIdx.x) * static_cast<long long>(kOsdTileDim);
+    const long long tileY0 = static_cast<long long>(blockIdx.y) * static_cast<long long>(kOsdTileDim);
+    const long long canvasW = static_cast<long long>(canvasWidth);
+    const long long canvasH = static_cast<long long>(canvasHeight);
+    const long long tileX1 = (tileX0 + static_cast<long long>(kOsdTileDim) < canvasW)
+                                 ? (tileX0 + static_cast<long long>(kOsdTileDim))
+                                 : canvasW;
+    const long long tileY1 = (tileY0 + static_cast<long long>(kOsdTileDim) < canvasH)
+                                 ? (tileY0 + static_cast<long long>(kOsdTileDim))
+                                 : canvasH;
+
+    const long long pxl = tileX0 + static_cast<long long>(threadIdx.x);
+    const long long pyl = tileY0 + static_cast<long long>(threadIdx.y);
+    const bool inCanvas = (pxl < canvasW && pyl < canvasH);
+
+    std::uint8_t* pxPtr = nullptr;
+    if (inCanvas) {
+        pxPtr = canvas +
+                static_cast<std::size_t>(pyl) * canvasPitchBytes +
+                static_cast<std::size_t>(pxl) * 3u;
+    }
+
+    bool loaded = false;
+    bool dirty = false;
+    std::uint8_t curB = 0u;
+    std::uint8_t curG = 0u;
+    std::uint8_t curR = 0u;
+
+    for (std::size_t base = 0; base < numRects; base += kOsdChunkSize) {
+        bool hit = false;
+        OsdRectCmd cmd = {};
+        const std::size_t idx = base + static_cast<std::size_t>(tid);
+        if (idx < numRects) {
+            cmd = rects[idx];
+            hit = RectIntersectsTile(cmd, tileX0, tileY0, tileX1, tileY1);
+        }
+
+        const unsigned int mask = __ballot_sync(0xFFFFFFFFu, hit);
+        if (lane == 0u) {
+            sWarpOffsets[warpId] = __popc(mask);
+        }
+        __syncthreads();
+
+        if (tid == 0u) {
+            int total = 0;
+            for (int w = 0; w < 8; ++w) {
+                const int c = sWarpOffsets[w];
+                sWarpOffsets[w] = total;
+                total += c;
+            }
+            sHitCount = total;
+        }
+        __syncthreads();
+
+        const int hitCount = sHitCount;
+        if (hitCount > 0) {
+            if (hit) {
+                const unsigned int laneMask = (1u << lane) - 1u;
+                const int pos = sWarpOffsets[warpId] + __popc(mask & laneMask);
+                sHitCmds[pos] = cmd;
+            }
+            __syncthreads();
+
+            if (inCanvas) {
+                for (int i = 0; i < hitCount; ++i) {
+                    const OsdRectCmd c = sHitCmds[i];
+                    const long long x0 = static_cast<long long>(c.x);
+                    const long long y0 = static_cast<long long>(c.y);
+                    const long long x1 = x0 + static_cast<long long>(c.width);
+                    const long long y1 = y0 + static_cast<long long>(c.height);
+                    if (pxl < x0 || pxl >= x1 || pyl < y0 || pyl >= y1) {
+                        continue;
+                    }
+                    const long long t = c.thickness > 0 ? static_cast<long long>(c.thickness) : 1LL;
+                    const bool isFilled = (c.filled != 0u) ||
+                                          (2LL * t >= static_cast<long long>(c.width)) ||
+                                          (2LL * t >= static_cast<long long>(c.height));
+                    if (!isFilled &&
+                        pyl >= y0 + t && pyl < y1 - t &&
+                        pxl >= x0 + t && pxl < x1 - t) {
+                        continue;
+                    }
+                    if (!loaded) {
+                        if (c.a == 255u) {
+                            curB = c.b;
+                            curG = c.g;
+                            curR = c.r;
+                            loaded = true;
+                            dirty = true;
+                            continue;
+                        }
+                        curB = pxPtr[0];
+                        curG = pxPtr[1];
+                        curR = pxPtr[2];
+                        loaded = true;
+                    }
+                    BlendBgr24Reg(curB, curG, curR, c.b, c.g, c.r, c.a);
+                    dirty = true;
+                }
+            }
+        }
+        __syncthreads();
+    }
+
+    if (dirty && inCanvas) {
+        pxPtr[0] = curB;
+        pxPtr[1] = curG;
+        pxPtr[2] = curR;
+    }
+}
+
+__global__ void DrawOsdLinesKernel(std::uint8_t* __restrict__ canvas,
+                                   int canvasWidth,
+                                   int canvasHeight,
+                                   std::size_t canvasPitchBytes,
+                                   const OsdLineCmd* __restrict__ lines,
+                                   std::size_t numLines) {
+    __shared__ OsdLineCmd sHitCmds[kOsdChunkSize];
+    __shared__ int sWarpOffsets[8];
+    __shared__ int sHitCount;
+
+    const unsigned int tid = threadIdx.y * kOsdTileDim + threadIdx.x;
+    const unsigned int warpId = tid >> 5u;
+    const unsigned int lane = tid & 31u;
+
+    const long long tileX0 = static_cast<long long>(blockIdx.x) * static_cast<long long>(kOsdTileDim);
+    const long long tileY0 = static_cast<long long>(blockIdx.y) * static_cast<long long>(kOsdTileDim);
+    const long long canvasW = static_cast<long long>(canvasWidth);
+    const long long canvasH = static_cast<long long>(canvasHeight);
+    const long long tileX1 = (tileX0 + static_cast<long long>(kOsdTileDim) < canvasW)
+                                 ? (tileX0 + static_cast<long long>(kOsdTileDim))
+                                 : canvasW;
+    const long long tileY1 = (tileY0 + static_cast<long long>(kOsdTileDim) < canvasH)
+                                 ? (tileY0 + static_cast<long long>(kOsdTileDim))
+                                 : canvasH;
+
+    const long long pxl = tileX0 + static_cast<long long>(threadIdx.x);
+    const long long pyl = tileY0 + static_cast<long long>(threadIdx.y);
+    const bool inCanvas = (pxl < canvasW && pyl < canvasH);
+
+    std::uint8_t* pxPtr = nullptr;
+    if (inCanvas) {
+        pxPtr = canvas +
+                static_cast<std::size_t>(pyl) * canvasPitchBytes +
+                static_cast<std::size_t>(pxl) * 3u;
+    }
+
+    bool loaded = false;
+    bool dirty = false;
+    std::uint8_t curB = 0u;
+    std::uint8_t curG = 0u;
+    std::uint8_t curR = 0u;
+
+    for (std::size_t base = 0; base < numLines; base += kOsdChunkSize) {
+        bool hit = false;
+        OsdLineCmd cmd = {};
+        const std::size_t idx = base + static_cast<std::size_t>(tid);
+        if (idx < numLines) {
+            cmd = lines[idx];
+            hit = LineIntersectsTile(cmd, tileX0, tileY0, tileX1, tileY1);
+        }
+
+        const unsigned int mask = __ballot_sync(0xFFFFFFFFu, hit);
+        if (lane == 0u) {
+            sWarpOffsets[warpId] = __popc(mask);
+        }
+        __syncthreads();
+
+        if (tid == 0u) {
+            int total = 0;
+            for (int w = 0; w < 8; ++w) {
+                const int c = sWarpOffsets[w];
+                sWarpOffsets[w] = total;
+                total += c;
+            }
+            sHitCount = total;
+        }
+        __syncthreads();
+
+        const int hitCount = sHitCount;
+        if (hitCount > 0) {
+            if (hit) {
+                const unsigned int laneMask = (1u << lane) - 1u;
+                const int pos = sWarpOffsets[warpId] + __popc(mask & laneMask);
+                sHitCmds[pos] = cmd;
+            }
+            __syncthreads();
+
+            if (inCanvas) {
+                for (int i = 0; i < hitCount; ++i) {
+                    const OsdLineCmd c = sHitCmds[i];
+                    const long long t = c.thickness > 0 ? static_cast<long long>(c.thickness) : 1LL;
+                    const long long halfNeg = (t - 1LL) / 2LL;
+                    const long long halfPos = t - 1LL - halfNeg;
+
+                    const long long x1 = static_cast<long long>(c.x1);
+                    const long long y1 = static_cast<long long>(c.y1);
+                    const long long x2 = static_cast<long long>(c.x2);
+                    const long long y2 = static_cast<long long>(c.y2);
+                    const long long dx = x2 - x1;
+                    const long long dy = y2 - y1;
+                    const long long adx = dx < 0LL ? -dx : dx;
+                    const long long ady = dy < 0LL ? -dy : dy;
+
+                    bool pxHit = false;
+                    if (adx == 0LL && ady == 0LL) {
+                        pxHit = (pxl >= x1 - halfNeg && pxl <= x1 + halfPos &&
+                                 pyl >= y1 - halfNeg && pyl <= y1 + halfPos);
+                    } else if (adx >= ady) {
+                        const long long xStart = dx >= 0LL ? x1 : x2;
+                        const long long yStart = dx >= 0LL ? y1 : y2;
+                        const long long xEnd = dx >= 0LL ? x2 : x1;
+                        const long long yEnd = dx >= 0LL ? y2 : y1;
+                        if (pxl >= xStart && pxl <= xEnd) {
+                            const long long steps = xEnd - xStart;
+                            const long long s = pxl - xStart;
+                            const long long cy =
+                                yStart + ScaleStepRoundDevice(yEnd - yStart, s, steps);
+                            pxHit = (pyl >= cy - halfNeg && pyl <= cy + halfPos);
+                        }
+                    } else {
+                        const long long xStart = dy >= 0LL ? x1 : x2;
+                        const long long yStart = dy >= 0LL ? y1 : y2;
+                        const long long xEnd = dy >= 0LL ? x2 : x1;
+                        const long long yEnd = dy >= 0LL ? y2 : y1;
+                        if (pyl >= yStart && pyl <= yEnd) {
+                            const long long steps = yEnd - yStart;
+                            const long long s = pyl - yStart;
+                            const long long cx =
+                                xStart + ScaleStepRoundDevice(xEnd - xStart, s, steps);
+                            pxHit = (pxl >= cx - halfNeg && pxl <= cx + halfPos);
+                        }
+                    }
+
+                    if (!pxHit) {
+                        continue;
+                    }
+                    if (!loaded) {
+                        if (c.a == 255u) {
+                            curB = c.b;
+                            curG = c.g;
+                            curR = c.r;
+                            loaded = true;
+                            dirty = true;
+                            continue;
+                        }
+                        curB = pxPtr[0];
+                        curG = pxPtr[1];
+                        curR = pxPtr[2];
+                        loaded = true;
+                    }
+                    BlendBgr24Reg(curB, curG, curR, c.b, c.g, c.r, c.a);
+                    dirty = true;
+                }
+            }
+        }
+        __syncthreads();
+    }
+
+    if (dirty && inCanvas) {
+        pxPtr[0] = curB;
+        pxPtr[1] = curG;
+        pxPtr[2] = curR;
+    }
+}
+
+__global__ void DrawOsdGlyphsKernel(std::uint8_t* __restrict__ canvas,
+                                    int canvasWidth,
+                                    int canvasHeight,
+                                    std::size_t canvasPitchBytes,
+                                    const std::uint8_t* __restrict__ atlas,
+                                    int atlasWidth,
+                                    int atlasHeight,
+                                    const OsdGlyphCmd* __restrict__ glyphs,
+                                    std::size_t numGlyphs) {
+    __shared__ OsdGlyphCmd sHitCmds[kOsdChunkSize];
+    __shared__ int sWarpOffsets[8];
+    __shared__ int sHitCount;
+
+    const unsigned int tid = threadIdx.y * kOsdTileDim + threadIdx.x;
+    const unsigned int warpId = tid >> 5u;
+    const unsigned int lane = tid & 31u;
+
+    const long long tileX0 = static_cast<long long>(blockIdx.x) * static_cast<long long>(kOsdTileDim);
+    const long long tileY0 = static_cast<long long>(blockIdx.y) * static_cast<long long>(kOsdTileDim);
+    const long long canvasW = static_cast<long long>(canvasWidth);
+    const long long canvasH = static_cast<long long>(canvasHeight);
+    const long long atlasW = static_cast<long long>(atlasWidth);
+    const long long atlasH = static_cast<long long>(atlasHeight);
+    const long long tileX1 = (tileX0 + static_cast<long long>(kOsdTileDim) < canvasW)
+                                 ? (tileX0 + static_cast<long long>(kOsdTileDim))
+                                 : canvasW;
+    const long long tileY1 = (tileY0 + static_cast<long long>(kOsdTileDim) < canvasH)
+                                 ? (tileY0 + static_cast<long long>(kOsdTileDim))
+                                 : canvasH;
+
+    const long long pxl = tileX0 + static_cast<long long>(threadIdx.x);
+    const long long pyl = tileY0 + static_cast<long long>(threadIdx.y);
+    const bool inCanvas = (pxl < canvasW && pyl < canvasH);
+
+    std::uint8_t* pxPtr = nullptr;
+    if (inCanvas) {
+        pxPtr = canvas +
+                static_cast<std::size_t>(pyl) * canvasPitchBytes +
+                static_cast<std::size_t>(pxl) * 3u;
+    }
+
+    bool loaded = false;
+    bool dirty = false;
+    std::uint8_t curB = 0u;
+    std::uint8_t curG = 0u;
+    std::uint8_t curR = 0u;
+
+    for (std::size_t base = 0; base < numGlyphs; base += kOsdChunkSize) {
+        bool hit = false;
+        OsdGlyphCmd cmd = {};
+        const std::size_t idx = base + static_cast<std::size_t>(tid);
+        if (idx < numGlyphs) {
+            cmd = glyphs[idx];
+            hit = GlyphIntersectsTile(cmd, tileX0, tileY0, tileX1, tileY1);
+        }
+
+        const unsigned int mask = __ballot_sync(0xFFFFFFFFu, hit);
+        if (lane == 0u) {
+            sWarpOffsets[warpId] = __popc(mask);
+        }
+        __syncthreads();
+
+        if (tid == 0u) {
+            int total = 0;
+            for (int w = 0; w < 8; ++w) {
+                const int c = sWarpOffsets[w];
+                sWarpOffsets[w] = total;
+                total += c;
+            }
+            sHitCount = total;
+        }
+        __syncthreads();
+
+        const int hitCount = sHitCount;
+        if (hitCount > 0) {
+            if (hit) {
+                const unsigned int laneMask = (1u << lane) - 1u;
+                const int pos = sWarpOffsets[warpId] + __popc(mask & laneMask);
+                sHitCmds[pos] = cmd;
+            }
+            __syncthreads();
+
+            if (inCanvas) {
+                for (int i = 0; i < hitCount; ++i) {
+                    const OsdGlyphCmd c = sHitCmds[i];
+                    const long long gx0 = static_cast<long long>(c.dstX);
+                    const long long gy0 = static_cast<long long>(c.dstY);
+                    const long long gx1 = gx0 + static_cast<long long>(c.width);
+                    const long long gy1 = gy0 + static_cast<long long>(c.height);
+                    if (pxl < gx0 || pxl >= gx1 || pyl < gy0 || pyl >= gy1) {
+                        continue;
+                    }
+                    const long long ax = static_cast<long long>(c.atlasX) + (pxl - gx0);
+                    const long long ay = static_cast<long long>(c.atlasY) + (pyl - gy0);
+                    if (ax < 0LL || ax >= atlasW || ay < 0LL || ay >= atlasH) {
+                        continue;
+                    }
+                    const std::uint8_t glyphA =
+                        atlas[static_cast<std::size_t>(ay) * static_cast<std::size_t>(atlasWidth) +
+                              static_cast<std::size_t>(ax)];
+                    if (glyphA == 0u) {
+                        continue;
+                    }
+                    const std::uint8_t effA = static_cast<std::uint8_t>(
+                        (static_cast<unsigned int>(glyphA) * static_cast<unsigned int>(c.a) + 127u) /
+                        255u);
+                    if (effA == 0u) {
+                        continue;
+                    }
+                    if (!loaded) {
+                        if (effA == 255u) {
+                            curB = c.b;
+                            curG = c.g;
+                            curR = c.r;
+                            loaded = true;
+                            dirty = true;
+                            continue;
+                        }
+                        curB = pxPtr[0];
+                        curG = pxPtr[1];
+                        curR = pxPtr[2];
+                        loaded = true;
+                    }
+                    BlendBgr24Reg(curB, curG, curR, c.b, c.g, c.r, effA);
+                    dirty = true;
+                }
+            }
+        }
+        __syncthreads();
+    }
+
+    if (dirty && inCanvas) {
+        pxPtr[0] = curB;
+        pxPtr[1] = curG;
+        pxPtr[2] = curR;
+    }
+}
+
 } // namespace
 
 std::size_t NmsWorkspaceBytes(std::size_t batchSize,
@@ -781,6 +1351,80 @@ cudaError_t LaunchResizeBlitBgr24(const std::uint8_t* src,
                                                       dstY,
                                                       dstTileWidth,
                                                       dstTileHeight);
+    return cudaGetLastError();
+}
+
+cudaError_t LaunchDrawOsdRects(std::uint8_t* canvas,
+                               int canvasWidth,
+                               int canvasHeight,
+                               std::size_t canvasPitchBytes,
+                               const OsdRectCmd* rects,
+                               std::size_t numRects,
+                               cudaStream_t stream) {
+    if (numRects == 0) {
+        return cudaSuccess;
+    }
+    if (canvas == nullptr || rects == nullptr ||
+        canvasWidth <= 0 || canvasHeight <= 0 ||
+        canvasPitchBytes < static_cast<std::size_t>(canvasWidth) * 3u) {
+        return cudaErrorInvalidValue;
+    }
+    const dim3 block(kOsdTileDim, kOsdTileDim);
+    const dim3 grid((static_cast<unsigned int>(canvasWidth) + kOsdTileDim - 1u) / kOsdTileDim,
+                    (static_cast<unsigned int>(canvasHeight) + kOsdTileDim - 1u) / kOsdTileDim);
+    DrawOsdRectsKernel<<<grid, block, 0, stream>>>(
+        canvas, canvasWidth, canvasHeight, canvasPitchBytes, rects, numRects);
+    return cudaGetLastError();
+}
+
+cudaError_t LaunchDrawOsdLines(std::uint8_t* canvas,
+                               int canvasWidth,
+                               int canvasHeight,
+                               std::size_t canvasPitchBytes,
+                               const OsdLineCmd* lines,
+                               std::size_t numLines,
+                               cudaStream_t stream) {
+    if (numLines == 0) {
+        return cudaSuccess;
+    }
+    if (canvas == nullptr || lines == nullptr ||
+        canvasWidth <= 0 || canvasHeight <= 0 ||
+        canvasPitchBytes < static_cast<std::size_t>(canvasWidth) * 3u) {
+        return cudaErrorInvalidValue;
+    }
+    const dim3 block(kOsdTileDim, kOsdTileDim);
+    const dim3 grid((static_cast<unsigned int>(canvasWidth) + kOsdTileDim - 1u) / kOsdTileDim,
+                    (static_cast<unsigned int>(canvasHeight) + kOsdTileDim - 1u) / kOsdTileDim);
+    DrawOsdLinesKernel<<<grid, block, 0, stream>>>(
+        canvas, canvasWidth, canvasHeight, canvasPitchBytes, lines, numLines);
+    return cudaGetLastError();
+}
+
+cudaError_t LaunchDrawOsdGlyphs(std::uint8_t* canvas,
+                                int canvasWidth,
+                                int canvasHeight,
+                                std::size_t canvasPitchBytes,
+                                const std::uint8_t* atlas,
+                                int atlasWidth,
+                                int atlasHeight,
+                                const OsdGlyphCmd* glyphs,
+                                std::size_t numGlyphs,
+                                cudaStream_t stream) {
+    if (numGlyphs == 0) {
+        return cudaSuccess;
+    }
+    if (canvas == nullptr || atlas == nullptr || glyphs == nullptr ||
+        canvasWidth <= 0 || canvasHeight <= 0 ||
+        atlasWidth <= 0 || atlasHeight <= 0 ||
+        canvasPitchBytes < static_cast<std::size_t>(canvasWidth) * 3u) {
+        return cudaErrorInvalidValue;
+    }
+    const dim3 block(kOsdTileDim, kOsdTileDim);
+    const dim3 grid((static_cast<unsigned int>(canvasWidth) + kOsdTileDim - 1u) / kOsdTileDim,
+                    (static_cast<unsigned int>(canvasHeight) + kOsdTileDim - 1u) / kOsdTileDim);
+    DrawOsdGlyphsKernel<<<grid, block, 0, stream>>>(
+        canvas, canvasWidth, canvasHeight, canvasPitchBytes,
+        atlas, atlasWidth, atlasHeight, glyphs, numGlyphs);
     return cudaGetLastError();
 }
 

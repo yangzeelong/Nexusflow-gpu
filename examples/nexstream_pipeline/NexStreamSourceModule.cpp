@@ -79,6 +79,7 @@ ErrorCode NexStreamSourceModule::Configure(const Config& config) {
     m_startDelayMs = config.GetValueOrDefault<int>("startDelayMs", m_startDelayMs);
     m_fallbackPlaceholderOnFailure =
         config.GetValueOrDefault<bool>("fallbackPlaceholderOnFailure", m_fallbackPlaceholderOnFailure);
+    m_skipInterval = config.GetValueOrDefault<int>("skipInterval", m_skipInterval);
 
     if (m_uri.empty()) {
         LOG_ERROR("NexStreamSourceModule '{}': empty uri", GetModuleName());
@@ -97,6 +98,11 @@ ErrorCode NexStreamSourceModule::Configure(const Config& config) {
     if (m_startDelayMs < 0) {
         LOG_ERROR("NexStreamSourceModule '{}': invalid startDelayMs {} (must be >= 0)",
                   GetModuleName(), m_startDelayMs);
+        return ErrorCode::FAILURE;
+    }
+    if (m_skipInterval < 1) {
+        LOG_ERROR("NexStreamSourceModule '{}': invalid skipInterval {} (must be >= 1)",
+                  GetModuleName(), m_skipInterval);
         return ErrorCode::FAILURE;
     }
     return ErrorCode::SUCCESS;
@@ -128,6 +134,7 @@ bool NexStreamSourceModule::OpenReader() {
     m_readerConfig.liveDropOldFrames = m_liveDropOldFrames;
     m_readerConfig.maxBufferedFrames = 2;
     m_readerConfig.monotonicPts = false;
+    m_readerConfig.skipInterval = m_skipInterval;
 
     auto reader = std::make_shared<nexstream::VideoReader>();
     const nexstream::Status status = reader->Open(m_uri, m_readerConfig);
@@ -176,7 +183,7 @@ void NexStreamSourceModule::InterruptReader() {
     }
 }
 
-void NexStreamSourceModule::StopAndJoinReader() {
+void NexStreamSourceModule::RequestStop() {
     m_stopping.store(true, std::memory_order_release);
     {
         std::lock_guard<std::mutex> lock(m_queueMutex);
@@ -186,6 +193,10 @@ void NexStreamSourceModule::StopAndJoinReader() {
         std::lock_guard<std::mutex> lock(m_stopMutex);
     }
     m_stopCv.notify_all();
+}
+
+void NexStreamSourceModule::StopAndJoinReader() {
+    RequestStop();
     // In synchronous offline mode (`!m_liveDropOldFrames`), VideoReader::Close()
     // is NOT thread-safe with ReadFrame() (calling Close() cross-thread destroys
     // AVCodecContext/AVPacket while avcodec_send_packet() is active). Only call
@@ -461,7 +472,11 @@ void NexStreamSourceModule::ReaderLoop() {
             } else {
                 const auto target = wallStart + std::chrono::microseconds(ptsUs - firstPtsUs);
                 const auto now = std::chrono::steady_clock::now();
-                if (target - now > std::chrono::seconds(1)) {
+                const std::int64_t scaledGapMs =
+                    (m_skipInterval > 600) ? 60000LL : static_cast<std::int64_t>(m_skipInterval) * 100LL;
+                const auto maxForwardGap =
+                    std::chrono::milliseconds(scaledGapMs > 1000LL ? scaledGapMs : 1000LL);
+                if (target - now > maxForwardGap) {
                     // Abnormal forward PTS jump; reset pacing instead of stalling.
                     pacing = false;
                     firstPtsUs = -1;

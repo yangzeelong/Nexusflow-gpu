@@ -5,6 +5,7 @@
 #include "FrameCache.hpp"
 #include "FrameSlot.hpp"
 
+#include <nexusflow_gpu/core/GpuOsd.hpp>
 #include <nexusflow_gpu/modules/GpuModuleBase.hpp>
 
 #include <atomic>
@@ -57,6 +58,22 @@ public:
     int GetCanvasWidth() const { return m_canvasWidth; }
     int GetCanvasHeight() const { return m_canvasHeight; }
 
+    /// Thread-safe pagination and single-route focus controls (composite mode).
+    void NextPage();
+    void PrevPage();
+    void SetPage(int page);
+    void SetFocusedRoute(int routeId);
+    void ClearFocus();
+    void HandleCanvasClick(int canvasX, int canvasY);
+
+    int GetCurrentPage() const {
+        return UnpackPage(m_viewState.load(std::memory_order_acquire));
+    }
+    int GetTotalPages() const { return m_totalPages; }
+    int GetFocusedRoute() const {
+        return UnpackFocusedRoute(m_viewState.load(std::memory_order_acquire));
+    }
+
     /// Thread-safe snapshot of per-route displayed frame counts.
     std::vector<std::uint64_t> GetRouteFrameCounts() const;
     /// Thread-safe total displayed frames summed across all routes.
@@ -68,6 +85,18 @@ protected:
     void ProcessGpu(Message& inputMessage, GpuStream& stream) override;
 
 private:
+    static std::uint64_t PackViewState(int page, int focusedRoute) {
+        return (static_cast<std::uint64_t>(static_cast<std::uint32_t>(page)) << 32) |
+               static_cast<std::uint64_t>(
+                   static_cast<std::uint32_t>(static_cast<std::int32_t>(focusedRoute)));
+    }
+    static int UnpackPage(std::uint64_t packed) {
+        return static_cast<int>(static_cast<std::int32_t>(packed >> 32));
+    }
+    static int UnpackFocusedRoute(std::uint64_t packed) {
+        return static_cast<int>(static_cast<std::int32_t>(packed & 0xFFFFFFFFu));
+    }
+
     void InitCounters(std::size_t routeCount);
     void ProcessPerRoute(const DetectionBatch& batch, GpuStream& stream);
     void ProcessComposite(const DetectionBatch& batch, GpuStream& stream);
@@ -101,12 +130,31 @@ private:
     int m_tileHeight = 0;
     int m_canvasWidth = 0;
     int m_canvasHeight = 0;
+    std::size_t m_pageSize = 0;
+    int m_totalPages = 1;
+    /// Atomically packed `(currentPage, focusedRoute)`: high 32 bits hold
+    /// `currentPage`, low 32 bits hold `focusedRoute` (-1 = grid mode).
+    std::atomic<std::uint64_t> m_viewState{PackViewState(0, -1)};
+    // Worker-thread-only rendered layout tracking (eliminates cross-thread dirty-flag races).
+    bool m_hasRenderedLayout = false;
+    int m_lastRenderedPage = 0;
+    int m_lastRenderedFocusedRoute = -1;
     std::size_t m_canvasPitch = 0;
     std::size_t m_canvasBytes = 0;
-    std::shared_ptr<GpuBuffer> m_gpuCanvas;
+    /// Persistent clean video-only GPU canvas (updated by ResizeBlitBgr24).
+    std::shared_ptr<GpuBuffer> m_cleanCanvas;
+    /// Per-batch OSD output GPU canvas (D2D copy from m_cleanCanvas + GpuOsdRenderer)
+    /// so partial batches never accumulate ghost boxes on un-updated tiles.
+    std::shared_ptr<GpuBuffer> m_osdCanvas;
     std::shared_ptr<GpuBuffer> m_pinnedCanvas;
-    std::vector<std::vector<Detection>> m_routeDetections;
+    GpuOsdRenderer m_osdRenderer;
+    /// Per-route cached detections in model coordinate space (tracked, trackId >= 0)
+    /// plus last known source frame dimensions, so page turns and focus switches
+    /// remap OSD boxes immediately without misalignment.
+    std::vector<std::vector<Detection>> m_routeModelDetections;
     std::vector<std::vector<int>> m_routeTrackIds;
+    std::vector<int> m_routeSrcWidth;
+    std::vector<int> m_routeSrcHeight;
     std::uint64_t m_compositeFrameId = 0;
 
     // Thread-safe per-route and aggregate frame counters.
@@ -116,6 +164,7 @@ private:
     std::string m_metricDisplayedTotal;
     std::string m_metricCacheMissTotal;
 
+    bool m_consumeCache = true;
     int m_modelWidth = 640;
     int m_modelHeight = 640;
 };

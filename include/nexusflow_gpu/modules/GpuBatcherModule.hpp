@@ -23,7 +23,7 @@ namespace gpu {
 /// - `maxWaitMs` (int, default 0, must be >= 0): multi-route partial batch timeout.
 ///   When 0 (default), a multi-route batch is emitted only when every route is ready.
 ///   When > 0, if at least one route has pending items for >= `maxWaitMs`, a partial
-///   batch containing all currently ready routes (ordered by route index) is emitted
+///   batch containing all currently ready routes (starting from the round-robin cursor) is emitted
 ///   on the next arrival, and `GpuFlushSignal` also flushes any non-empty subset.
 /// - `deviceId` (int, default 0)
 /// - `enableGpuTiming` (bool, default false)
@@ -46,29 +46,35 @@ namespace gpu {
 /// `GpuBatch` and `GpuBatch::routeIds` is left empty.
 ///
 /// ### Multi-route mode (`routeCount > 0`)
-/// Enables N video streams to share one batched inference engine. Each item is
-/// routed by `GpuFrame::streamId` / `GpuTensor::streamId`, which producers must
-/// set to the route index in `[0, routeCount)`. Items whose `streamId` is out of
-/// range are logged and dropped.
+/// Enables N video streams to share one batched inference engine, including when
+/// `routeCount > maxBatchSize` (e.g., 32 or 64 routes sharing a batch-16 engine).
+/// Each item is routed by `GpuFrame::streamId` / `GpuTensor::streamId`, which
+/// producers must set to the route index in `[0, routeCount)`. Items whose
+/// `streamId` is out of range are logged and dropped.
 ///
 /// Every route owns one pending queue capped at `max(maxBatchSize, 4)` items; on
-/// overflow the oldest item of that route is dropped (and counted). A `GpuBatch`
-/// is emitted only when *every* route has at least one pending item: one item is
-/// taken from each route, so `tensors` (or `frames`) are ordered by route index
-/// `0..N-1` and `GpuBatch::routeIds` is filled with `0..N-1`, parallel to the
-/// items. `GpuBatch::frameIds` carries each item's source frameId, because a
-/// batched engine only reports the first input's frameId on its output. This
-/// keeps the batch dimension equal to `routeCount`, as a batched engine expects.
+/// overflow the oldest item of that route is dropped (and counted). The target
+/// full batch size is `targetBatch = min(routeCount, maxBatchSize)`.
+///
+/// - When at least `targetBatch` routes have pending items, a full `GpuBatch` of
+///   `targetBatch` items is emitted immediately by scanning clockwise from the
+///   round-robin cursor `m_roundRobinCursor` (wrapping modulo `routeCount`),
+///   taking 1 item from each of the first `targetBatch` non-empty routes, and
+///   advancing `m_roundRobinCursor = (lastTakenRoute + 1) % routeCount`. This
+///   guarantees strict fairness and zero starvation when `routeCount > maxBatchSize`,
+///   while preserving ascending `0..routeCount-1` order when `routeCount <= maxBatchSize`.
+/// - When `0 < readyCount < targetBatch`:
+///   - `maxWaitMs == 0`: waits until `targetBatch` routes are ready.
+///   - `maxWaitMs > 0`: once any route has waited `>= maxWaitMs` (on the next
+///     arrival) or upon `GpuFlushSignal`, emits a partial batch of all currently
+///     ready routes starting from `m_roundRobinCursor`, advances the cursor, and
+///     increments `<moduleName>.partialBatchesTotal`.
+/// - `GpuBatch::routeIds` and `GpuBatch::frameIds` are filled parallel to the
+///   emitted items so downstream stages can recover per-route identity even when
+///   a batched engine only reports the first input's metadata.
 ///
 /// `frames` and `tensors` are never mixed in one multi-route batch: when both are
 /// ready, `tensors` win and the buffered `frames` wait for the next emission.
-///
-/// In multi-route mode, `GpuFlushSignal` behavior depends on `maxWaitMs`:
-/// - `maxWaitMs == 0`: emits a batch only when all routes are ready; otherwise
-///   it is ignored so the engine's fixed batch dimension (`routeCount`) is
-///   preserved.
-/// - `maxWaitMs > 0`: immediately flushes any non-empty subset of ready routes
-///   as a partial batch (counting toward `<moduleName>.partialBatchesTotal`).
 ///
 /// Dropped items (multi-route queue overflow, out-of-range `streamId`, and items
 /// still buffered on deinit) are reported as `<moduleName>.droppedItemsTotal`.
@@ -93,14 +99,13 @@ private:
     // --- Multi-route mode helpers (routeCount > 0) ---
     void ProcessMultiRoute(Message& inputMessage);
     void TryEmitMultiRouteBatch(bool forcePartialOnFlush = false);
-    bool AllRoutesReady(const std::vector<std::deque<GpuTensor>>& queues) const;
-    bool AllRoutesReady(const std::vector<std::deque<GpuFrame>>& queues) const;
-    bool AnyRouteNonEmpty(const std::vector<std::deque<GpuTensor>>& queues) const;
-    bool AnyRouteNonEmpty(const std::vector<std::deque<GpuFrame>>& queues) const;
+    std::size_t TargetMultiRouteBatchSize() const;
+    std::size_t CountReadyRoutes(const std::vector<std::deque<GpuTensor>>& queues) const;
+    std::size_t CountReadyRoutes(const std::vector<std::deque<GpuFrame>>& queues) const;
     bool HasAnyPendingMultiRoute() const;
     void RefreshPartialWaitTimer(std::chrono::steady_clock::time_point now);
-    void EmitMultiRouteTensorBatch();
-    void EmitMultiRouteFrameBatch();
+    void EmitMultiRouteTensorBatch(std::size_t maxItems);
+    void EmitMultiRouteFrameBatch(std::size_t maxItems);
     void ReportDroppedItems(std::uint64_t count);
 
     /// Per-route queue depth in multi-route mode. Decoupled from the batch width:
@@ -116,6 +121,7 @@ private:
 
     /// 0 = single-route (count-based) mode; > 0 = multi-route aggregation.
     std::size_t m_routeCount = 0;
+    std::size_t m_roundRobinCursor = 0;
     int m_maxWaitMs = 0;
     bool m_hasPartialWaitStart = false;
     std::chrono::steady_clock::time_point m_partialWaitStart;

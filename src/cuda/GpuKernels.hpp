@@ -98,6 +98,79 @@ cudaError_t LaunchResizeBlitBgr24(const std::uint8_t* src,
                                   int dstTileHeight,
                                   cudaStream_t stream);
 
+/// Device-side POD command for @ref LaunchDrawOsdRects.
+struct OsdRectCmd {
+    int x;
+    int y;
+    int width;
+    int height;
+    int thickness;
+    std::uint8_t b;
+    std::uint8_t g;
+    std::uint8_t r;
+    std::uint8_t a;
+    std::uint8_t filled;
+    std::uint8_t pad[3];
+};
+
+/// Device-side POD command for @ref LaunchDrawOsdLines.
+struct OsdLineCmd {
+    int x1;
+    int y1;
+    int x2;
+    int y2;
+    int thickness;
+    std::uint8_t b;
+    std::uint8_t g;
+    std::uint8_t r;
+    std::uint8_t a;
+};
+
+/// Device-side POD command for @ref LaunchDrawOsdGlyphs.
+struct OsdGlyphCmd {
+    int dstX;
+    int dstY;
+    int atlasX;
+    int atlasY;
+    int width;
+    int height;
+    std::uint8_t b;
+    std::uint8_t g;
+    std::uint8_t r;
+    std::uint8_t a;
+};
+
+/// Draws @p numRects filled or hollow rectangles onto a BGR24 device canvas.
+cudaError_t LaunchDrawOsdRects(std::uint8_t* canvas,
+                               int canvasWidth,
+                               int canvasHeight,
+                               std::size_t canvasPitchBytes,
+                               const OsdRectCmd* rects,
+                               std::size_t numRects,
+                               cudaStream_t stream);
+
+/// Draws @p numLines line segments onto a BGR24 device canvas.
+cudaError_t LaunchDrawOsdLines(std::uint8_t* canvas,
+                               int canvasWidth,
+                               int canvasHeight,
+                               std::size_t canvasPitchBytes,
+                               const OsdLineCmd* lines,
+                               std::size_t numLines,
+                               cudaStream_t stream);
+
+/// Draws @p numGlyphs alpha-blended glyphs from a single-channel 8-bit @p atlas
+/// onto a BGR24 device canvas.
+cudaError_t LaunchDrawOsdGlyphs(std::uint8_t* canvas,
+                                int canvasWidth,
+                                int canvasHeight,
+                                std::size_t canvasPitchBytes,
+                                const std::uint8_t* atlas,
+                                int atlasWidth,
+                                int atlasHeight,
+                                const OsdGlyphCmd* glyphs,
+                                std::size_t numGlyphs,
+                                cudaStream_t stream);
+
 } // namespace cuda
 } // namespace gpu
 } // namespace nexusflow

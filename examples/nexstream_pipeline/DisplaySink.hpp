@@ -5,21 +5,21 @@
 #include "FrameCache.hpp"
 #include "FrameSlot.hpp"
 
+#include <nexusflow_gpu/core/GpuOsd.hpp>
 #include <nexusflow_gpu/modules/GpuModuleBase.hpp>
 
+#include <cstddef>
 #include <memory>
 #include <string>
+#include <vector>
 
 namespace nexusflow {
 namespace gpu {
 namespace demo {
 
-/// Sink that turns `FrameDetections` or `FramePoses` into a displayable picture.
-///
-/// The results carry only a frameId, so the matching `GpuFrame` is taken from
-/// the shared FrameCache (the source parked it when it broadcast the frame).
-/// Pixels are downloaded once and published to a FrameSlot; drawing happens in
-/// the window layer (GDI).
+/// Single-route sink that turns `FrameDetections` or `FramePoses` into a
+/// finished BGR24 `DisplayFrame` with GPU OSD (boxes, skeletons, labels)
+/// already baked in on the GPU before a single D2H transfer.
 class DisplaySink : public GpuModuleBase {
 public:
     DisplaySink(std::string name,
@@ -30,13 +30,21 @@ public:
     ErrorCode Configure(const Config& config) override;
 
 protected:
+    ErrorCode OnGpuInit() override;
+    ErrorCode OnGpuDeInit() override;
     void ProcessGpu(Message& inputMessage, GpuStream& stream) override;
 
 private:
-    /// Takes the frame @p frameId from the cache, downloads its pixels and fills
-    /// `frameId`/`width`/`height`/`rgb` of @p out. Returns false when the frame
-    /// is gone or the copy failed; the caller then skips the frame.
-    bool DownloadFrame(std::uint64_t frameId, GpuStream& stream, DisplayFrame& out);
+    bool FetchFrame(std::uint64_t frameId, GpuFrame& outFrame);
+
+    /// Copies @p frame into `m_workCanvas`, renders GPU OSD primitives, performs
+    /// a single D2H into `m_pinnedFrame`, and populates `out.rgb`/`width`/`height`.
+    bool RenderAndDownload(const GpuFrame& frame,
+                           const std::vector<OsdRect>& rects,
+                           const std::vector<OsdLine>& lines,
+                           const std::vector<OsdText>& texts,
+                           GpuStream& stream,
+                           DisplayFrame& out);
 
     /// Detection branch: `FrameDetections` -> boxes with track ids.
     void ProcessDetections(const FrameDetections& detections, GpuStream& stream);
@@ -51,20 +59,14 @@ private:
     std::shared_ptr<FrameCache> m_cache;
     std::string m_metricDisplayedTotal;
 
-    /// Assigns stable ids to the detections of every published frame. Only
-    /// touched from this module's worker thread.
     ByteTracker m_tracker;
-
-    /// Assigns stable ids to the pose boxes of every published frame. Kept
-    /// separate from `m_tracker` because pose scores are already filtered at the
-    /// postprocess threshold (0.25), so its high-score stage has to start there
-    /// instead of at ByteTracker's default 0.5.
     ByteTracker m_poseTracker;
 
-    /// Model input size the results were produced in. GpuPostprocessModule and
-    /// GpuPosePostprocessModule report boxes (and keypoints) in the preprocessed
-    /// tensor space, so they must be scaled back to the source frame before
-    /// drawing.
+    GpuOsdRenderer m_osdRenderer;
+    std::shared_ptr<GpuBuffer> m_workCanvas;
+    std::shared_ptr<GpuBuffer> m_pinnedFrame;
+
+    bool m_consumeCache = true;
     int m_modelWidth = 640;
     int m_modelHeight = 640;
 };

@@ -113,6 +113,7 @@ set(NF_GPU_SOURCES
   src/core/GpuEvent.cpp
   src/core/GpuImageOps.cpp
   src/core/GpuMemoryPool.cpp
+  src/core/GpuOsd.cpp
   src/core/GpuStream.cpp
   src/inference/InferenceEngineFactory.cpp
   src/inference/MockInferenceEngine.cpp
