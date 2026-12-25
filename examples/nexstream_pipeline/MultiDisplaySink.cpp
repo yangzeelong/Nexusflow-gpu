@@ -16,6 +16,22 @@ namespace nexusflow {
 namespace gpu {
 namespace demo {
 
+namespace {
+
+struct StreamSyncGuard {
+    GpuStream& stream;
+    bool active = false;
+    ~StreamSyncGuard() {
+        if (active) {
+            stream.Synchronize();
+        }
+    }
+    void Activate() { active = true; }
+    void Dismiss() { active = false; }
+};
+
+}  // namespace
+
 MultiDisplaySink::MultiDisplaySink(std::string name,
                                    std::vector<std::shared_ptr<FrameSlot>> slots,
                                    std::vector<std::shared_ptr<FrameCache>> caches,
@@ -229,17 +245,6 @@ void MultiDisplaySink::ProcessComposite(const DetectionBatch& batch, GpuStream& 
         int drawW = 0;
         int drawH = 0;
     };
-    struct StreamSyncGuard {
-        GpuStream& stream;
-        bool active = false;
-        ~StreamSyncGuard() {
-            if (active) {
-                stream.Synchronize();
-            }
-        }
-        void Activate() { active = true; }
-        void Dismiss() { active = false; }
-    };
     std::vector<BlitItem> blitted;
     blitted.reserve(batch.items.size());
     // Declared after `blitted` so it destroys first, guaranteeing stream.Synchronize()
@@ -450,6 +455,10 @@ void MultiDisplaySink::ProcessPerRoute(const DetectionBatch& batch, GpuStream& s
     };
     std::vector<PendingRoute> pending;
     pending.reserve(batch.items.size());
+    // Declared after `pending` so it destroys first, guaranteeing stream.Synchronize()
+    // runs before any `work.deviceBuffer` or `work.pinnedBuffer` is released on early
+    // return or exception.
+    StreamSyncGuard syncGuard{stream, false};
     std::vector<bool> routeUsedInBatch(m_slots.size(), false);
 
     for (std::size_t i = 0; i < batch.items.size(); ++i) {
@@ -542,12 +551,15 @@ void MultiDisplaySink::ProcessPerRoute(const DetectionBatch& batch, GpuStream& s
         work.height = height;
         work.pitchBytes = pitchBytes;
         pending.push_back(std::move(work));
+        syncGuard.Activate();
     }
 
     if (pending.empty()) {
         return;
     }
-    if (!stream.Synchronize()) {
+    const bool synced = stream.Synchronize();
+    syncGuard.Dismiss();
+    if (!synced) {
         LOG_ERROR("MultiDisplaySink '{}': stream synchronization failed for {} routes",
                   GetModuleName(), pending.size());
         return;

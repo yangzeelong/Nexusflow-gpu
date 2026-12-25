@@ -5,7 +5,7 @@
 | **编号** | ADR-0001 |
 | **状态** | 已实施并验收通过（Phase 1 + Phase 2 独立测试 PASS / 独立评审 PASS） |
 | **日期** | 2026-12-25 |
-| **代码基线** | 分支 `main`，起始提交 `c3bfd4abc7142038f8329e152f8ffc0d4c3512b3`（工作区增量实现） |
+| **代码基线** | 分支 `feat/multi-route-16ch-realtime`（PR #2 → `main`），起始提交 `c3bfd4abc7142038f8329e152f8ffc0d4c3512b3` |
 | **关联约束** | `AGENTS.md`（`NexusFlow/` 只读边界、零拷贝、不改 `MessageMeta`、ADR-0004 单消息单输出、同步 `Stop()` 可中断、指标规范） |
 
 ---
