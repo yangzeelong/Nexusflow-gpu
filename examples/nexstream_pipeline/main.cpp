@@ -63,6 +63,15 @@ std::vector<RouteState> g_routes;
 /// The single demo window shared by every route.
 HWND g_hwnd = nullptr;
 
+// Double-buffer state for WM_PAINT. Drawing straight to the window DC shows a
+// black flash between FillRect and StretchDIBits at 30-60 fps, which reads as
+// heavy flicker; the whole frame is composed off-screen and blitted once.
+HDC g_memDC = nullptr;
+HBITMAP g_memBmp = nullptr;
+HGDIOBJ g_memOldBmp = nullptr;
+int g_memW = 0;
+int g_memH = 0;
+
 /// Total frames shown across all routes, used for the aggregate FPS readout.
 std::uint64_t g_framesShown = 0;
 std::uint64_t g_lastFpsFrames = 0;
@@ -302,23 +311,50 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             HDC hdc = BeginPaint(hwnd, &ps);
             RECT rc;
             GetClientRect(hwnd, &rc);
-            // Black background covers the letterbox of every tile at once.
-            FillRect(hdc, &rc, static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH)));
+            if (rc.right <= 0 || rc.bottom <= 0) {
+                EndPaint(hwnd, &ps);
+                return 0;
+            }
+            if (g_memDC == nullptr) {
+                g_memDC = CreateCompatibleDC(hdc);
+            }
+            if (g_memDC == nullptr) {
+                EndPaint(hwnd, &ps);
+                return 0;
+            }
+            if (g_memW != rc.right || g_memH != rc.bottom) {
+                if (g_memBmp != nullptr) {
+                    SelectObject(g_memDC, g_memOldBmp);
+                    DeleteObject(g_memBmp);
+                    g_memBmp = nullptr;
+                }
+                g_memBmp = CreateCompatibleBitmap(hdc, rc.right, rc.bottom);
+                g_memOldBmp = SelectObject(g_memDC, g_memBmp);
+                g_memW = rc.right;
+                g_memH = rc.bottom;
+            }
+            // Compose the whole frame off-screen, then blit once: no visible
+            // black flash between the background fill and the frame blit.
+            FillRect(g_memDC, &rc, static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH)));
             const GridLayout grid = ComputeGrid(static_cast<int>(g_routes.size()));
-            SetStretchBltMode(hdc, HALFTONE);
+            SetStretchBltMode(g_memDC, HALFTONE);
             for (int route = 0; route < static_cast<int>(g_routes.size()); ++route) {
                 const RECT tile = TileRect(rc, grid, route);
                 const RouteState& state = g_routes[static_cast<std::size_t>(route)];
                 if (state.hasFrame) {
-                    DrawTile(hdc, tile, state.current);
+                    DrawTile(g_memDC, tile, state.current);
                 }
                 if (g_routes.size() > 1) {
-                    DrawRouteLabel(hdc, tile, route);
+                    DrawRouteLabel(g_memDC, tile, route);
                 }
             }
+            BitBlt(hdc, 0, 0, rc.right, rc.bottom, g_memDC, 0, 0, SRCCOPY);
             EndPaint(hwnd, &ps);
             return 0;
         }
+        case WM_ERASEBKGND:
+            // The double buffer paints every pixel; erasing here only flickers.
+            return 1;
         case WM_KEYDOWN:
             if (wParam == VK_ESCAPE) {
                 PostQuitMessage(0);
@@ -326,6 +362,15 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             }
             break;
         case WM_DESTROY:
+            if (g_memBmp != nullptr) {
+                SelectObject(g_memDC, g_memOldBmp);
+                DeleteObject(g_memBmp);
+                g_memBmp = nullptr;
+            }
+            if (g_memDC != nullptr) {
+                DeleteDC(g_memDC);
+                g_memDC = nullptr;
+            }
             // Closing the window ends the demo: all routes share one pipeline.
             PostQuitMessage(0);
             return 0;
