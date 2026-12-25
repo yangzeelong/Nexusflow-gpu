@@ -481,6 +481,71 @@ __global__ void GlobalTopKKernel(const float* __restrict__ bucketKept,
     }
 }
 
+__global__ void ResizeBlitBgr24Kernel(const std::uint8_t* __restrict__ src,
+                                      int srcWidth,
+                                      int srcHeight,
+                                      std::size_t srcPitchBytes,
+                                      std::uint8_t* __restrict__ dstCanvas,
+                                      std::size_t dstPitchBytes,
+                                      int dstX,
+                                      int dstY,
+                                      int dstTileWidth,
+                                      int dstTileHeight) {
+    const int tx = static_cast<int>(blockIdx.x * blockDim.x + threadIdx.x);
+    const int ty = static_cast<int>(blockIdx.y * blockDim.y + threadIdx.y);
+    if (tx >= dstTileWidth || ty >= dstTileHeight) {
+        return;
+    }
+
+    const float fx = (static_cast<float>(tx) + 0.5f) * static_cast<float>(srcWidth) /
+                         static_cast<float>(dstTileWidth) -
+                     0.5f;
+    const float fy = (static_cast<float>(ty) + 0.5f) * static_cast<float>(srcHeight) /
+                         static_cast<float>(dstTileHeight) -
+                     0.5f;
+
+    const float clampedX = fminf(fmaxf(fx, 0.0f), static_cast<float>(srcWidth - 1));
+    const float clampedY = fminf(fmaxf(fy, 0.0f), static_cast<float>(srcHeight - 1));
+    const int x0 = static_cast<int>(floorf(clampedX));
+    const int y0 = static_cast<int>(floorf(clampedY));
+    const int x1 = (x0 + 1 < srcWidth) ? (x0 + 1) : x0;
+    const int y1 = (y0 + 1 < srcHeight) ? (y0 + 1) : y0;
+    const float wx = clampedX - static_cast<float>(x0);
+    const float wy = clampedY - static_cast<float>(y0);
+    const float invWx = 1.0f - wx;
+    const float invWy = 1.0f - wy;
+
+    const float w00 = invWx * invWy;
+    const float w10 = wx * invWy;
+    const float w01 = invWx * wy;
+    const float w11 = wx * wy;
+
+    const std::uint8_t* row0 = src + static_cast<std::size_t>(y0) * srcPitchBytes;
+    const std::uint8_t* row1 = src + static_cast<std::size_t>(y1) * srcPitchBytes;
+    const std::uint8_t* p00 = row0 + static_cast<std::size_t>(x0) * 3u;
+    const std::uint8_t* p10 = row0 + static_cast<std::size_t>(x1) * 3u;
+    const std::uint8_t* p01 = row1 + static_cast<std::size_t>(x0) * 3u;
+    const std::uint8_t* p11 = row1 + static_cast<std::size_t>(x1) * 3u;
+
+    std::uint8_t* dstPx = dstCanvas +
+                          static_cast<std::size_t>(dstY + ty) * dstPitchBytes +
+                          static_cast<std::size_t>(dstX + tx) * 3u;
+
+    for (int c = 0; c < 3; ++c) {
+        const float val = w00 * static_cast<float>(p00[c]) +
+                          w10 * static_cast<float>(p10[c]) +
+                          w01 * static_cast<float>(p01[c]) +
+                          w11 * static_cast<float>(p11[c]);
+        int rounded = static_cast<int>(val + 0.5f);
+        if (rounded < 0) {
+            rounded = 0;
+        } else if (rounded > 255) {
+            rounded = 255;
+        }
+        dstPx[c] = static_cast<std::uint8_t>(rounded);
+    }
+}
+
 } // namespace
 
 std::size_t NmsWorkspaceBytes(std::size_t batchSize,
@@ -674,6 +739,48 @@ cudaError_t LaunchNms(const float* candidates,
                                                                                             maxDetections,
                                                                                             kept,
                                                                                             keptCounts);
+    return cudaGetLastError();
+}
+
+cudaError_t LaunchResizeBlitBgr24(const std::uint8_t* src,
+                                  int srcWidth,
+                                  int srcHeight,
+                                  std::size_t srcPitchBytes,
+                                  std::uint8_t* dstCanvas,
+                                  int dstCanvasWidth,
+                                  int dstCanvasHeight,
+                                  std::size_t dstPitchBytes,
+                                  int dstX,
+                                  int dstY,
+                                  int dstTileWidth,
+                                  int dstTileHeight,
+                                  cudaStream_t stream) {
+    if (src == nullptr || dstCanvas == nullptr ||
+        srcWidth <= 0 || srcHeight <= 0 ||
+        dstCanvasWidth <= 0 || dstCanvasHeight <= 0 ||
+        dstTileWidth <= 0 || dstTileHeight <= 0 ||
+        dstX < 0 || dstY < 0 ||
+        dstTileWidth > dstCanvasWidth - dstX ||
+        dstTileHeight > dstCanvasHeight - dstY ||
+        srcPitchBytes < static_cast<std::size_t>(srcWidth) * 3u ||
+        dstPitchBytes < static_cast<std::size_t>(dstCanvasWidth) * 3u) {
+        return cudaErrorInvalidValue;
+    }
+
+    const dim3 block(16, 16);
+    const dim3 grid(
+        static_cast<unsigned int>((dstTileWidth + static_cast<int>(block.x) - 1) / static_cast<int>(block.x)),
+        static_cast<unsigned int>((dstTileHeight + static_cast<int>(block.y) - 1) / static_cast<int>(block.y)));
+    ResizeBlitBgr24Kernel<<<grid, block, 0, stream>>>(src,
+                                                      srcWidth,
+                                                      srcHeight,
+                                                      srcPitchBytes,
+                                                      dstCanvas,
+                                                      dstPitchBytes,
+                                                      dstX,
+                                                      dstY,
+                                                      dstTileWidth,
+                                                      dstTileHeight);
     return cudaGetLastError();
 }
 

@@ -111,6 +111,7 @@ set(NF_GPU_SOURCES
   src/core/GpuBuffer.cpp
   src/core/GpuDevice.cpp
   src/core/GpuEvent.cpp
+  src/core/GpuImageOps.cpp
   src/core/GpuMemoryPool.cpp
   src/core/GpuStream.cpp
   src/inference/InferenceEngineFactory.cpp

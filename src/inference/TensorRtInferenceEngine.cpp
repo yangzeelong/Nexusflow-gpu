@@ -10,6 +10,7 @@
 
 #include <fstream>
 #include <iterator>
+#include <limits>
 #include <utility>
 #endif
 
@@ -84,7 +85,8 @@ nvinfer1::Dims ToTrtDims(const std::vector<std::int64_t>& shape) {
 }
 
 std::size_t VolumeBytes(const nvinfer1::Dims& dims, DataType dtype) {
-    if (dims.nbDims <= 0) {
+    const std::size_t elemBytes = DataTypeSizeBytes(dtype);
+    if (dims.nbDims <= 0 || elemBytes == 0) {
         return 0;
     }
     std::size_t count = 1;
@@ -92,9 +94,16 @@ std::size_t VolumeBytes(const nvinfer1::Dims& dims, DataType dtype) {
         if (dims.d[i] <= 0) {
             return 0;
         }
-        count *= static_cast<std::size_t>(dims.d[i]);
+        const std::size_t dim = static_cast<std::size_t>(dims.d[i]);
+        if (dim > std::numeric_limits<std::size_t>::max() / count) {
+            return 0;
+        }
+        count *= dim;
     }
-    return count * DataTypeSizeBytes(dtype);
+    if (count > std::numeric_limits<std::size_t>::max() / elemBytes) {
+        return 0;
+    }
+    return count * elemBytes;
 }
 
 } // namespace
@@ -108,6 +117,7 @@ struct TensorRtInferenceEngine::Impl {
     std::shared_ptr<GpuBuffer> stagingInput;
 
     int deviceId = 0;
+    int maxBatchSize = 1;
     std::vector<TensorBindingSpec> inputSpecs;
     std::vector<TensorBindingSpec> outputSpecs;
 };
@@ -121,9 +131,9 @@ TensorRtInferenceEngine::~TensorRtInferenceEngine() {
 ErrorCode TensorRtInferenceEngine::Load(const InferenceEngineConfig& config) {
     Unload();
 
-    if (config.modelPath.empty() || config.deviceId < 0) {
-        LOG_ERROR("TensorRtInferenceEngine::Load invalid config (modelPath='{}', deviceId={})",
-                  config.modelPath, config.deviceId);
+    if (config.modelPath.empty() || config.deviceId < 0 || config.maxBatchSize <= 0) {
+        LOG_ERROR("TensorRtInferenceEngine::Load invalid config (modelPath='{}', deviceId={}, maxBatchSize={})",
+                  config.modelPath, config.deviceId, config.maxBatchSize);
         return ErrorCode::FAILURE;
     }
 
@@ -183,9 +193,36 @@ ErrorCode TensorRtInferenceEngine::Load(const InferenceEngineConfig& config) {
         }
     }
 
+    const int32_t nbProfiles = m_impl->engine->getNbOptimizationProfiles();
+    for (const auto& spec : m_impl->inputSpecs) {
+        if (spec.shape.empty()) {
+            continue;
+        }
+        if (spec.shape[0] > 0) {
+            if (static_cast<std::int64_t>(config.maxBatchSize) > spec.shape[0]) {
+                LOG_ERROR("TensorRtInferenceEngine::Load config.maxBatchSize ({}) exceeds static input '{}' batch ({})",
+                          config.maxBatchSize, spec.name, spec.shape[0]);
+                Unload();
+                return ErrorCode::FAILURE;
+            }
+        } else if (spec.shape[0] == -1 && nbProfiles > 0) {
+            const nvinfer1::Dims maxDims = m_impl->engine->getProfileShape(
+                spec.name.c_str(), 0, nvinfer1::OptProfileSelector::kMAX);
+            if (maxDims.nbDims > 0 && maxDims.d[0] > 0 &&
+                static_cast<std::int64_t>(config.maxBatchSize) > maxDims.d[0]) {
+                LOG_ERROR("TensorRtInferenceEngine::Load config.maxBatchSize ({}) exceeds profile kMAX batch ({}) for '{}'",
+                          config.maxBatchSize, maxDims.d[0], spec.name);
+                Unload();
+                return ErrorCode::FAILURE;
+            }
+        }
+    }
+
+    m_impl->maxBatchSize = config.maxBatchSize;
     m_impl->outputPool.reset(new GpuMemoryPool(config.deviceId));
-    LOG_INFO("TensorRtInferenceEngine loaded '{}' ({} inputs, {} outputs, device={})",
-             config.modelPath, m_impl->inputSpecs.size(), m_impl->outputSpecs.size(), config.deviceId);
+    LOG_INFO("TensorRtInferenceEngine loaded '{}' ({} inputs, {} outputs, maxBatch={}, device={})",
+             config.modelPath, m_impl->inputSpecs.size(), m_impl->outputSpecs.size(),
+             m_impl->maxBatchSize, config.deviceId);
     return ErrorCode::SUCCESS;
 }
 
@@ -236,10 +273,21 @@ ErrorCode TensorRtInferenceEngine::InferAsync(const std::vector<GpuTensor>& inpu
     // - 1-to-1 binding when inputs.size() == inputSpecs.size()
     // - Single-input batched mode when inputSpecs.size() == 1 and inputs.size() > 1:
     //   packs per-frame tensors contiguously into a dedicated stream-safe staging buffer.
+    cudaStream_t rawStream = static_cast<cudaStream_t>(stream.NativeHandle());
     if (m_impl->inputSpecs.size() == 1 && inputs.size() > 1) {
         const auto& spec = m_impl->inputSpecs[0];
+        if (m_impl->maxBatchSize > 0 &&
+            inputs.size() > static_cast<std::size_t>(m_impl->maxBatchSize)) {
+            LOG_ERROR("TensorRtInferenceEngine::InferAsync batch size {} exceeds configured maxBatchSize {}",
+                      inputs.size(), m_impl->maxBatchSize);
+            return ErrorCode::FAILURE;
+        }
         if (!inputs[0].IsValid()) {
             LOG_ERROR("TensorRtInferenceEngine::InferAsync input 0 is invalid");
+            return ErrorCode::FAILURE;
+        }
+        if (inputs[0].buffer->Type() != MemoryType::kDevice) {
+            LOG_ERROR("TensorRtInferenceEngine::InferAsync input 0 must reside in device memory");
             return ErrorCode::FAILURE;
         }
         if (inputs[0].shape.empty()) {
@@ -262,6 +310,10 @@ ErrorCode TensorRtInferenceEngine::InferAsync(const std::vector<GpuTensor>& inpu
                 LOG_ERROR("TensorRtInferenceEngine::InferAsync input {} is invalid", i);
                 return ErrorCode::FAILURE;
             }
+            if (inputs[i].buffer->Type() != MemoryType::kDevice) {
+                LOG_ERROR("TensorRtInferenceEngine::InferAsync input {} must reside in device memory", i);
+                return ErrorCode::FAILURE;
+            }
             if (spec.dtype != DataType::kUnknown && inputs[i].dtype != spec.dtype) {
                 LOG_ERROR("TensorRtInferenceEngine::InferAsync input {} dtype mismatch with engine spec '{}'",
                           i, spec.name);
@@ -269,10 +321,14 @@ ErrorCode TensorRtInferenceEngine::InferAsync(const std::vector<GpuTensor>& inpu
             }
             // Every packed item must describe exactly one frame; the batch
             // dimension is provided by the packer, not by the caller's shape.
-            if (!inputs[i].shape.empty() && inputs[i].shape[0] != 1) {
-                LOG_ERROR("TensorRtInferenceEngine::InferAsync input {} batch dim {} invalid: "
+            if (inputs[i].shape.empty() || inputs[i].shape[0] != 1) {
+                LOG_ERROR("TensorRtInferenceEngine::InferAsync input {} batch dim invalid: "
                           "batched mode requires single-frame inputs (shape[0] == 1)",
-                          i, inputs[i].shape[0]);
+                          i);
+                return ErrorCode::FAILURE;
+            }
+            if (inputs[i].shape != inputs[0].shape) {
+                LOG_ERROR("TensorRtInferenceEngine::InferAsync input {} shape mismatch with input 0", i);
                 return ErrorCode::FAILURE;
             }
             if (inputs[i].ExpectedBytes() != perItemBytes) {
@@ -287,14 +343,39 @@ ErrorCode TensorRtInferenceEngine::InferAsync(const std::vector<GpuTensor>& inpu
             }
         }
 
+        if (inputs.size() > std::numeric_limits<std::size_t>::max() / perItemBytes) {
+            LOG_ERROR("TensorRtInferenceEngine::InferAsync batched input byte size overflow");
+            return ErrorCode::FAILURE;
+        }
         const std::size_t totalBytes = perItemBytes * inputs.size();
+
+        // Validate shape with TensorRT before allocating staging memory or
+        // launching async copies so rejected batches leave device state intact.
+        std::vector<std::int64_t> batchShape = inputs[0].shape;
+        batchShape[0] = static_cast<std::int64_t>(inputs.size());
+        if (!m_impl->context->setInputShape(spec.name.c_str(), ToTrtDims(batchShape))) {
+            LOG_ERROR("TensorRtInferenceEngine setInputShape failed for '{}'", spec.name);
+            return ErrorCode::FAILURE;
+        }
+
         if (!m_impl->stagingInput || m_impl->stagingInput->SizeBytes() < totalBytes) {
-            m_impl->stagingInput = GpuBuffer::Allocate(totalBytes, m_impl->deviceId, MemoryType::kDevice);
-            if (!m_impl->stagingInput) {
+            if (m_impl->stagingInput) {
+                // Ensure any previous async operations referencing the old
+                // staging buffer have completed before freeing it.
+                cudaError_t syncErr = cudaStreamSynchronize(rawStream);
+                if (syncErr != cudaSuccess) {
+                    LOG_ERROR("TensorRtInferenceEngine stream sync before staging realloc failed: {}",
+                              cudaGetErrorString(syncErr));
+                    return ErrorCode::FAILURE;
+                }
+            }
+            auto newStaging = GpuBuffer::Allocate(totalBytes, m_impl->deviceId, MemoryType::kDevice);
+            if (!newStaging) {
                 return ErrorCode::FAILURE;
             }
+            m_impl->stagingInput = std::move(newStaging);
         }
-        cudaStream_t rawStream = static_cast<cudaStream_t>(stream.NativeHandle());
+
         for (std::size_t i = 0; i < inputs.size(); ++i) {
             char* dstPtr = static_cast<char*>(m_impl->stagingInput->Data()) + i * perItemBytes;
             cudaError_t err = cudaMemcpyAsync(dstPtr, inputs[i].buffer->Data(), perItemBytes,
@@ -303,13 +384,6 @@ ErrorCode TensorRtInferenceEngine::InferAsync(const std::vector<GpuTensor>& inpu
                 LOG_ERROR("TensorRtInferenceEngine pack input failed: {}", cudaGetErrorString(err));
                 return ErrorCode::FAILURE;
             }
-        }
-
-        std::vector<std::int64_t> batchShape = inputs[0].shape;
-        batchShape[0] = static_cast<std::int64_t>(inputs.size());
-        if (!m_impl->context->setInputShape(spec.name.c_str(), ToTrtDims(batchShape))) {
-            LOG_ERROR("TensorRtInferenceEngine setInputShape failed for '{}'", spec.name);
-            return ErrorCode::FAILURE;
         }
         if (!m_impl->context->setTensorAddress(spec.name.c_str(), m_impl->stagingInput->Data())) {
             LOG_ERROR("TensorRtInferenceEngine setTensorAddress failed for '{}'", spec.name);
@@ -329,15 +403,24 @@ ErrorCode TensorRtInferenceEngine::InferAsync(const std::vector<GpuTensor>& inpu
                 LOG_ERROR("TensorRtInferenceEngine::InferAsync input {} is invalid", i);
                 return ErrorCode::FAILURE;
             }
+            if (inputs[i].buffer->Type() != MemoryType::kDevice) {
+                LOG_ERROR("TensorRtInferenceEngine::InferAsync input {} must reside in device memory", i);
+                return ErrorCode::FAILURE;
+            }
             // dtype agreement is shape-independent, so enforce it even when the
-            // caller omits the shape (dynamic engine dims cannot be resolved
-            // here, hence no expected byte count is inferred in that case).
+            // caller omits the shape.
             if (spec.dtype != DataType::kUnknown && inputs[i].dtype != spec.dtype) {
                 LOG_ERROR("TensorRtInferenceEngine::InferAsync input {} dtype mismatch with engine spec '{}'",
                           i, spec.name);
                 return ErrorCode::FAILURE;
             }
             if (!inputs[i].shape.empty()) {
+                if (m_impl->maxBatchSize > 0 && !spec.shape.empty() && spec.shape[0] == -1 &&
+                    inputs[i].shape[0] > static_cast<std::int64_t>(m_impl->maxBatchSize)) {
+                    LOG_ERROR("TensorRtInferenceEngine::InferAsync input {} batch dim {} exceeds maxBatchSize {}",
+                              i, inputs[i].shape[0], m_impl->maxBatchSize);
+                    return ErrorCode::FAILURE;
+                }
                 const std::size_t expectedBytes = inputs[i].ExpectedBytes();
                 if (expectedBytes == 0) {
                     LOG_ERROR("TensorRtInferenceEngine::InferAsync input {} has unresolved shape or dtype", i);
@@ -348,9 +431,19 @@ ErrorCode TensorRtInferenceEngine::InferAsync(const std::vector<GpuTensor>& inpu
                               i, inputs[i].buffer->SizeBytes(), expectedBytes);
                     return ErrorCode::FAILURE;
                 }
-            } else if (inputs[i].buffer->SizeBytes() == 0) {
-                LOG_ERROR("TensorRtInferenceEngine::InferAsync input {} has empty shape and empty buffer", i);
-                return ErrorCode::FAILURE;
+            } else {
+                const nvinfer1::Dims ctxDims = m_impl->context->getTensorShape(spec.name.c_str());
+                const std::size_t requiredBytes = VolumeBytes(ctxDims, spec.dtype);
+                if (requiredBytes == 0) {
+                    LOG_ERROR("TensorRtInferenceEngine::InferAsync input {} has empty shape and unresolved engine dims",
+                              i);
+                    return ErrorCode::FAILURE;
+                }
+                if (inputs[i].buffer->SizeBytes() < requiredBytes) {
+                    LOG_ERROR("TensorRtInferenceEngine::InferAsync input {} buffer size {} smaller than required {}",
+                              i, inputs[i].buffer->SizeBytes(), requiredBytes);
+                    return ErrorCode::FAILURE;
+                }
             }
         }
         for (std::size_t i = 0; i < inputs.size(); ++i) {
@@ -369,9 +462,10 @@ ErrorCode TensorRtInferenceEngine::InferAsync(const std::vector<GpuTensor>& inpu
         }
     }
 
-    // Allocate and bind output tensors.
-    outputs.clear();
-    outputs.reserve(m_impl->outputSpecs.size());
+    // Allocate and bind output tensors into a local vector so failures never
+    // clobber the caller's `outputs`.
+    std::vector<GpuTensor> localOutputs;
+    localOutputs.reserve(m_impl->outputSpecs.size());
     for (std::size_t i = 0; i < m_impl->outputSpecs.size(); ++i) {
         const auto& spec = m_impl->outputSpecs[i];
         nvinfer1::Dims outDims = m_impl->context->getTensorShape(spec.name.c_str());
@@ -395,15 +489,15 @@ ErrorCode TensorRtInferenceEngine::InferAsync(const std::vector<GpuTensor>& inpu
             LOG_ERROR("TensorRtInferenceEngine setTensorAddress failed for output '{}'", spec.name);
             return ErrorCode::FAILURE;
         }
-        outputs.push_back(std::move(outTensor));
+        localOutputs.push_back(std::move(outTensor));
     }
 
-    cudaStream_t rawStream = static_cast<cudaStream_t>(stream.NativeHandle());
     if (!m_impl->context->enqueueV3(rawStream)) {
         LOG_ERROR("TensorRtInferenceEngine enqueueV3 failed");
         return ErrorCode::FAILURE;
     }
 
+    outputs = std::move(localOutputs);
     return ErrorCode::SUCCESS;
 }
 
