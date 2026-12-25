@@ -472,7 +472,11 @@ void NexStreamSourceModule::ReaderLoop() {
             } else {
                 const auto target = wallStart + std::chrono::microseconds(ptsUs - firstPtsUs);
                 const auto now = std::chrono::steady_clock::now();
-                if (target - now > std::chrono::seconds(1)) {
+                const std::int64_t scaledGapMs =
+                    (m_skipInterval > 600) ? 60000LL : static_cast<std::int64_t>(m_skipInterval) * 100LL;
+                const auto maxForwardGap =
+                    std::chrono::milliseconds(scaledGapMs > 1000LL ? scaledGapMs : 1000LL);
+                if (target - now > maxForwardGap) {
                     // Abnormal forward PTS jump; reset pacing instead of stalling.
                     pacing = false;
                     firstPtsUs = -1;
