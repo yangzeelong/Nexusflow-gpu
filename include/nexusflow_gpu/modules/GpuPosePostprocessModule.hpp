@@ -34,9 +34,6 @@ namespace gpu {
 /// - `deviceId` (int, default 0)
 class GpuPosePostprocessModule : public GpuModuleBase {
 public:
-    /// COCO body keypoints decoded per pose for the standard YOLOv8-pose head.
-    static constexpr std::size_t kNumKeypoints = 17;
-
     explicit GpuPosePostprocessModule(std::string name, int defaultDeviceId = 0);
     ~GpuPosePostprocessModule() override = default;
 

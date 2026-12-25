@@ -329,6 +329,14 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                     g_memBmp = nullptr;
                 }
                 g_memBmp = CreateCompatibleBitmap(hdc, rc.right, rc.bottom);
+                if (g_memBmp == nullptr) {
+                    // Out of GDI resources: leave the size markers at 0 so the
+                    // next WM_PAINT retries instead of blitting a stale bitmap.
+                    g_memW = 0;
+                    g_memH = 0;
+                    EndPaint(hwnd, &ps);
+                    return 0;
+                }
                 g_memOldBmp = SelectObject(g_memDC, g_memBmp);
                 g_memW = rc.right;
                 g_memH = rc.bottom;

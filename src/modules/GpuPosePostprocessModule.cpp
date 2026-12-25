@@ -14,8 +14,6 @@
 namespace nexusflow {
 namespace gpu {
 
-constexpr std::size_t GpuPosePostprocessModule::kNumKeypoints;
-
 namespace {
 
 /// Number of leading channels before the keypoint triplets: 4 box + 1 person score.
@@ -49,9 +47,10 @@ ErrorCode GpuPosePostprocessModule::Configure(const Config& config) {
     m_scoreThreshold = config.GetValueOrDefault<float>("scoreThreshold", m_scoreThreshold);
     m_nmsIouThreshold = config.GetValueOrDefault<float>("nmsIouThreshold", m_nmsIouThreshold);
     const int maxDet = config.GetValueOrDefault<int>("maxDetections", static_cast<int>(m_maxDetections));
-    if (maxDet <= 0 || m_nmsIouThreshold < 0.0f || m_nmsIouThreshold > 1.0f) {
-        LOG_ERROR("GpuPosePostprocessModule '{}': invalid config (nmsIou={}, maxDetections={})",
-                  GetModuleName(), m_nmsIouThreshold, maxDet);
+    if (maxDet <= 0 || m_scoreThreshold < 0.0f || m_scoreThreshold > 1.0f ||
+        m_nmsIouThreshold < 0.0f || m_nmsIouThreshold > 1.0f) {
+        LOG_ERROR("GpuPosePostprocessModule '{}': invalid config (score={}, nmsIou={}, maxDetections={})",
+                  GetModuleName(), m_scoreThreshold, m_nmsIouThreshold, maxDet);
         return ErrorCode::FAILURE;
     }
     m_maxDetections = static_cast<std::size_t>(maxDet);
