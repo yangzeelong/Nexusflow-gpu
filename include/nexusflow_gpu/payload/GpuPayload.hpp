@@ -83,6 +83,16 @@ struct GpuBatch {
 
     std::uint64_t batchId = 0;
 
+    /// Route (input stream) each item came from, parallel to `frames` followed
+    /// by `tensors`. Empty for single-route batches. A multi-route batcher fills
+    /// it so downstream stages can split results back per stream.
+    std::vector<std::uint32_t> routeIds;
+
+    /// Source frameId of each item, parallel to `routeIds`. A batched inference
+    /// engine only reports the first input's frameId on its output tensor, so
+    /// downstream stages need this to restore per-item identity.
+    std::vector<std::uint64_t> frameIds;
+
     std::size_t Size() const { return frames.size() + tensors.size(); }
     bool Empty() const { return frames.empty() && tensors.empty(); }
 };
@@ -119,6 +129,33 @@ struct FrameDetections {
 struct DetectionBatch {
     std::uint64_t batchId = 0;
     std::vector<FrameDetections> items;
+
+    /// Route (input stream) each item came from, parallel to `items`. Empty for
+    /// single-route batches.
+    std::vector<std::uint32_t> routeIds;
+};
+
+/// One 2D body keypoint, in the same coordinate space as the owning
+/// PoseDetection box (the preprocessed model input, e.g. 640x640).
+struct Keypoint {
+    float x = 0.0f;
+    float y = 0.0f;
+    float score = 0.0f;
+};
+
+/// One person pose produced by GpuPosePostprocessModule: a bounding box plus the
+/// COCO body keypoints (17 points for the standard YOLOv8-pose layout).
+struct PoseDetection {
+    BoundingBox box;
+    float score = 0.0f;
+    std::vector<Keypoint> keypoints;
+};
+
+/// Poses associated with a single frame.
+struct FramePoses {
+    std::uint64_t frameId = 0;
+    std::uint32_t streamId = 0;
+    std::vector<PoseDetection> poses;
 };
 
 } // namespace gpu

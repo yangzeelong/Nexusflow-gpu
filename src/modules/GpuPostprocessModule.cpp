@@ -44,7 +44,8 @@ Detection DetectionFromRow(const float* row) {
 
 #if NF_GPU_HAS_CUDA
 cudaError_t SynchronizeAndGetError(GpuStream& stream, cudaError_t err) {
-    if (err == cudaSuccess && !stream.Synchronize()) {
+    const bool synced = stream.Synchronize();
+    if (err == cudaSuccess && !synced) {
         err = cudaGetLastError();
         if (err == cudaSuccess) {
             err = cudaErrorUnknown;
@@ -165,9 +166,11 @@ std::vector<Detection> GpuPostprocessModule::ApplyNms(const std::vector<Detectio
     return kept;
 }
 
-FrameDetections GpuPostprocessModule::DecodeTensor(const GpuTensor& tensor, GpuStream& stream) const {
+FrameDetections GpuPostprocessModule::DecodeTensor(const GpuTensor& tensor,
+                                                   GpuStream& stream,
+                                                   std::uint64_t frameIdBase) const {
     FrameDetections result;
-    result.frameId = tensor.frameId;
+    result.frameId = frameIdBase;
     result.streamId = tensor.streamId;
 
     if (!tensor.IsValid() || tensor.dtype != DataType::kFloat32) {
@@ -215,6 +218,7 @@ FrameDetections GpuPostprocessModule::DecodeTensor(const GpuTensor& tensor, GpuS
             if (!keptCountBuf || !keptBuf || !workspaceBuf ||
                 keptCountBuf->Type() != MemoryType::kDevice || keptBuf->Type() != MemoryType::kDevice ||
                 workspaceBuf->Type() != MemoryType::kDevice) {
+                stream.Synchronize();
                 throw std::runtime_error("GpuPostprocessModule '" + GetModuleName() +
                                          "' failed to acquire CUDA NMS scratch buffers");
             }
@@ -312,7 +316,9 @@ FrameDetections GpuPostprocessModule::DecodeTensor(const GpuTensor& tensor, GpuS
     return result;
 }
 
-std::vector<FrameDetections> GpuPostprocessModule::DecodeYoloV8Tensor(const GpuTensor& tensor, GpuStream& stream) const {
+std::vector<FrameDetections> GpuPostprocessModule::DecodeYoloV8Tensor(const GpuTensor& tensor,
+                                                                     GpuStream& stream,
+                                                                     std::uint64_t frameIdBase) const {
     if (!tensor.IsValid() || tensor.dtype != DataType::kFloat32) {
         throw std::runtime_error("GpuPostprocessModule '" + GetModuleName() + "' expects valid FP32 GpuTensor");
     }
@@ -390,6 +396,7 @@ std::vector<FrameDetections> GpuPostprocessModule::DecodeYoloV8Tensor(const GpuT
             if (!keptCountsBuf || !keptBuf || !workspaceBuf ||
                 keptCountsBuf->Type() != MemoryType::kDevice || keptBuf->Type() != MemoryType::kDevice ||
                 workspaceBuf->Type() != MemoryType::kDevice) {
+                stream.Synchronize();
                 throw std::runtime_error("GpuPostprocessModule '" + GetModuleName() +
                                          "' failed to acquire CUDA NMS scratch buffers");
             }
@@ -437,7 +444,7 @@ std::vector<FrameDetections> GpuPostprocessModule::DecodeYoloV8Tensor(const GpuT
                 const std::size_t count =
                     std::min<std::size_t>(static_cast<std::size_t>(hostKeptCounts[b]), m_maxDetections);
                 FrameDetections fd;
-                fd.frameId = tensor.frameId + b;
+                fd.frameId = frameIdBase + b;
                 fd.streamId = tensor.streamId;
                 fd.detections.reserve(count);
                 const float* base = hostKept.data() + b * keptStrideFloats;
@@ -483,7 +490,7 @@ std::vector<FrameDetections> GpuPostprocessModule::DecodeYoloV8Tensor(const GpuT
                 raw.push_back(DetectionFromRow(base + r * 6u));
             }
             FrameDetections fd;
-            fd.frameId = tensor.frameId + b;
+            fd.frameId = frameIdBase + b;
             fd.streamId = tensor.streamId;
             fd.detections = ApplyNms(raw, m_scoreThreshold, m_nmsIouThreshold, m_maxDetections);
             results.push_back(std::move(fd));
@@ -537,7 +544,7 @@ std::vector<FrameDetections> GpuPostprocessModule::DecodeYoloV8Tensor(const GpuT
         }
 
         FrameDetections fd;
-        fd.frameId = tensor.frameId + b;
+        fd.frameId = frameIdBase + b;
         fd.streamId = tensor.streamId;
         fd.detections = ApplyNms(raw, m_scoreThreshold, m_nmsIouThreshold, m_maxDetections);
         results.push_back(std::move(fd));
@@ -558,7 +565,7 @@ void GpuPostprocessModule::ProcessGpu(Message& inputMessage, GpuStream& stream) 
         std::uint64_t detCount = 0;
 
         if (m_format == "yolov8") {
-            auto decoded = DecodeYoloV8Tensor(tensor, stream);
+            auto decoded = DecodeYoloV8Tensor(tensor, stream, tensor.frameId);
             itemCount = static_cast<std::uint64_t>(decoded.size());
             for (std::size_t i = 0; i < decoded.size(); ++i) {
                 detCount += static_cast<std::uint64_t>(decoded[i].detections.size());
@@ -571,7 +578,7 @@ void GpuPostprocessModule::ProcessGpu(Message& inputMessage, GpuStream& stream) 
                 Broadcast(MakeMessage(std::move(outBatch), GetModuleName()));
             }
         } else {
-            FrameDetections dets = DecodeTensor(tensor, stream);
+            FrameDetections dets = DecodeTensor(tensor, stream, tensor.frameId);
             detCount = static_cast<std::uint64_t>(dets.detections.size());
             Broadcast(MakeMessage(std::move(dets), GetModuleName()));
         }
@@ -593,17 +600,49 @@ void GpuPostprocessModule::ProcessGpu(Message& inputMessage, GpuStream& stream) 
         DetectionBatch outBatch;
         outBatch.batchId = batch.batchId;
 
+        // A batched engine reports only the first input's frameId on its output
+        // tensors, so per-item identity comes from GpuBatch::frameIds when the
+        // batcher filled it. routeIds are propagated in parallel so downstream
+        // stages can split results back per stream.
+        //
+        // Two layouts reach this point:
+        //  - packed: the engine consumed N inputs as one batch and produced one
+        //    output tensor, so tensors.size()==1 while frameIds/routeIds hold N
+        //    entries; the decoded items are indexed by batch slot k.
+        //  - one-to-one: tensors.size()==N and entry i belongs to route i.
+        const bool hasRouteIds = !batch.routeIds.empty();
+        const bool hasFrameIds = !batch.frameIds.empty();
+        const bool packedBatch =
+            batch.tensors.size() == 1 && (batch.frameIds.size() > 1 || batch.routeIds.size() > 1);
+
         std::uint64_t totalDetCount = 0;
         for (std::size_t i = 0; i < batch.tensors.size(); ++i) {
             WaitInputReady(batch.tensors[i].readyEvent);
+            const std::uint64_t frameIdBase =
+                (hasFrameIds && !packedBatch && i < batch.frameIds.size()) ? batch.frameIds[i]
+                                                                          : batch.tensors[i].frameId;
             if (m_format == "yolov8") {
-                auto decoded = DecodeYoloV8Tensor(batch.tensors[i], stream);
+                auto decoded = DecodeYoloV8Tensor(batch.tensors[i], stream, frameIdBase);
                 for (std::size_t k = 0; k < decoded.size(); ++k) {
+                    if (hasFrameIds && packedBatch && k < batch.frameIds.size()) {
+                        decoded[k].frameId = batch.frameIds[k];
+                    }
+                    if (hasRouteIds) {
+                        const std::size_t routeIndex = packedBatch ? k : i;
+                        if (routeIndex < batch.routeIds.size()) {
+                            decoded[k].streamId = batch.routeIds[routeIndex];
+                            outBatch.routeIds.push_back(batch.routeIds[routeIndex]);
+                        }
+                    }
                     totalDetCount += static_cast<std::uint64_t>(decoded[k].detections.size());
                     outBatch.items.push_back(std::move(decoded[k]));
                 }
             } else {
-                FrameDetections dets = DecodeTensor(batch.tensors[i], stream);
+                FrameDetections dets = DecodeTensor(batch.tensors[i], stream, frameIdBase);
+                if (hasRouteIds && i < batch.routeIds.size()) {
+                    dets.streamId = batch.routeIds[i];
+                    outBatch.routeIds.push_back(batch.routeIds[i]);
+                }
                 totalDetCount += static_cast<std::uint64_t>(dets.detections.size());
                 outBatch.items.push_back(std::move(dets));
             }

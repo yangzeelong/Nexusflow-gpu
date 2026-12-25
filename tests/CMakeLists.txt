@@ -9,6 +9,7 @@ set(NF_GPU_TEST_SOURCES
   GpuPayloadTest.cpp
   GpuPhase2Test.cpp
   GpuPhase3Test.cpp
+  GpuPosePostprocessTest.cpp
   GpuScaffoldTest.cpp
   GpuVisionModulesTest.cpp
   GpuVisionPipelineTest.cpp

@@ -81,6 +81,23 @@ cudaError_t LaunchNms(const float* candidates,
                       std::size_t workspaceBytes,
                       cudaStream_t stream);
 
+/// Resizes a packed BGR24 source image with bilinear interpolation and writes
+/// it into `[dstX, dstX + dstTileWidth) x [dstY, dstY + dstTileHeight)` of
+/// @p dstCanvas asynchronously on @p stream.
+cudaError_t LaunchResizeBlitBgr24(const std::uint8_t* src,
+                                  int srcWidth,
+                                  int srcHeight,
+                                  std::size_t srcPitchBytes,
+                                  std::uint8_t* dstCanvas,
+                                  int dstCanvasWidth,
+                                  int dstCanvasHeight,
+                                  std::size_t dstPitchBytes,
+                                  int dstX,
+                                  int dstY,
+                                  int dstTileWidth,
+                                  int dstTileHeight,
+                                  cudaStream_t stream);
+
 } // namespace cuda
 } // namespace gpu
 } // namespace nexusflow

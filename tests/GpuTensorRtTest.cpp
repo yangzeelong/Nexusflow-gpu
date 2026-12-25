@@ -451,6 +451,109 @@ TEST(GpuTensorRtTest, GpuInferModulePipelineWithTensorRtBackend) {
     ASSERT_EQ(ErrorCode::SUCCESS, pipeline->DeInit());
 }
 
+TEST(GpuTensorRtTest, RejectsDynamicBatchItemsWithMismatchedShapes) {
+    const std::string enginePath = GetEnginePathFromEnv("NF_GPU_TENSORRT_DYNAMIC_ENGINE");
+    if (enginePath.empty()) {
+        GTEST_SKIP() << "NF_GPU_TENSORRT_DYNAMIC_ENGINE not set";
+    }
+    if (GpuDevice::GetDeviceCount() == 0) {
+        GTEST_SKIP() << "No GPU device available on this host";
+    }
+
+    TensorRtInferenceEngine engine;
+    InferenceEngineConfig config;
+    config.modelPath = enginePath;
+    config.deviceId = 0;
+    config.maxBatchSize = 4;
+    ASSERT_EQ(ErrorCode::SUCCESS, engine.Load(config));
+
+    auto stream = GpuStream::Create(0);
+    ASSERT_NE(nullptr, stream);
+
+    // Both items are single-frame FP32 tensors with identical ExpectedBytes (48 floats)
+    // and identical buffer sizes, differing only in spatial shape ({1,3,4,4} vs {1,3,2,8}).
+    std::vector<float> valuesA(48, 1.0f);
+    std::vector<float> valuesB(48, 2.0f);
+    GpuTensor itemA = MakeTensor({1, 3, 4, 4}, valuesA, 91);
+    GpuTensor itemB = MakeTensor({1, 3, 2, 8}, valuesB, 92);
+    ASSERT_NE(nullptr, itemA.buffer);
+    ASSERT_NE(nullptr, itemB.buffer);
+    ASSERT_EQ(itemA.ExpectedBytes(), itemB.ExpectedBytes());
+    ASSERT_EQ(itemA.buffer->SizeBytes(), itemB.buffer->SizeBytes());
+    ASSERT_NE(itemA.shape, itemB.shape);
+
+    std::vector<GpuTensor> outputs;
+    outputs.push_back(MakeSentinelTensor());
+    ASSERT_NE(nullptr, outputs.back().buffer);
+    EXPECT_EQ(ErrorCode::FAILURE, engine.InferAsync({itemA, itemB}, outputs, *stream));
+    ASSERT_EQ(1u, outputs.size());
+    EXPECT_EQ("sentinel", outputs[0].name);
+}
+
+TEST(GpuTensorRtTest, RejectsBatchExceedingProfileMaxBatchWithoutClobberingOutputs) {
+    const std::string enginePath = GetEnginePathFromEnv("NF_GPU_TENSORRT_DYNAMIC_ENGINE");
+    if (enginePath.empty()) {
+        GTEST_SKIP() << "NF_GPU_TENSORRT_DYNAMIC_ENGINE not set";
+    }
+    if (GpuDevice::GetDeviceCount() == 0) {
+        GTEST_SKIP() << "No GPU device available on this host";
+    }
+
+    // tiny_dynamic.engine optimization profile has kMAX batch == 4.
+    TensorRtInferenceEngine engine;
+    InferenceEngineConfig overConfig;
+    overConfig.modelPath = enginePath;
+    overConfig.deviceId = 0;
+    overConfig.maxBatchSize = 5;
+    EXPECT_EQ(ErrorCode::FAILURE, engine.Load(overConfig));
+    EXPECT_FALSE(engine.IsLoaded());
+
+    InferenceEngineConfig validConfig;
+    validConfig.modelPath = enginePath;
+    validConfig.deviceId = 0;
+    validConfig.maxBatchSize = 4;
+    ASSERT_EQ(ErrorCode::SUCCESS, engine.Load(validConfig));
+    ASSERT_TRUE(engine.IsLoaded());
+
+    auto stream = GpuStream::Create(0);
+    ASSERT_NE(nullptr, stream);
+
+    // 1. Batched packing mode with 5 single-frame items exceeds maxBatchSize (4).
+    std::vector<GpuTensor> fiveInputs;
+    std::vector<float> singleValues(48, 1.5f);
+    for (int i = 0; i < 5; ++i) {
+        GpuTensor t = MakeTensor({1, 3, 4, 4}, singleValues, static_cast<std::uint64_t>(101 + i));
+        ASSERT_NE(nullptr, t.buffer);
+        fiveInputs.push_back(std::move(t));
+    }
+
+    std::vector<GpuTensor> outputs;
+    outputs.push_back(MakeSentinelTensor());
+    ASSERT_NE(nullptr, outputs.back().buffer);
+    EXPECT_EQ(ErrorCode::FAILURE, engine.InferAsync(fiveInputs, outputs, *stream));
+    ASSERT_EQ(1u, outputs.size());
+    EXPECT_EQ("sentinel", outputs[0].name);
+
+    // 2. Single pre-batched tensor with batch dim 5 exceeds profile/configured maxBatchSize (4).
+    std::vector<float> fiveBatchValues(5u * 48u, 2.0f);
+    GpuTensor oversizedBatch = MakeTensor({5, 3, 4, 4}, fiveBatchValues, 110);
+    ASSERT_NE(nullptr, oversizedBatch.buffer);
+    outputs.clear();
+    outputs.push_back(MakeSentinelTensor());
+    ASSERT_NE(nullptr, outputs.back().buffer);
+    EXPECT_EQ(ErrorCode::FAILURE, engine.InferAsync({oversizedBatch}, outputs, *stream));
+    ASSERT_EQ(1u, outputs.size());
+    EXPECT_EQ("sentinel", outputs[0].name);
+
+    // 3. Verify valid inference still succeeds after rejected calls.
+    outputs.clear();
+    ASSERT_EQ(ErrorCode::SUCCESS, engine.InferAsync({fiveInputs[0]}, outputs, *stream));
+    ASSERT_EQ(1u, outputs.size());
+    const std::vector<float> hostOut = CopyTensorToHost(outputs[0], *stream);
+    ASSERT_EQ(48u, hostOut.size());
+    EXPECT_NEAR(3.0f, hostOut[0], 1e-4f);
+}
+
 } // namespace
 
 #endif // NF_GPU_HAS_TENSORRT

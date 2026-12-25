@@ -1,0 +1,645 @@
+#include "NexStreamSourceModule.hpp"
+
+#include <nexusflow/Logging.hpp>
+#include <nexusflow/Message.hpp>
+#include <nexusflow_gpu/core/GpuBuffer.hpp>
+#include <nexusflow_gpu/payload/GpuPayload.hpp>
+
+#include <chrono>
+#include <cstring>
+#include <utility>
+#include <vector>
+
+namespace nexusflow {
+namespace gpu {
+namespace demo {
+
+namespace {
+
+/// Placeholder frames are emitted on a fixed 33 ms interval during the start
+/// delay. Emitting one per `Process()` call would spin the worker at thousands of
+/// frames per second and saturate the GPU with preprocess work for frames nobody
+/// sees. The effective rate is a little below 30 fps: a skipped call returns
+/// without an output, so the worker's own idle backoff (sourceIdleMs, 1 ms) plus
+/// the OS timer granularity add to the interval.
+constexpr int kPlaceholderIntervalMs = 33;
+
+/// Fallback placeholder geometry when `outputWidth`/`outputHeight` are 0 (native
+/// size), which is only known after the reader has opened the stream.
+constexpr int kDefaultPlaceholderWidth = 1280;
+constexpr int kDefaultPlaceholderHeight = 720;
+
+/// Converts a NexStream timestamp (in `TimeBase()` units) to microseconds.
+std::int64_t PtsToMicroseconds(const nexstream::VideoFrame& frame) {
+    const std::int64_t pts = frame.Pts();
+    if (pts == nexstream::kNoPts) {
+        return 0;
+    }
+    const nexstream::Rational tb = frame.TimeBase();
+    if (!tb.IsValid()) {
+        return 0;
+    }
+    return static_cast<std::int64_t>(static_cast<double>(pts) * tb.num * 1000000.0 / tb.den);
+}
+
+bool IsRetryable(nexstream::ErrorCode code) {
+    return code == nexstream::ErrorCode::STREAM_DISCONNECTED ||
+           code == nexstream::ErrorCode::TIMEOUT ||
+           code == nexstream::ErrorCode::IO_ERROR;
+}
+
+} // namespace
+
+NexStreamSourceModule::NexStreamSourceModule(std::string name,
+                                             std::string uri,
+                                             std::shared_ptr<FrameCache> cache,
+                                             int defaultDeviceId)
+    : GpuModuleBase(std::move(name), defaultDeviceId),
+      m_uri(std::move(uri)),
+      m_cache(std::move(cache)) {}
+
+NexStreamSourceModule::~NexStreamSourceModule() {
+    // DeInit() normally stops the reader; this covers a module destroyed without
+    // a full pipeline teardown.
+    StopAndJoinReader();
+}
+
+ErrorCode NexStreamSourceModule::Configure(const Config& config) {
+    ErrorCode baseCode = GpuModuleBase::Configure(config);
+    if (baseCode != ErrorCode::SUCCESS) {
+        return baseCode;
+    }
+
+    m_uri = config.GetValueOrDefault<std::string>("uri", m_uri);
+    m_streamId = config.GetValueOrDefault<int>("streamId", m_streamId);
+    m_outputWidth = config.GetValueOrDefault<int>("outputWidth", m_outputWidth);
+    m_outputHeight = config.GetValueOrDefault<int>("outputHeight", m_outputHeight);
+    m_liveDropOldFrames = config.GetValueOrDefault<bool>("liveDropOldFrames", m_liveDropOldFrames);
+    m_loopFile = config.GetValueOrDefault<bool>("loopFile", m_loopFile);
+    m_startDelayMs = config.GetValueOrDefault<int>("startDelayMs", m_startDelayMs);
+    m_fallbackPlaceholderOnFailure =
+        config.GetValueOrDefault<bool>("fallbackPlaceholderOnFailure", m_fallbackPlaceholderOnFailure);
+
+    if (m_uri.empty()) {
+        LOG_ERROR("NexStreamSourceModule '{}': empty uri", GetModuleName());
+        return ErrorCode::FAILURE;
+    }
+    if (m_streamId < 0) {
+        LOG_ERROR("NexStreamSourceModule '{}': invalid streamId {} (must be >= 0)",
+                  GetModuleName(), m_streamId);
+        return ErrorCode::FAILURE;
+    }
+    if (m_outputWidth < 0 || m_outputHeight < 0) {
+        LOG_ERROR("NexStreamSourceModule '{}': invalid output size {}x{}",
+                  GetModuleName(), m_outputWidth, m_outputHeight);
+        return ErrorCode::FAILURE;
+    }
+    if (m_startDelayMs < 0) {
+        LOG_ERROR("NexStreamSourceModule '{}': invalid startDelayMs {} (must be >= 0)",
+                  GetModuleName(), m_startDelayMs);
+        return ErrorCode::FAILURE;
+    }
+    return ErrorCode::SUCCESS;
+}
+
+bool NexStreamSourceModule::OpenReader() {
+    if (m_stopping.load(std::memory_order_acquire)) {
+        return false;
+    }
+
+    m_readerConfig = nexstream::VideoReaderConfig();
+    m_readerConfig.demuxer.openTimeoutMs = 3000;
+    m_readerConfig.demuxer.readTimeoutMs = 2000;
+    m_readerConfig.decoder.preferHardware = true;
+    m_readerConfig.decoder.deviceBackend = nexstream::DeviceBackend::CUDA;
+    m_readerConfig.decoder.outputDeviceFrame = true;
+
+    // GpuFrame carries a single buffer with one pitch, so the reader must hand
+    // back a packed single-plane format. BGR24 is requested because the Windows
+    // DIB path (StretchDIBits with BI_RGB/24bpp) expects BGR byte order; the
+    // preprocess module is told the frame is kBGR8 and converts to RGB planes for
+    // the model. NexStream converts NV12 -> BGR24 on the GPU (NPP).
+    m_readerConfig.outputFormat = nexstream::PixelFormat::BGR24;
+    m_readerConfig.outputWidth = m_outputWidth;
+    m_readerConfig.outputHeight = m_outputHeight;
+    m_readerConfig.outputMemory = nexstream::MemoryType::DEVICE;
+    m_readerConfig.outputBackend = nexstream::DeviceBackend::CUDA;
+
+    m_readerConfig.liveDropOldFrames = m_liveDropOldFrames;
+    m_readerConfig.maxBufferedFrames = 2;
+    m_readerConfig.monotonicPts = false;
+
+    auto reader = std::make_shared<nexstream::VideoReader>();
+    const nexstream::Status status = reader->Open(m_uri, m_readerConfig);
+    if (status.isErr()) {
+        LOG_ERROR("NexStreamSourceModule '{}': failed to open '{}': {}",
+                  GetModuleName(), m_uri, status.error().ToString());
+        return false;
+    }
+
+    bool stoppedDuringOpen = false;
+    {
+        std::lock_guard<std::mutex> lock(m_readerMutex);
+        if (m_stopping.load(std::memory_order_acquire)) {
+            stoppedDuringOpen = true;
+        } else {
+            m_reader = reader;
+        }
+    }
+    if (stoppedDuringOpen) {
+        // Stop raced with Open(): close the local reader outside the lock
+        // without publishing it to `m_reader`.
+        reader->Close();
+        return false;
+    }
+
+    const auto infoRes = reader->GetStreamInfo();
+    if (infoRes.isOk()) {
+        LOG_INFO("NexStreamSourceModule '{}': opened '{}' ({}x{}, codec={})",
+                 GetModuleName(), m_uri, infoRes.value().width, infoRes.value().height,
+                 static_cast<int>(infoRes.value().codec));
+    }
+    return true;
+}
+
+void NexStreamSourceModule::InterruptReader() {
+    std::shared_ptr<nexstream::VideoReader> reader;
+    {
+        std::lock_guard<std::mutex> lock(m_readerMutex);
+        reader = m_reader;
+    }
+    if (reader) {
+        // Close() sets the demuxer interrupt flag and notifies the reader's
+        // queue, which unblocks a ReadFrame() waiting for the next frame.
+        // Deliberately keep `m_reader` intact until the reader thread joins.
+        reader->Close();
+    }
+}
+
+void NexStreamSourceModule::StopAndJoinReader() {
+    m_stopping.store(true, std::memory_order_release);
+    {
+        std::lock_guard<std::mutex> lock(m_queueMutex);
+    }
+    m_queueCv.notify_all();
+    {
+        std::lock_guard<std::mutex> lock(m_stopMutex);
+    }
+    m_stopCv.notify_all();
+    // In synchronous offline mode (`!m_liveDropOldFrames`), VideoReader::Close()
+    // is NOT thread-safe with ReadFrame() (calling Close() cross-thread destroys
+    // AVCodecContext/AVPacket while avcodec_send_packet() is active). Only call
+    // InterruptReader() before join() in live async-queue mode.
+    if (m_liveDropOldFrames) {
+        InterruptReader();
+    }
+    if (m_readerThread.joinable()) {
+        m_readerThread.join();
+    }
+    std::shared_ptr<nexstream::VideoReader> remainingReader;
+    {
+        std::lock_guard<std::mutex> lock(m_readerMutex);
+        remainingReader = std::move(m_reader);
+    }
+    if (remainingReader) {
+        remainingReader->Close();
+    }
+    {
+        std::lock_guard<std::mutex> lock(m_queueMutex);
+        m_queue.clear();
+    }
+    if (m_cache) {
+        m_cache->Clear();
+    }
+}
+
+ErrorCode NexStreamSourceModule::OnGpuInit() {
+    m_stopping.store(false, std::memory_order_release);
+    m_readerFailed.store(false, std::memory_order_release);
+    m_failureFallbackLogged = false;
+    // Defer the stagger clock anchor until the first ProcessGpu() call so
+    // slow Pipeline::Init() work (such as TensorRT engine loading) does not
+    // consume `startDelayMs` before playback actually begins.
+    m_delayClockStarted = false;
+    m_lastPlaceholderTime =
+        std::chrono::steady_clock::now() - std::chrono::milliseconds(kPlaceholderIntervalMs);
+    m_delayActive = m_startDelayMs > 0;
+    m_placeholderFrames = 0;
+    if (m_delayActive || m_fallbackPlaceholderOnFailure) {
+        if (!AllocatePlaceholderFrame()) {
+            return ErrorCode::FAILURE;
+        }
+        if (m_delayActive) {
+            LOG_INFO("NexStreamSourceModule '{}': delaying decoded frames by {} ms; emitting {}x{} placeholder frames",
+                     GetModuleName(), m_startDelayMs, m_placeholderWidth, m_placeholderHeight);
+        }
+    }
+
+    // Open the reader on the reader thread: opening N decoders serially inside
+    // Init() stalls the whole pipeline for ten seconds or more at 16 routes.
+    m_readerThread = std::thread([this]() { ReaderLoop(); });
+    return ErrorCode::SUCCESS;
+}
+
+bool NexStreamSourceModule::AllocatePlaceholderFrame() {
+    m_placeholderWidth = m_outputWidth > 0 ? m_outputWidth : kDefaultPlaceholderWidth;
+    m_placeholderHeight = m_outputHeight > 0 ? m_outputHeight : kDefaultPlaceholderHeight;
+    const std::size_t bytes = static_cast<std::size_t>(m_placeholderWidth) *
+                              static_cast<std::size_t>(m_placeholderHeight) * 3u;
+
+    m_placeholderBuffer = GpuBuffer::Allocate(bytes, GetDeviceId(), MemoryType::kDevice);
+    if (!m_placeholderBuffer) {
+        LOG_ERROR("NexStreamSourceModule '{}': failed to allocate a {}x{} placeholder frame",
+                  GetModuleName(), m_placeholderWidth, m_placeholderHeight);
+        return false;
+    }
+    // Zeroed once: every placeholder frame reuses this buffer and its pixels never
+    // change, so the black fill is a one-time upload.
+    std::vector<std::uint8_t> zeros(bytes, 0);
+    if (!m_placeholderBuffer->CopyFromHost(zeros.data(), bytes)) {
+        LOG_ERROR("NexStreamSourceModule '{}': failed to clear the placeholder frame",
+                  GetModuleName());
+        m_placeholderBuffer.reset();
+        return false;
+    }
+    return true;
+}
+
+void NexStreamSourceModule::EmitPlaceholderFrame() {
+    if (!m_placeholderBuffer) {
+        return;
+    }
+
+    GpuFrame out;
+    // Shared, not copied: the buffer is read-only after Init().
+    out.buffer = m_placeholderBuffer;
+    out.readyEvent = RecordOutputReady();
+    // Same counter as real frames, so FrameCache lookups stay contiguous.
+    out.frameId = ++m_nextFrameId;
+    out.ptsUs = 0;
+    out.streamId = static_cast<std::uint32_t>(m_streamId);
+    out.width = m_placeholderWidth;
+    out.height = m_placeholderHeight;
+    out.pitch = m_placeholderWidth * 3;
+    out.format = PixelFormat::kBGR8;
+    ++m_placeholderFrames;
+
+    if (m_cache) {
+        m_cache->Put(out);
+    }
+    Broadcast(MakeMessage(std::move(out), GetModuleName()));
+}
+
+ErrorCode NexStreamSourceModule::OnGpuDeInit() {
+    StopAndJoinReader();
+    // Frames already handed downstream keep the buffer alive through their own
+    // shared_ptr; this only drops the module's reference.
+    m_placeholderBuffer.reset();
+    m_delayClockStarted = false;
+    m_delayActive = false;
+    m_failureFallbackLogged = false;
+    return ErrorCode::SUCCESS;
+}
+
+void NexStreamSourceModule::ReaderLoop() {
+    if (m_stopping.load(std::memory_order_acquire)) {
+        return;
+    }
+
+    auto markReaderFailed = [this]() {
+        if (!m_stopping.load(std::memory_order_acquire)) {
+            m_readerFailed.store(true, std::memory_order_release);
+            {
+                std::lock_guard<std::mutex> lock(m_queueMutex);
+            }
+            m_queueCv.notify_all();
+        }
+    };
+
+    // Open here rather than in OnGpuInit(): N routes opening decoders serially
+    // inside Init() would stall the pipeline for ten seconds or more.
+    if (!OpenReader()) {
+        if (!m_stopping.load(std::memory_order_acquire)) {
+            LOG_ERROR("NexStreamSourceModule '{}': failed to open '{}'", GetModuleName(), m_uri);
+            markReaderFailed();
+        }
+        return;
+    }
+
+    // Playback pacing: a file decodes far faster than real time, so frames are
+    // released on the wall clock according to their PTS. Without this a 10 s clip
+    // would loop dozens of times per second.
+    std::chrono::steady_clock::time_point wallStart;
+    std::int64_t firstPtsUs = -1;
+    bool pacing = false;
+    bool decodedSinceReset = false;
+    int consecutiveEmptyEofs = 0;
+
+    while (!m_stopping.load(std::memory_order_acquire)) {
+        std::shared_ptr<nexstream::VideoReader> reader;
+        {
+            std::lock_guard<std::mutex> lock(m_readerMutex);
+            reader = m_reader;
+        }
+        if (!reader) {
+            break;
+        }
+
+        auto frameRes = reader->ReadFrame();
+        if (frameRes.isErr()) {
+            const nexstream::ErrorCode code = frameRes.error().code;
+            if (m_stopping.load(std::memory_order_acquire)) {
+                break;
+            }
+            if (code == nexstream::ErrorCode::END_OF_STREAM) {
+                if (!m_loopFile) {
+                    LOG_INFO("NexStreamSourceModule '{}': end of stream", GetModuleName());
+                    markReaderFailed();
+                    break;
+                }
+                if (m_stopping.load(std::memory_order_acquire)) {
+                    break;
+                }
+                // Prefer seeking back to the start only when at least one frame was
+                // decoded since the last open/reset so a corrupt 0-frame file or
+                // ineffective Seek(0) cannot spin at 100% CPU.
+                bool seeked = false;
+                if (!m_liveDropOldFrames && decodedSinceReset) {
+                    const nexstream::Status seekStatus = reader->Seek(0);
+                    if (m_stopping.load(std::memory_order_acquire)) {
+                        break;
+                    }
+                    if (seekStatus.isOk()) {
+                        seeked = true;
+                    } else {
+                        LOG_WARN("NexStreamSourceModule '{}': Seek(0) failed at EOF ({}), reopening reader",
+                                 GetModuleName(), seekStatus.error().ToString());
+                    }
+                }
+                pacing = false;
+                firstPtsUs = -1;
+                if (seeked) {
+                    decodedSinceReset = false;
+                    continue;
+                }
+
+                if (!decodedSinceReset) {
+                    ++consecutiveEmptyEofs;
+                    if (consecutiveEmptyEofs >= 3) {
+                        LOG_ERROR("NexStreamSourceModule '{}': {} consecutive 0-frame EOFs on '{}'; "
+                                  "marking reader failed",
+                                  GetModuleName(), consecutiveEmptyEofs, m_uri);
+                        markReaderFailed();
+                        break;
+                    }
+                    LOG_WARN("NexStreamSourceModule '{}': 0-frame EOF ({}/3) on '{}', retrying after 50 ms",
+                             GetModuleName(), consecutiveEmptyEofs, m_uri);
+                    {
+                        std::unique_lock<std::mutex> stopLock(m_stopMutex);
+                        m_stopCv.wait_for(stopLock, std::chrono::milliseconds(50), [this]() {
+                            return m_stopping.load(std::memory_order_acquire);
+                        });
+                    }
+                    if (m_stopping.load(std::memory_order_acquire)) {
+                        break;
+                    }
+                }
+                decodedSinceReset = false;
+
+                std::shared_ptr<nexstream::VideoReader> oldReader;
+                {
+                    std::lock_guard<std::mutex> lock(m_readerMutex);
+                    oldReader = std::move(m_reader);
+                }
+                if (m_stopping.load(std::memory_order_acquire)) {
+                    if (!m_liveDropOldFrames && oldReader) {
+                        oldReader->Close();
+                    }
+                    break;
+                }
+                if (oldReader) {
+                    oldReader->Close();
+                }
+                if (m_stopping.load(std::memory_order_acquire)) {
+                    break;
+                }
+                if (!OpenReader()) {
+                    markReaderFailed();
+                    break;
+                }
+                continue;
+            }
+            if (IsRetryable(code)) {
+                LOG_WARN("NexStreamSourceModule '{}': transient read error ({}), retrying",
+                         GetModuleName(), frameRes.error().ToString());
+                std::unique_lock<std::mutex> stopLock(m_stopMutex);
+                m_stopCv.wait_for(stopLock, std::chrono::milliseconds(10), [this]() {
+                    return m_stopping.load(std::memory_order_acquire);
+                });
+                continue;
+            }
+            LOG_ERROR("NexStreamSourceModule '{}': terminal read error: {}",
+                      GetModuleName(), frameRes.error().ToString());
+            markReaderFailed();
+            break;
+        }
+
+        decodedSinceReset = true;
+        consecutiveEmptyEofs = 0;
+
+        nexstream::VideoFrame frame = std::move(frameRes.value());
+        const std::int64_t ptsUs = PtsToMicroseconds(frame);
+        if (ptsUs > 0) {
+            if (!pacing) {
+                pacing = true;
+                wallStart = std::chrono::steady_clock::now();
+                firstPtsUs = ptsUs;
+            } else if (ptsUs < firstPtsUs) {
+                // PTS wrapped or stepped backwards; reset pacing anchor.
+                pacing = false;
+                firstPtsUs = -1;
+            } else {
+                const auto target = wallStart + std::chrono::microseconds(ptsUs - firstPtsUs);
+                const auto now = std::chrono::steady_clock::now();
+                if (target - now > std::chrono::seconds(1)) {
+                    // Abnormal forward PTS jump; reset pacing instead of stalling.
+                    pacing = false;
+                    firstPtsUs = -1;
+                } else if (target > now) {
+                    std::unique_lock<std::mutex> stopLock(m_stopMutex);
+                    m_stopCv.wait_until(stopLock, target, [this]() {
+                        return m_stopping.load(std::memory_order_acquire);
+                    });
+                    if (m_stopping.load(std::memory_order_acquire)) {
+                        break;
+                    }
+                }
+            }
+        }
+
+        {
+            std::lock_guard<std::mutex> lock(m_queueMutex);
+            if (m_queue.size() >= m_maxQueueDepth) {
+                m_queue.pop_front();
+            }
+            m_queue.push_back(std::move(frame));
+        }
+        m_queueCv.notify_one();
+    }
+
+    // In synchronous offline mode this thread exclusively owns VideoReader::Close(),
+    // guaranteeing single-threaded teardown with zero concurrency against ReadFrame().
+    if (!m_liveDropOldFrames) {
+        std::shared_ptr<nexstream::VideoReader> ownedReader;
+        {
+            std::lock_guard<std::mutex> lock(m_readerMutex);
+            ownedReader = std::move(m_reader);
+        }
+        if (ownedReader) {
+            ownedReader->Close();
+        }
+    }
+}
+
+void NexStreamSourceModule::ProcessGpu(Message& /*inputMessage*/, GpuStream& /*stream*/) {
+    if (m_delayActive) {
+        const auto now = std::chrono::steady_clock::now();
+        if (!m_delayClockStarted) {
+            m_delayClockStarted = true;
+            m_startTime = now;
+            // Backdate so the first placeholder goes out immediately.
+            m_lastPlaceholderTime = now - std::chrono::milliseconds(kPlaceholderIntervalMs);
+        }
+        const auto elapsedMs =
+            std::chrono::duration_cast<std::chrono::milliseconds>(now - m_startTime).count();
+        if (elapsedMs < m_startDelayMs) {
+            // Paced placeholder output. Returning without an output lets the
+            // worker's own idle backoff (sourceIdleMs) set the pace, so
+            // ReportBlockedWaitEnded() is deliberately not called here: the module
+            // is not waiting on anything, it is throttling itself.
+            if (now - m_lastPlaceholderTime >= std::chrono::milliseconds(kPlaceholderIntervalMs)) {
+                m_lastPlaceholderTime = now;
+                EmitPlaceholderFrame();
+            }
+            return;
+        }
+        m_delayActive = false;
+        LOG_INFO("NexStreamSourceModule '{}': start delay of {} ms elapsed after {} placeholder frames; switching to decoded frames",
+                 GetModuleName(), m_startDelayMs, m_placeholderFrames);
+    }
+
+    nexstream::VideoFrame frame;
+    bool hasFrame = false;
+    {
+        std::unique_lock<std::mutex> lock(m_queueMutex);
+        m_queueCv.wait_for(lock, std::chrono::milliseconds(5), [this]() {
+            return !m_queue.empty() ||
+                   m_stopping.load(std::memory_order_relaxed) ||
+                   m_readerFailed.load(std::memory_order_relaxed);
+        });
+        if (!m_queue.empty()) {
+            frame = std::move(m_queue.front());
+            m_queue.pop_front();
+            hasFrame = true;
+        }
+    }
+
+    if (!hasFrame) {
+        const bool stopping = m_stopping.load(std::memory_order_acquire);
+        const bool failed = m_readerFailed.load(std::memory_order_acquire);
+        if (failed && !stopping) {
+            if (m_fallbackPlaceholderOnFailure) {
+                if (!m_failureFallbackLogged) {
+                    m_failureFallbackLogged = true;
+                    LOG_WARN("NexStreamSourceModule '{}': reader failed or ended; falling back to paced placeholder frames",
+                             GetModuleName());
+                }
+                if (!m_placeholderBuffer) {
+                    AllocatePlaceholderFrame();
+                }
+                const auto now = std::chrono::steady_clock::now();
+                if (now - m_lastPlaceholderTime >= std::chrono::milliseconds(kPlaceholderIntervalMs)) {
+                    m_lastPlaceholderTime = now;
+                    EmitPlaceholderFrame();
+                }
+            }
+            // Do not call ReportBlockedWaitEnded() here: wait_for returned
+            // immediately on m_readerFailed, so letting the worker apply its
+            // idle backoff avoids spinning CPU.
+            return;
+        }
+        if (!stopping) {
+            // We genuinely blocked in wait_for(5ms) waiting for the reader
+            // thread without receiving a frame.
+            ReportBlockedWaitEnded();
+        }
+        return;
+    }
+
+    if (!frame.IsValid()) {
+        LOG_WARN("NexStreamSourceModule '{}': dropping invalid frame", GetModuleName());
+        return;
+    }
+    if (frame.Memory() != nexstream::MemoryType::DEVICE) {
+        LOG_WARN("NexStreamSourceModule '{}': expected a device frame, got memory type {}",
+                 GetModuleName(), static_cast<int>(frame.Memory()));
+        return;
+    }
+
+    const int width = frame.Width();
+    const int height = frame.Height();
+    const int pitch = frame.PlaneLinesize(0);
+    if (width <= 0 || height <= 0 || pitch <= 0) {
+        LOG_WARN("NexStreamSourceModule '{}': invalid frame geometry {}x{} pitch={}",
+                 GetModuleName(), width, height, pitch);
+        return;
+    }
+
+    const std::size_t bytes = static_cast<std::size_t>(pitch) * static_cast<std::size_t>(height);
+
+    // The deleter keeps a VideoFrame copy alive for as long as the GpuBuffer
+    // exists: a device frame pins the decoder surface, so releasing it early
+    // would let the decoder overwrite pixels still in flight downstream.
+    nexstream::VideoFrame held = std::move(frame);
+    std::shared_ptr<GpuBuffer> buffer = GpuBuffer::WrapExternal(
+        held.PlaneData(0),
+        bytes,
+        held.DeviceId(),
+        MemoryType::kDevice,
+        [held](void*) mutable { held = nexstream::VideoFrame(); });
+    if (!buffer) {
+        LOG_ERROR("NexStreamSourceModule '{}': failed to wrap device frame", GetModuleName());
+        return;
+    }
+
+    GpuFrame out;
+    out.buffer = std::move(buffer);
+    out.readyEvent = RecordOutputReady();
+    out.frameId = ++m_nextFrameId;
+    out.ptsUs = PtsToMicroseconds(held);
+    out.streamId = static_cast<std::uint32_t>(m_streamId);
+    out.width = width;
+    out.height = height;
+    out.pitch = pitch;
+    out.format = PixelFormat::kBGR8;
+
+    const std::uint32_t epoch = held.StreamEpoch();
+    if (m_hasEpoch && epoch != m_lastEpoch) {
+        LOG_INFO("NexStreamSourceModule '{}': stream epoch changed {} -> {}",
+                 GetModuleName(), m_lastEpoch, epoch);
+    }
+    m_lastEpoch = epoch;
+    m_hasEpoch = true;
+
+    // Park a reference for the display sink: detections arrive on a different
+    // message, so the two are correlated by frameId rather than by a join.
+    if (m_cache) {
+        m_cache->Put(out);
+    }
+
+    Broadcast(MakeMessage(std::move(out), GetModuleName()));
+}
+
+} // namespace demo
+} // namespace gpu
+} // namespace nexusflow

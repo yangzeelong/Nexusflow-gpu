@@ -80,6 +80,10 @@ TEST(GpuPayloadTest, GpuTensorShapeAndBatchClone) {
     GpuBatch batch;
     batch.batchId = 7;
     batch.tensors.push_back(tensor);
+    // Per-item identity must survive a deep clone: a fan-out that clones a
+    // multi-route batch would otherwise lose which stream each item came from.
+    batch.routeIds = {0u, 1u};
+    batch.frameIds = {10ull, 11ull};
     EXPECT_EQ(1u, batch.Size());
     EXPECT_FALSE(batch.Empty());
 
@@ -88,6 +92,8 @@ TEST(GpuPayloadTest, GpuTensorShapeAndBatchClone) {
     ASSERT_TRUE(clonedBatch.HasType<GpuBatch>());
     EXPECT_EQ(7u, clonedBatch.Borrow<GpuBatch>().batchId);
     ASSERT_EQ(1u, clonedBatch.Borrow<GpuBatch>().tensors.size());
+    EXPECT_EQ((std::vector<std::uint32_t>{0u, 1u}), clonedBatch.Borrow<GpuBatch>().routeIds);
+    EXPECT_EQ((std::vector<std::uint64_t>{10ull, 11ull}), clonedBatch.Borrow<GpuBatch>().frameIds);
     EXPECT_NE(batchMsg.Borrow<GpuBatch>().tensors[0].buffer->Id(),
               clonedBatch.Borrow<GpuBatch>().tensors[0].buffer->Id());
 }
