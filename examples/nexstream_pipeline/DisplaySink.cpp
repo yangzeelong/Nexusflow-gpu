@@ -5,6 +5,7 @@
 #include <nexusflow/PipelineContext.hpp>
 
 #include <cstring>
+#include <limits>
 #include <utility>
 #include <vector>
 
@@ -82,9 +83,33 @@ bool DisplaySink::DownloadFrame(std::uint64_t frameId, GpuStream& stream, Displa
 
     const int width = frame.width;
     const int height = frame.height;
-    const int pitch = frame.pitch > 0 ? frame.pitch : width * 3;
+    if (frame.pitch < 0) {
+        LOG_WARN("DisplaySink '{}': negative pitch={} for frame {}",
+                 GetModuleName(), frame.pitch, frame.frameId);
+        return false;
+    }
+    if (static_cast<std::size_t>(width) > (std::numeric_limits<std::size_t>::max() - 3u) / 3u) {
+        LOG_WARN("DisplaySink '{}': width {} overflows DIB stride for frame {}",
+                 GetModuleName(), width, frame.frameId);
+        return false;
+    }
     const std::size_t rowBytes = static_cast<std::size_t>(width) * 3u;
-    const std::size_t rawBytes = static_cast<std::size_t>(pitch) * static_cast<std::size_t>(height);
+    const std::size_t dibStride = (rowBytes + 3u) & ~static_cast<std::size_t>(3u);
+    const std::size_t pitchBytes =
+        frame.pitch > 0 ? static_cast<std::size_t>(frame.pitch) : rowBytes;
+    if (pitchBytes < rowBytes ||
+        static_cast<std::size_t>(height) > std::numeric_limits<std::size_t>::max() / pitchBytes ||
+        static_cast<std::size_t>(height) > std::numeric_limits<std::size_t>::max() / dibStride) {
+        LOG_WARN("DisplaySink '{}': invalid geometry {}x{} pitch={} for frame {}",
+                 GetModuleName(), width, height, frame.pitch, frame.frameId);
+        return false;
+    }
+    const std::size_t rawBytes = pitchBytes * static_cast<std::size_t>(height);
+    if (frame.buffer->SizeBytes() < rawBytes) {
+        LOG_WARN("DisplaySink '{}': buffer size {} smaller than required {} for frame {}",
+                 GetModuleName(), frame.buffer->SizeBytes(), rawBytes, frame.frameId);
+        return false;
+    }
 
     std::vector<std::uint8_t> raw(rawBytes, 0);
     if (!frame.buffer->CopyToHost(raw.data(), rawBytes, &stream)) {
@@ -100,11 +125,16 @@ bool DisplaySink::DownloadFrame(std::uint64_t frameId, GpuStream& stream, Displa
     out.frameId = frame.frameId;
     out.width = width;
     out.height = height;
-    out.rgb.resize(rowBytes * static_cast<std::size_t>(height));
-    for (int y = 0; y < height; ++y) {
-        std::memcpy(out.rgb.data() + static_cast<std::size_t>(y) * rowBytes,
-                    raw.data() + static_cast<std::size_t>(y) * static_cast<std::size_t>(pitch),
-                    rowBytes);
+    const std::size_t dstBytes = dibStride * static_cast<std::size_t>(height);
+    out.rgb.assign(dstBytes, 0);
+    if (pitchBytes == dibStride && dibStride == rowBytes) {
+        std::memcpy(out.rgb.data(), raw.data(), dstBytes);
+    } else {
+        for (int y = 0; y < height; ++y) {
+            std::memcpy(out.rgb.data() + static_cast<std::size_t>(y) * dibStride,
+                        raw.data() + static_cast<std::size_t>(y) * pitchBytes,
+                        rowBytes);
+        }
     }
     return true;
 }

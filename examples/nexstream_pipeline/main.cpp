@@ -6,8 +6,10 @@
 #include "NexStreamSourceModule.hpp"
 
 #include <nexusflow/Logging.hpp>
+#include <nexusflow/Metrics.hpp>
 #include <nexusflow/Pipeline.hpp>
 #include <nexusflow/PipelineBuilder.hpp>
+#include <nexusflow/PipelineContext.hpp>
 #include <nexusflow_gpu/GpuExtension.hpp>
 #include <nexusflow_gpu/modules/GpuBatcherModule.hpp>
 #include <nexusflow_gpu/modules/GpuInferModule.hpp>
@@ -15,13 +17,21 @@
 #include <nexusflow_gpu/modules/GpuPostprocessModule.hpp>
 #include <nexusflow_gpu/modules/GpuPreprocessModule.hpp>
 
+#if NF_GPU_HAS_CUDA
+#include <cuda_runtime.h>
+#endif
+
 #include <algorithm>
+#include <atomic>
+#include <cerrno>
 #include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <limits>
 #include <memory>
 #include <string>
 #include <utility>
@@ -33,22 +43,37 @@ using namespace nexusflow::gpu::demo;
 
 namespace {
 
-/// Upper bound on the number of routes: the tiles are laid out in one window and
-/// the engine batch dimension grows with the route count.
-const int kMaxRoutes = 32;
 /// Batch limit of the exported engine profile (tools/export_yolov8_trt.py is run
 /// with --max-batch 16 for this demo). Asking for more routes than this fails on
 /// every inference, so the demo refuses it up front.
 const int kMaxEngineBatch = 16;
 
-/// Largest tile a multi-route grid uses before it is shrunk to fit the screen.
-/// A 1920x1080 tile would make a 2x2 grid larger than most displays, so tiles are
-/// capped here and then scaled down further to the screen work area.
+/// Largest composite GPU canvas size used for multi-route tiling.
+const int kMaxCanvasWidth = 1920;
+const int kMaxCanvasHeight = 1080;
+
+/// Largest tile a multi-route grid uses before it is shrunk to fit the canvas/screen.
 const int kMaxTileWidth = 960;
 const int kMaxTileHeight = 540;
 
-/// Per-route display state. Every route shares one window; the grid layout is
-/// derived from the route count, so no per-window handle is stored here.
+/// Grid shape of the tiled view: `cols = ceil(sqrt(routes))`,
+/// `rows = ceil(routes / cols)`. The last row may be partially filled.
+struct GridLayout {
+    int cols = 1;
+    int rows = 1;
+};
+
+GridLayout ComputeGrid(int routes) {
+    GridLayout layout;
+    layout.cols = 1;
+    while (layout.cols * layout.cols < routes) {
+        ++layout.cols;
+    }
+    layout.rows = (routes + layout.cols - 1) / layout.cols;
+    return layout;
+}
+
+/// Per-route display state (used in single-route mode).
 struct RouteState {
     std::shared_ptr<FrameSlot> slot;
     DisplayFrame current;
@@ -56,9 +81,17 @@ struct RouteState {
     std::uint64_t framesShown = 0;
 };
 
-/// Route states indexed by route. Filled before the window is created and never
-/// resized afterwards, so the window procedure can index it safely.
+/// Single-route display state list.
 std::vector<RouteState> g_routes;
+
+/// Multi-route GPU Tiling composite state.
+bool g_compositeMode = false;
+int g_routeCount = 1;
+GridLayout g_compositeGrid;
+std::shared_ptr<FrameSlot> g_compositeSlot;
+std::shared_ptr<MultiDisplaySink> g_multiDisplaySink;
+DisplayFrame g_compositeFrame;
+bool g_hasCompositeFrame = false;
 
 /// The single demo window shared by every route.
 HWND g_hwnd = nullptr;
@@ -77,21 +110,105 @@ std::uint64_t g_framesShown = 0;
 std::uint64_t g_lastFpsFrames = 0;
 std::chrono::steady_clock::time_point g_lastFpsTime;
 
-/// Grid shape of the tiled view: `cols = ceil(sqrt(routes))`,
-/// `rows = ceil(routes / cols)`. The last row may be partially filled.
-struct GridLayout {
-    int cols = 1;
-    int rows = 1;
-};
+/// Set by console Ctrl+C/Ctrl+Break handler for graceful headless/GUI shutdown.
+std::atomic<bool> g_stopRequested{false};
 
-GridLayout ComputeGrid(int routes) {
-    GridLayout layout;
-    layout.cols = 1;
-    while (layout.cols * layout.cols < routes) {
-        ++layout.cols;
+BOOL WINAPI ConsoleCtrlHandler(DWORD ctrlType) {
+    switch (ctrlType) {
+        case CTRL_C_EVENT:
+        case CTRL_BREAK_EVENT:
+        case CTRL_CLOSE_EVENT:
+            g_stopRequested.store(true, std::memory_order_release);
+            return TRUE;
+        default:
+            return FALSE;
     }
-    layout.rows = (routes + layout.cols - 1) / layout.cols;
-    return layout;
+}
+
+constexpr std::size_t kTrackPaletteSize = 8;
+const COLORREF kTrackPalette[kTrackPaletteSize] = {
+    RGB(255, 64, 64),   RGB(64, 255, 64),   RGB(64, 128, 255), RGB(255, 200, 0),
+    RGB(255, 64, 255),  RGB(0, 220, 220),   RGB(180, 120, 255), RGB(255, 140, 0),
+};
+const COLORREF kUntrackedColor = RGB(160, 160, 160);
+
+HPEN g_trackPens[kTrackPaletteSize] = {};
+HPEN g_untrackedPen = nullptr;
+HPEN g_gridPen = nullptr;
+HBRUSH g_trackBrushes[kTrackPaletteSize] = {};
+HBRUSH g_untrackedBrush = nullptr;
+
+void InitGdiPalette() {
+    for (std::size_t i = 0; i < kTrackPaletteSize; ++i) {
+        if (g_trackPens[i] == nullptr) {
+            g_trackPens[i] = CreatePen(PS_SOLID, 2, kTrackPalette[i]);
+        }
+        if (g_trackBrushes[i] == nullptr) {
+            g_trackBrushes[i] = CreateSolidBrush(kTrackPalette[i]);
+        }
+    }
+    if (g_untrackedPen == nullptr) {
+        g_untrackedPen = CreatePen(PS_SOLID, 2, kUntrackedColor);
+    }
+    if (g_gridPen == nullptr) {
+        g_gridPen = CreatePen(PS_SOLID, 1, RGB(64, 64, 64));
+    }
+    if (g_untrackedBrush == nullptr) {
+        g_untrackedBrush = CreateSolidBrush(kUntrackedColor);
+    }
+}
+
+void DestroyGdiPalette() {
+    for (std::size_t i = 0; i < kTrackPaletteSize; ++i) {
+        if (g_trackPens[i] != nullptr) {
+            DeleteObject(g_trackPens[i]);
+            g_trackPens[i] = nullptr;
+        }
+        if (g_trackBrushes[i] != nullptr) {
+            DeleteObject(g_trackBrushes[i]);
+            g_trackBrushes[i] = nullptr;
+        }
+    }
+    if (g_untrackedPen != nullptr) {
+        DeleteObject(g_untrackedPen);
+        g_untrackedPen = nullptr;
+    }
+    if (g_gridPen != nullptr) {
+        DeleteObject(g_gridPen);
+        g_gridPen = nullptr;
+    }
+    if (g_untrackedBrush != nullptr) {
+        DeleteObject(g_untrackedBrush);
+        g_untrackedBrush = nullptr;
+    }
+}
+
+HPEN GetTrackPen(int trackId) {
+    if (trackId < 0) {
+        if (g_untrackedPen == nullptr) {
+            g_untrackedPen = CreatePen(PS_SOLID, 2, kUntrackedColor);
+        }
+        return g_untrackedPen;
+    }
+    const std::size_t idx = static_cast<std::size_t>(trackId) % kTrackPaletteSize;
+    if (g_trackPens[idx] == nullptr) {
+        g_trackPens[idx] = CreatePen(PS_SOLID, 2, kTrackPalette[idx]);
+    }
+    return g_trackPens[idx];
+}
+
+HBRUSH GetTrackBrush(int trackId) {
+    if (trackId < 0) {
+        if (g_untrackedBrush == nullptr) {
+            g_untrackedBrush = CreateSolidBrush(kUntrackedColor);
+        }
+        return g_untrackedBrush;
+    }
+    const std::size_t idx = static_cast<std::size_t>(trackId) % kTrackPaletteSize;
+    if (g_trackBrushes[idx] == nullptr) {
+        g_trackBrushes[idx] = CreateSolidBrush(kTrackPalette[idx]);
+    }
+    return g_trackBrushes[idx];
 }
 
 /// Pixel rectangle of tile @p index inside @p client. Boundaries are computed
@@ -134,15 +251,10 @@ const char* CocoClassName(int classId) {
 }
 
 COLORREF TrackColor(int trackId) {
-    static const COLORREF kPalette[] = {
-        RGB(255, 64, 64),   RGB(64, 255, 64),   RGB(64, 128, 255), RGB(255, 200, 0),
-        RGB(255, 64, 255),  RGB(0, 220, 220),   RGB(180, 120, 255), RGB(255, 140, 0),
-    };
     if (trackId < 0) {
-        return RGB(160, 160, 160);
+        return kUntrackedColor;
     }
-    const std::size_t count = sizeof(kPalette) / sizeof(kPalette[0]);
-    return kPalette[static_cast<std::size_t>(trackId) % count];
+    return kTrackPalette[static_cast<std::size_t>(trackId) % kTrackPaletteSize];
 }
 
 /// COCO body keypoint connections of the 17-point YOLOv8-pose layout, drawn as
@@ -172,7 +284,7 @@ void DrawPoseOverlay(HDC hdc, int offsetX, int offsetY, double scale, const Disp
         const int x2 = offsetX + static_cast<int>(pose.box.x2 * scale);
         const int y2 = offsetY + static_cast<int>(pose.box.y2 * scale);
 
-        HPEN pen = CreatePen(PS_SOLID, 2, color);
+        HPEN pen = GetTrackPen(trackId);
         HGDIOBJ oldPen = SelectObject(hdc, pen);
         HGDIOBJ oldBrush = SelectObject(hdc, GetStockObject(NULL_BRUSH));
         Rectangle(hdc, x1, y1, x2, y2);
@@ -197,9 +309,8 @@ void DrawPoseOverlay(HDC hdc, int offsetX, int offsetY, double scale, const Disp
         }
         SelectObject(hdc, oldBrush);
         SelectObject(hdc, oldPen);
-        DeleteObject(pen);
 
-        HBRUSH brush = CreateSolidBrush(color);
+        HBRUSH brush = GetTrackBrush(trackId);
         HGDIOBJ oldDotBrush = SelectObject(hdc, brush);
         HGDIOBJ oldDotPen = SelectObject(hdc, GetStockObject(NULL_PEN));
         for (std::size_t k = 0; k < keypointCount; ++k) {
@@ -214,7 +325,6 @@ void DrawPoseOverlay(HDC hdc, int offsetX, int offsetY, double scale, const Disp
         }
         SelectObject(hdc, oldDotPen);
         SelectObject(hdc, oldDotBrush);
-        DeleteObject(brush);
 
         char label[64];
         std::snprintf(label, sizeof(label), "#%d pose %.2f", trackId, pose.score);
@@ -245,13 +355,12 @@ void DrawOverlay(HDC hdc, int offsetX, int offsetY, double scale, const DisplayF
         const int y2 = offsetY + static_cast<int>(detection.box.y2 * scale);
         const COLORREF color = TrackColor(trackId);
 
-        HPEN pen = CreatePen(PS_SOLID, 2, color);
+        HPEN pen = GetTrackPen(trackId);
         HGDIOBJ oldPen = SelectObject(hdc, pen);
         HGDIOBJ oldBrush = SelectObject(hdc, GetStockObject(NULL_BRUSH));
         Rectangle(hdc, x1, y1, x2, y2);
         SelectObject(hdc, oldBrush);
         SelectObject(hdc, oldPen);
-        DeleteObject(pen);
 
         char label[64];
         std::snprintf(label, sizeof(label), "#%d %s %.2f", trackId,
@@ -261,11 +370,48 @@ void DrawOverlay(HDC hdc, int offsetX, int offsetY, double scale, const DisplayF
     }
 }
 
+/// Validates that @p frame carries enough bytes for a 4-byte-aligned 24bpp BI_RGB DIB.
+bool HasValidDib24Buffer(const DisplayFrame& frame) {
+    if (frame.width <= 0 || frame.height <= 0 || frame.rgb.empty()) {
+        return false;
+    }
+    const std::size_t width = static_cast<std::size_t>(frame.width);
+    const std::size_t height = static_cast<std::size_t>(frame.height);
+    if (width > (std::numeric_limits<std::size_t>::max() - 3u) / 3u) {
+        return false;
+    }
+    const std::size_t dibStride = ((width * 3u) + 3u) & ~static_cast<std::size_t>(3u);
+    if (height > std::numeric_limits<std::size_t>::max() / dibStride) {
+        return false;
+    }
+    return frame.rgb.size() >= dibStride * height;
+}
+
+/// Strictly parses a base-10 signed 32-bit integer, rejecting empty strings,
+/// trailing characters (e.g. "640px"), and out-of-range values.
+bool ParseStrictInt(const char* text, int& out) {
+    if (text == nullptr || *text == '\0') {
+        return false;
+    }
+    errno = 0;
+    char* endPtr = nullptr;
+    const long parsed = std::strtol(text, &endPtr, 10);
+    if (errno == ERANGE || endPtr == text || *endPtr != '\0') {
+        return false;
+    }
+    if (parsed < static_cast<long>(std::numeric_limits<int>::min()) ||
+        parsed > static_cast<long>(std::numeric_limits<int>::max())) {
+        return false;
+    }
+    out = static_cast<int>(parsed);
+    return true;
+}
+
 /// Draws one route's frame into @p tile, preserving the frame aspect ratio and
 /// centring it; the surrounding letterbox stays black (the caller has already
 /// filled the client area black).
 void DrawTile(HDC hdc, const RECT& tile, const DisplayFrame& frame) {
-    if (frame.width <= 0 || frame.height <= 0 || frame.rgb.empty()) {
+    if (!HasValidDib24Buffer(frame)) {
         return;
     }
     const int tileW = tile.right - tile.left;
@@ -288,20 +434,51 @@ void DrawTile(HDC hdc, const RECT& tile, const DisplayFrame& frame) {
     bmi.bmiHeader.biPlanes = 1;
     bmi.bmiHeader.biBitCount = 24;
     bmi.bmiHeader.biCompression = BI_RGB;
-    StretchDIBits(hdc, offsetX, offsetY, drawW, drawH, 0, 0, frame.width, frame.height,
-                  frame.rgb.data(), &bmi, DIB_RGB_COLORS, SRCCOPY);
+    if (drawW == frame.width && drawH == frame.height) {
+        SetDIBitsToDevice(hdc, offsetX, offsetY, static_cast<DWORD>(drawW), static_cast<DWORD>(drawH),
+                          0, 0, 0, static_cast<UINT>(frame.height),
+                          frame.rgb.data(), &bmi, DIB_RGB_COLORS);
+    } else {
+        SetStretchBltMode(hdc, COLORONCOLOR);
+        StretchDIBits(hdc, offsetX, offsetY, drawW, drawH, 0, 0, frame.width, frame.height,
+                      frame.rgb.data(), &bmi, DIB_RGB_COLORS, SRCCOPY);
+    }
     DrawOverlay(hdc, offsetX, offsetY, scale, frame);
 }
 
-/// Small "route i" tag in the tile's top-left corner so the tiles are easy to
-/// tell apart. Skipped for a single route, which keeps the original look.
-void DrawRouteLabel(HDC hdc, const RECT& tile, int route) {
-    char label[32];
-    std::snprintf(label, sizeof(label), "route %d", route);
-    SetBkMode(hdc, OPAQUE);
-    SetBkColor(hdc, RGB(0, 0, 0));
-    SetTextColor(hdc, RGB(255, 255, 255));
-    TextOutA(hdc, tile.left + 4, tile.top + 4, label, static_cast<int>(std::strlen(label)));
+/// Draws subtle grid separator lines and per-cell route labels over @p canvasRect.
+void DrawGridChrome(HDC hdc, const RECT& canvasRect, const GridLayout& grid, int routeCount) {
+    const int canvasW = canvasRect.right - canvasRect.left;
+    const int canvasH = canvasRect.bottom - canvasRect.top;
+    if (canvasW <= 0 || canvasH <= 0 || grid.cols <= 0 || grid.rows <= 0) {
+        return;
+    }
+
+    if (g_gridPen == nullptr) {
+        g_gridPen = CreatePen(PS_SOLID, 1, RGB(64, 64, 64));
+    }
+    HGDIOBJ oldPen = SelectObject(hdc, g_gridPen);
+    for (int c = 1; c < grid.cols; ++c) {
+        const int x = canvasRect.left + canvasW * c / grid.cols;
+        MoveToEx(hdc, x, canvasRect.top, nullptr);
+        LineTo(hdc, x, canvasRect.bottom);
+    }
+    for (int r = 1; r < grid.rows; ++r) {
+        const int y = canvasRect.top + canvasH * r / grid.rows;
+        MoveToEx(hdc, canvasRect.left, y, nullptr);
+        LineTo(hdc, canvasRect.right, y);
+    }
+    SelectObject(hdc, oldPen);
+
+    for (int route = 0; route < routeCount; ++route) {
+        const RECT cell = TileRect(canvasRect, grid, route);
+        char label[32];
+        std::snprintf(label, sizeof(label), "route %d", route);
+        SetBkMode(hdc, OPAQUE);
+        SetBkColor(hdc, RGB(0, 0, 0));
+        SetTextColor(hdc, RGB(255, 255, 255));
+        TextOutA(hdc, cell.left + 4, cell.top + 4, label, static_cast<int>(std::strlen(label)));
+    }
 }
 
 LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
@@ -344,16 +521,66 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             // Compose the whole frame off-screen, then blit once: no visible
             // black flash between the background fill and the frame blit.
             FillRect(g_memDC, &rc, static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH)));
-            const GridLayout grid = ComputeGrid(static_cast<int>(g_routes.size()));
-            SetStretchBltMode(g_memDC, HALFTONE);
-            for (int route = 0; route < static_cast<int>(g_routes.size()); ++route) {
-                const RECT tile = TileRect(rc, grid, route);
-                const RouteState& state = g_routes[static_cast<std::size_t>(route)];
-                if (state.hasFrame) {
-                    DrawTile(g_memDC, tile, state.current);
+            if (g_compositeMode) {
+                if (g_hasCompositeFrame && HasValidDib24Buffer(g_compositeFrame)) {
+                    const int clientW = rc.right - rc.left;
+                    const int clientH = rc.bottom - rc.top;
+                    const double scale =
+                        std::min(static_cast<double>(clientW) / g_compositeFrame.width,
+                                 static_cast<double>(clientH) / g_compositeFrame.height);
+                    const int drawW = static_cast<int>(g_compositeFrame.width * scale);
+                    const int drawH = static_cast<int>(g_compositeFrame.height * scale);
+                    const int offsetX = rc.left + (clientW - drawW) / 2;
+                    const int offsetY = rc.top + (clientH - drawH) / 2;
+
+                    BITMAPINFO bmi = {};
+                    bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+                    bmi.bmiHeader.biWidth = g_compositeFrame.width;
+                    bmi.bmiHeader.biHeight = -g_compositeFrame.height;
+                    bmi.bmiHeader.biPlanes = 1;
+                    bmi.bmiHeader.biBitCount = 24;
+                    bmi.bmiHeader.biCompression = BI_RGB;
+                    if (drawW == g_compositeFrame.width && drawH == g_compositeFrame.height) {
+                        SetDIBitsToDevice(g_memDC,
+                                          offsetX,
+                                          offsetY,
+                                          static_cast<DWORD>(drawW),
+                                          static_cast<DWORD>(drawH),
+                                          0,
+                                          0,
+                                          0,
+                                          static_cast<UINT>(g_compositeFrame.height),
+                                          g_compositeFrame.rgb.data(),
+                                          &bmi,
+                                          DIB_RGB_COLORS);
+                    } else {
+                        SetStretchBltMode(g_memDC, COLORONCOLOR);
+                        StretchDIBits(g_memDC,
+                                      offsetX,
+                                      offsetY,
+                                      drawW,
+                                      drawH,
+                                      0,
+                                      0,
+                                      g_compositeFrame.width,
+                                      g_compositeFrame.height,
+                                      g_compositeFrame.rgb.data(),
+                                      &bmi,
+                                      DIB_RGB_COLORS,
+                                      SRCCOPY);
+                    }
+                    DrawOverlay(g_memDC, offsetX, offsetY, scale, g_compositeFrame);
+                    const RECT canvasRect = {offsetX, offsetY, offsetX + drawW, offsetY + drawH};
+                    DrawGridChrome(g_memDC, canvasRect, g_compositeGrid, g_routeCount);
+                } else {
+                    DrawGridChrome(g_memDC, rc, g_compositeGrid, g_routeCount);
                 }
-                if (g_routes.size() > 1) {
-                    DrawRouteLabel(g_memDC, tile, route);
+            } else {
+                for (int route = 0; route < static_cast<int>(g_routes.size()); ++route) {
+                    const RouteState& state = g_routes[static_cast<std::size_t>(route)];
+                    if (state.hasFrame) {
+                        DrawTile(g_memDC, rc, state.current);
+                    }
                 }
             }
             BitBlt(hdc, 0, 0, rc.right, rc.bottom, g_memDC, 0, 0, SRCCOPY);
@@ -365,7 +592,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             return 1;
         case WM_KEYDOWN:
             if (wParam == VK_ESCAPE) {
-                PostQuitMessage(0);
+                DestroyWindow(hwnd);
                 return 0;
             }
             break;
@@ -379,6 +606,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                 DeleteDC(g_memDC);
                 g_memDC = nullptr;
             }
+            DestroyGdiPalette();
             // Closing the window ends the demo: all routes share one pipeline.
             PostQuitMessage(0);
             return 0;
@@ -388,62 +616,46 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     return DefWindowProc(hwnd, msg, wParam, lParam);
 }
 
-/// Stamps the route index on every GpuFrame it forwards.
-///
-/// NexStreamSourceModule leaves `GpuFrame::streamId` at 0, and the multi-route
-/// GpuBatcherModule routes items by `streamId`, so each route needs a tag
-/// between its source and its preprocess stage. The frame buffer is shared, not
-/// copied: only the GpuFrame header is rewritten.
-class RouteTagModule : public GpuModuleBase {
-public:
-    RouteTagModule(std::string name, std::uint32_t routeIndex, int defaultDeviceId = 0)
-        : GpuModuleBase(std::move(name), defaultDeviceId), m_routeIndex(routeIndex) {}
-
-protected:
-    void ProcessGpu(Message& inputMessage, GpuStream& /*stream*/) override {
-        const auto* frame = inputMessage.BorrowPtr<GpuFrame>();
-        if (frame == nullptr) {
-            LOG_WARN("RouteTagModule '{}': expected GpuFrame, got {}",
-                     GetModuleName(), inputMessage.ToString());
-            return;
-        }
-        GpuFrame tagged = *frame;
-        tagged.streamId = m_routeIndex;
-        Broadcast(MakeMessage(std::move(tagged), GetModuleName()));
-    }
-
-private:
-    std::uint32_t m_routeIndex = 0;
-};
-
-/// Chooses the per-tile pixel size used to size the window. A single route keeps
-/// the original full-size window; a grid is capped at 960x540 per tile and then
-/// shrunk to fit the screen work area so the whole grid stays visible.
-void ComputeTileSize(int routes, int width, int height, int& tileWidth, int& tileHeight) {
+/// Chooses the per-tile pixel size used for both the GPU tiling canvas and the
+/// demo window. Single route keeps the full reference size; multi-route caps
+/// the total canvas at 1920x1080 (and the desktop work area in GUI mode) and
+/// aligns `tileWidth` to a multiple of 4 so BGR24 DIB scanlines are always
+/// 4-byte aligned.
+void ComputeTileSize(int routes, int width, int height, bool headless, int& tileWidth, int& tileHeight) {
     tileWidth = width;
     tileHeight = height;
     if (routes <= 1) {
         return;
     }
     const GridLayout grid = ComputeGrid(routes);
-    RECT workArea = {0, 0, 1920, 1080};
-    SystemParametersInfoA(SPI_GETWORKAREA, 0, &workArea, 0);
-    const int availW = workArea.right - workArea.left;
-    const int availH = workArea.bottom - workArea.top;
+    int maxCanvasW = kMaxCanvasWidth;
+    int maxCanvasH = kMaxCanvasHeight;
+    if (!headless) {
+        RECT workArea = {0, 0, kMaxCanvasWidth, kMaxCanvasHeight};
+        if (SystemParametersInfoA(SPI_GETWORKAREA, 0, &workArea, 0)) {
+            const int availW = workArea.right - workArea.left;
+            const int availH = workArea.bottom - workArea.top;
+            if (availW > 0) {
+                maxCanvasW = std::min(maxCanvasW, availW);
+            }
+            if (availH > 0) {
+                maxCanvasH = std::min(maxCanvasH, availH);
+            }
+        }
+    }
 
     double scale = 1.0;
     scale = std::min(scale, static_cast<double>(kMaxTileWidth) / width);
     scale = std::min(scale, static_cast<double>(kMaxTileHeight) / height);
-    if (availW > 0) {
-        scale = std::min(scale, static_cast<double>(availW) /
-                                    (static_cast<double>(grid.cols) * width));
-    }
-    if (availH > 0) {
-        scale = std::min(scale, static_cast<double>(availH) /
-                                    (static_cast<double>(grid.rows) * height));
-    }
-    tileWidth = std::max(1, static_cast<int>(width * scale));
-    tileHeight = std::max(1, static_cast<int>(height * scale));
+    scale = std::min(scale, static_cast<double>(maxCanvasW) /
+                                (static_cast<double>(grid.cols) * width));
+    scale = std::min(scale, static_cast<double>(maxCanvasH) /
+                                (static_cast<double>(grid.rows) * height));
+
+    const int rawW = std::max(4, static_cast<int>(width * scale));
+    const int rawH = std::max(2, static_cast<int>(height * scale));
+    tileWidth = std::max(4, (rawW / 4) * 4);
+    tileHeight = std::max(2, (rawH / 2) * 2);
 }
 
 /// Creates the single demo window sized to hold the route grid.
@@ -477,8 +689,110 @@ bool CreateDemoWindow(HINSTANCE hInstance, int routes, int tileWidth, int tileHe
         LOG_ERROR("Failed to create the demo window");
         return false;
     }
+    InitGdiPalette();
     ShowWindow(g_hwnd, SW_SHOW);
     return true;
+}
+
+/// Scales the multi-route source decode size proportionally so the long side is
+/// at most 640 px and both dimensions are positive even integers (without
+/// upscaling smaller inputs), preserving aspect ratio (e.g. 1920x1080 -> 640x360).
+void ComputeMultiRouteSourceSize(int srcWidth, int srcHeight, int& outWidth, int& outHeight) {
+    constexpr int kMaxSide = 640;
+    const int maxDim = std::max(srcWidth, srcHeight);
+    double scale = 1.0;
+    if (maxDim > kMaxSide) {
+        scale = static_cast<double>(kMaxSide) / static_cast<double>(maxDim);
+    }
+    auto toPositiveEven = [](int value) {
+        const int even = (value / 2) * 2;
+        return even >= 2 ? even : 2;
+    };
+    outWidth = toPositiveEven(static_cast<int>(std::lround(srcWidth * scale)));
+    outHeight = toPositiveEven(static_cast<int>(std::lround(srcHeight * scale)));
+}
+
+void PrintUsage(const char* argv0) {
+    std::printf(
+        "Usage: %s [options]\n"
+        "Options:\n"
+        "  --uri <path_or_url>      Video file or RTSP/RTMP URI (repeatable for multi-route)\n"
+        "  --engine <path>          TensorRT detection engine path\n"
+        "  --pose                   Run single-route pose estimation topology\n"
+        "  --pose-engine <path>     TensorRT pose engine path\n"
+        "  --width <px>             Source/display reference width (must be > 0)\n"
+        "  --height <px>            Source/display reference height (must be > 0)\n"
+        "  --routes <N>             Number of routes in [1, %d] (default 1)\n"
+        "  --stagger-ms <ms>        Delay route i by i * ms after Init (default 0)\n"
+        "  --headless               Run without creating a Win32 window (log FPS to console)\n"
+        "  --duration <seconds>     Stop gracefully after N seconds and print summary (> 0)\n"
+        "  --help, -h               Show this help message and exit\n",
+        argv0 ? argv0 : "nexusflow_gpu_nexstream_demo",
+        kMaxEngineBatch);
+}
+
+void PrintRunSummary(const std::shared_ptr<PipelineContext>& ctx, double elapsedSec) {
+    std::size_t routeCount = 0;
+    std::uint64_t totalDisplayed = 0;
+    std::uint64_t minRouteFrames = 0;
+    std::uint64_t maxRouteFrames = 0;
+
+    if (g_compositeMode && g_multiDisplaySink) {
+        const std::vector<std::uint64_t> counts = g_multiDisplaySink->GetRouteFrameCounts();
+        routeCount = counts.size();
+        totalDisplayed = g_multiDisplaySink->GetTotalDisplayedFrames();
+        if (!counts.empty()) {
+            minRouteFrames = std::numeric_limits<std::uint64_t>::max();
+            for (std::uint64_t c : counts) {
+                minRouteFrames = std::min(minRouteFrames, c);
+                maxRouteFrames = std::max(maxRouteFrames, c);
+            }
+        }
+    } else {
+        routeCount = g_routes.size();
+        totalDisplayed = g_framesShown;
+        if (!g_routes.empty()) {
+            minRouteFrames = std::numeric_limits<std::uint64_t>::max();
+            for (const RouteState& state : g_routes) {
+                minRouteFrames = std::min(minRouteFrames, state.framesShown);
+                maxRouteFrames = std::max(maxRouteFrames, state.framesShown);
+            }
+        }
+    }
+
+    const double avgAggregateFps =
+        elapsedSec > 0.0 ? static_cast<double>(totalDisplayed) / elapsedSec : 0.0;
+    LOG_INFO("Summary: elapsed={:.2f}s routes={} totalDisplayedFrames={} avgAggregateFps={:.2f} "
+             "routeFramesMin={} routeFramesMax={}",
+             elapsedSec, routeCount, totalDisplayed, avgAggregateFps, minRouteFrames, maxRouteFrames);
+
+    if (!ctx) {
+        std::fflush(stdout);
+        return;
+    }
+    const Metrics& metrics = ctx->GetMetrics();
+    const auto counters = metrics.GetAllCounters();
+    for (const auto& counter : counters) {
+        if (counter.name.find("Display.") == 0 ||
+            counter.name.find("Batcher.") == 0 ||
+            counter.name.find("Infer.") == 0 ||
+            counter.name.find("Postprocess.") == 0) {
+            LOG_INFO("Metric counter {} = {}", counter.name, counter.total);
+        }
+    }
+    const auto summaries = metrics.GetAllSummaries();
+    for (const auto& summary : summaries) {
+        if (summary.name.find("Display.") == 0 ||
+            summary.name.find("Batcher.") == 0 ||
+            summary.name.find("Infer.") == 0 ||
+            summary.name.find("Postprocess.") == 0 ||
+            summary.name == "Preprocess.preprocessMs" ||
+            summary.name == "Preprocess0.preprocessMs") {
+            LOG_INFO("Metric summary {} items={} avg={:.3f}ms p95={:.3f}ms p99={:.3f}ms max={:.3f}ms",
+                     summary.name, summary.itemsTotal, summary.average, summary.p95, summary.p99, summary.max);
+        }
+    }
+    std::fflush(stdout);
 }
 
 /// Single-route topology: source -> preprocess -> infer -> postprocess ->
@@ -575,32 +889,49 @@ std::unique_ptr<Pipeline> BuildSingleRoutePipeline(const std::string& uri,
     return pipeline;
 }
 
-/// Multi-route topology: N sources -> N route tags -> N preprocess stages ->
-/// one batcher -> one infer -> one postprocess -> MultiDisplaySink -> one window
-/// tiled into N cells.
+/// Multi-route topology (converged): N sources -> 1 shared Preprocess ->
+/// 1 Batcher (with partial-batch timeout) -> 1 Infer -> 1 Postprocess ->
+/// MultiDisplaySink (GPU Tiling single canvas) -> one window.
 ///
-/// @p staggerMs delays route i's source by `i * staggerMs` milliseconds so the
-/// routes start pulling their streams one after another instead of all at once.
+/// @p staggerMs delays route i's source by `i * staggerMs` milliseconds from
+/// the first `ProcessGpu()` call so routes ramp up smoothly.
 std::unique_ptr<Pipeline> BuildMultiRoutePipeline(const std::vector<std::string>& uris,
                                                   int routes,
                                                   const std::string& enginePath,
                                                   int width,
                                                   int height,
+                                                  int tileWidth,
+                                                  int tileHeight,
                                                   int staggerMs) {
     const std::size_t routeCount = static_cast<std::size_t>(routes);
+    const GridLayout grid = ComputeGrid(routes);
 
+    auto preprocess = std::make_shared<GpuPreprocessModule>("Preprocess");
     auto batcher = std::make_shared<GpuBatcherModule>("Batcher", routeCount);
     auto infer = std::make_shared<GpuInferModule>("Infer");
     auto postprocess = std::make_shared<GpuPostprocessModule>("Postprocess");
 
-    // One item per route per batch, so the batch dimension equals the route
-    // count and the engine sees a fixed N-wide batch.
+    Config preprocessCfg;
+    preprocessCfg.Add("targetWidth", 640);
+    preprocessCfg.Add("targetHeight", 640);
+    preprocessCfg.Add("swapRB", false);
+    preprocessCfg.Add("scale", 0.0039215686f);
+    preprocessCfg.Add<bool>("syncInputs", false);
+    if (preprocess->Configure(preprocessCfg) != ErrorCode::SUCCESS) {
+        LOG_ERROR("Failed to configure Preprocess");
+        return nullptr;
+    }
+
+    // Dynamic batching across routes: emit full N-route batches immediately
+    // when all routes are ready, or emit the ready subset after 20 ms so a
+    // single slow route cannot stall or overflow the other routes.
     Config batcherCfg;
     batcherCfg.Add("routeCount", routes);
     // "batchSize" is the alias GpuBatcherModule accepts; the framework rejects
     // the legacy "maxBatchSize" key at Start() (NexusFlow 2.0 removed module
     // level batching).
     batcherCfg.Add("batchSize", routes);
+    batcherCfg.Add("maxWaitMs", 20);
     batcherCfg.Add<bool>("syncInputs", false);
     if (batcher->Configure(batcherCfg) != ErrorCode::SUCCESS) {
         LOG_ERROR("Failed to configure Batcher");
@@ -618,6 +949,7 @@ std::unique_ptr<Pipeline> BuildMultiRoutePipeline(const std::vector<std::string>
 
     Config postprocessCfg;
     postprocessCfg.Add("format", std::string("yolov8"));
+    postprocessCfg.Add("nmsBackend", std::string("gpu"));
     postprocessCfg.Add("scoreThreshold", 0.25f);
     postprocessCfg.Add("nmsIouThreshold", 0.45f);
     postprocessCfg.Add("maxDetections", 100);
@@ -626,12 +958,16 @@ std::unique_ptr<Pipeline> BuildMultiRoutePipeline(const std::vector<std::string>
         return nullptr;
     }
 
-    PipelineBuilder builder;
-    builder.AddModules(batcher, infer, postprocess);
+    int srcOutWidth = 640;
+    int srcOutHeight = 360;
+    ComputeMultiRouteSourceSize(width, height, srcOutWidth, srcOutHeight);
+    LOG_INFO("Multi-route source decode size: {}x{} (from reference {}x{})",
+             srcOutWidth, srcOutHeight, width, height);
 
-    std::vector<std::shared_ptr<FrameSlot>> slots;
+    PipelineBuilder builder;
+    builder.AddModules(preprocess, batcher, infer, postprocess);
+
     std::vector<std::shared_ptr<FrameCache>> caches;
-    slots.reserve(routeCount);
     caches.reserve(routeCount);
 
     for (std::size_t route = 0; route < routeCount; ++route) {
@@ -641,76 +977,64 @@ std::unique_ptr<Pipeline> BuildMultiRoutePipeline(const std::vector<std::string>
         const std::string& routeUri = uris[route < uris.size() ? route : 0];
 
         // Every source numbers its frames from 1, so each route needs its own
-        // cache: a shared one would let one route overwrite another's frame.
-        // The cache is deeper than the single-route case because a 16-route
-        // display drains slower than the sources produce.
-        auto cache = std::make_shared<FrameCache>(32);
-        auto slot = std::make_shared<FrameSlot>();
+        // cache deep enough to cover in-flight frames without silent eviction.
+        auto cache = std::make_shared<FrameCache>(48);
         auto source = std::make_shared<NexStreamSourceModule>("Source" + suffix, routeUri, cache);
-        auto tagger = std::make_shared<RouteTagModule>("RouteTag" + suffix, static_cast<std::uint32_t>(route));
-        auto preprocess = std::make_shared<GpuPreprocessModule>("Preprocess" + suffix);
 
-        // Multi-route tiles are small, so decoding at the model size instead of
-        // full resolution cuts the per-frame D2H volume by ~5x (16 routes at
-        // 1920x1080 would copy ~100 MB per frame and starve the display).
         Config sourceCfg;
-        sourceCfg.Add("outputWidth", 640);
-        sourceCfg.Add("outputHeight", 640);
+        sourceCfg.Add("streamId", static_cast<int>(route));
+        sourceCfg.Add("outputWidth", srcOutWidth);
+        sourceCfg.Add("outputHeight", srcOutHeight);
         sourceCfg.Add("liveDropOldFrames", false);
         sourceCfg.Add("loopFile", true);
-        // Stagger the stream pull: route i starts `i * staggerMs` ms later. The
-        // source emits placeholder black frames during the delay so the batcher
-        // still sees every route ready.
+        sourceCfg.Add("fallbackPlaceholderOnFailure", true);
         sourceCfg.Add("startDelayMs", static_cast<int>(route) * staggerMs);
         if (source->Configure(sourceCfg) != ErrorCode::SUCCESS) {
             LOG_ERROR("Failed to configure Source{}", route);
             return nullptr;
         }
 
-        Config preprocessCfg;
-        preprocessCfg.Add("targetWidth", 640);
-        preprocessCfg.Add("targetHeight", 640);
-        preprocessCfg.Add("swapRB", false);
-        preprocessCfg.Add("scale", 0.0039215686f);
-        if (preprocess->Configure(preprocessCfg) != ErrorCode::SUCCESS) {
-            LOG_ERROR("Failed to configure Preprocess{}", route);
-            return nullptr;
-        }
+        builder.AddModule(source)
+            .Connect(source, preprocess);
 
-        builder.AddModules(source, tagger, preprocess)
-            .Connect(source, tagger)
-            .Connect(tagger, preprocess)
-            .Connect(preprocess, batcher);
-
-        slots.push_back(slot);
         caches.push_back(cache);
-
-        RouteState state;
-        state.slot = slot;
-        g_routes.push_back(std::move(state));
     }
 
-    auto display = std::make_shared<MultiDisplaySink>("Display", slots, caches);
+    auto compositeSlot = std::make_shared<FrameSlot>();
+    auto display = std::make_shared<MultiDisplaySink>(
+        "Display", compositeSlot, caches, grid.cols, grid.rows, tileWidth, tileHeight);
     Config displayCfg;
     displayCfg.Add("modelWidth", 640);
     displayCfg.Add("modelHeight", 640);
+    displayCfg.Add("gridCols", grid.cols);
+    displayCfg.Add("gridRows", grid.rows);
+    displayCfg.Add("tileWidth", tileWidth);
+    displayCfg.Add("tileHeight", tileHeight);
     if (display->Configure(displayCfg) != ErrorCode::SUCCESS) {
         LOG_ERROR("Failed to configure Display");
         return nullptr;
     }
 
     builder.AddModule(display)
+        .Connect(preprocess, batcher)
         .Connect(batcher, infer)
         .Connect(infer, postprocess)
         .Connect(postprocess, display);
     // The worker reads `syncInputs` from the module config, not from Configure().
+    builder.SetModuleConfig("Preprocess", preprocessCfg);
     builder.SetModuleConfig("Batcher", batcherCfg);
 
-    auto pipeline = builder.Build(8);
+    auto pipeline = builder.Build(16);
     if (!pipeline) {
         LOG_ERROR("Failed to build pipeline");
         return nullptr;
     }
+
+    g_compositeMode = true;
+    g_routeCount = routes;
+    g_compositeGrid = grid;
+    g_compositeSlot = compositeSlot;
+    g_multiDisplaySink = display;
     return pipeline;
 }
 
@@ -725,6 +1049,8 @@ int main(int argc, char** argv) {
     int routes = 1;
     int staggerMs = 0;
     bool pose = false;
+    bool headless = false;
+    double durationSec = 0.0;
     std::vector<std::string> uris;
 
     // Fall back to the bundled clip when the local 1080p capture is absent.
@@ -737,41 +1063,104 @@ int main(int argc, char** argv) {
         }
     }
 
+    const char* argv0 = argc > 0 ? argv[0] : nullptr;
     for (int i = 1; i < argc; ++i) {
         const std::string arg = argv[i];
-        if (arg == "--uri" && i + 1 < argc) {
+        if (arg == "--help" || arg == "-h") {
+            PrintUsage(argv0);
+            return 0;
+        } else if (arg == "--uri") {
+            if (i + 1 >= argc) {
+                LOG_ERROR("--uri requires a path or URL");
+                return 1;
+            }
             uri = argv[++i];
             uris.push_back(uri);
-        } else if (arg == "--engine" && i + 1 < argc) {
+        } else if (arg == "--engine") {
+            if (i + 1 >= argc) {
+                LOG_ERROR("--engine requires a path");
+                return 1;
+            }
             enginePath = argv[++i];
         } else if (arg == "--pose") {
             pose = true;
-        } else if (arg == "--pose-engine" && i + 1 < argc) {
+        } else if (arg == "--pose-engine") {
+            if (i + 1 >= argc) {
+                LOG_ERROR("--pose-engine requires a path");
+                return 1;
+            }
             poseEnginePath = argv[++i];
-        } else if (arg == "--width" && i + 1 < argc) {
-            width = std::atoi(argv[++i]);
-        } else if (arg == "--height" && i + 1 < argc) {
-            height = std::atoi(argv[++i]);
-        } else if (arg == "--routes" && i + 1 < argc) {
-            routes = std::atoi(argv[++i]);
-        } else if (arg == "--stagger-ms" && i + 1 < argc) {
-            staggerMs = std::atoi(argv[++i]);
+        } else if (arg == "--width") {
+            if (i + 1 >= argc) {
+                LOG_ERROR("--width requires an integer value (> 0)");
+                return 1;
+            }
+            const char* valStr = argv[++i];
+            if (!ParseStrictInt(valStr, width) || width <= 0) {
+                LOG_ERROR("--width must be an integer > 0, got '{}'", valStr);
+                return 1;
+            }
+        } else if (arg == "--height") {
+            if (i + 1 >= argc) {
+                LOG_ERROR("--height requires an integer value (> 0)");
+                return 1;
+            }
+            const char* valStr = argv[++i];
+            if (!ParseStrictInt(valStr, height) || height <= 0) {
+                LOG_ERROR("--height must be an integer > 0, got '{}'", valStr);
+                return 1;
+            }
+        } else if (arg == "--routes") {
+            if (i + 1 >= argc) {
+                LOG_ERROR("--routes requires a value in [1, {}]", kMaxEngineBatch);
+                return 1;
+            }
+            const char* valStr = argv[++i];
+            if (!ParseStrictInt(valStr, routes) || routes < 1 || routes > kMaxEngineBatch) {
+                LOG_ERROR("--routes must be an integer in [1, {}], got '{}'", kMaxEngineBatch, valStr);
+                return 1;
+            }
+        } else if (arg == "--stagger-ms") {
+            if (i + 1 >= argc) {
+                LOG_ERROR("--stagger-ms requires an integer value (>= 0)");
+                return 1;
+            }
+            const char* valStr = argv[++i];
+            if (!ParseStrictInt(valStr, staggerMs)) {
+                LOG_ERROR("--stagger-ms must be a valid integer, got '{}'", valStr);
+                return 1;
+            }
+        } else if (arg == "--headless") {
+            headless = true;
+        } else if (arg == "--duration") {
+            if (i + 1 >= argc) {
+                LOG_ERROR("--duration requires a numeric value (> 0)");
+                return 1;
+            }
+            const char* valStr = argv[++i];
+            errno = 0;
+            char* endPtr = nullptr;
+            durationSec = std::strtod(valStr, &endPtr);
+            if (errno == ERANGE || endPtr == valStr || *endPtr != '\0' ||
+                !std::isfinite(durationSec) || durationSec <= 0.0) {
+                LOG_ERROR("--duration must be a finite number > 0, got '{}'", valStr);
+                return 1;
+            }
+        } else {
+            LOG_ERROR("Unknown argument '{}'", arg);
+            PrintUsage(argv0);
+            return 1;
         }
     }
     if (uris.empty()) {
         uris.push_back(uri);
     }
-    if (routes < 1 || routes > kMaxRoutes) {
-        LOG_ERROR("--routes must be in [1, {}], got {}", kMaxRoutes, routes);
+    if (width <= 0 || height <= 0) {
+        LOG_ERROR("--width and --height must be > 0, got {}x{}", width, height);
         return 1;
     }
-    // The batched engine has a fixed profile range; asking for more routes than
-    // it accepts would fail on every inference with a black window and a log
-    // flood, so refuse up front.
-    if (routes > kMaxEngineBatch) {
-        LOG_ERROR("--routes {} exceeds the engine batch limit {}; re-export the engine with a larger "
-                  "--max-batch or lower --routes",
-                  routes, kMaxEngineBatch);
+    if (routes < 1 || routes > kMaxEngineBatch) {
+        LOG_ERROR("--routes must be in [1, {}], got {}", kMaxEngineBatch, routes);
         return 1;
     }
     // The pose branch has no batched postprocess stage yet, so it only runs on
@@ -784,8 +1173,32 @@ int main(int argc, char** argv) {
         LOG_WARN("--stagger-ms must be >= 0, clamping {} to 0", staggerMs);
         staggerMs = 0;
     }
+    if (routes > 1 && staggerMs > 0 &&
+        staggerMs > std::numeric_limits<int>::max() / (routes - 1)) {
+        LOG_ERROR("--stagger-ms {} overflows int when multiplied by routes - 1 ({})",
+                  staggerMs, routes - 1);
+        return 1;
+    }
+
+#if NF_GPU_HAS_CUDA
+    {
+        const cudaError_t flagErr = cudaSetDeviceFlags(cudaDeviceScheduleBlockingSync);
+        if (flagErr != cudaSuccess) {
+            LOG_WARN("cudaSetDeviceFlags(cudaDeviceScheduleBlockingSync) failed: {}",
+                     cudaGetErrorString(flagErr));
+        }
+    }
+#endif
+
+    int tileWidth = width;
+    int tileHeight = height;
+    ComputeTileSize(routes, width, height, headless, tileWidth, tileHeight);
 
     RegisterBuiltinGpuModules();
+
+    g_compositeMode = false;
+    g_routeCount = routes;
+    g_hasCompositeFrame = false;
 
     std::unique_ptr<Pipeline> pipeline;
     if (routes == 1) {
@@ -794,7 +1207,8 @@ int main(int argc, char** argv) {
         const std::string& singleEnginePath = pose ? poseEnginePath : enginePath;
         pipeline = BuildSingleRoutePipeline(uri, singleEnginePath, width, height, pose);
     } else {
-        pipeline = BuildMultiRoutePipeline(uris, routes, enginePath, width, height, staggerMs);
+        pipeline = BuildMultiRoutePipeline(
+            uris, routes, enginePath, width, height, tileWidth, tileHeight, staggerMs);
     }
     if (!pipeline) {
         return 1;
@@ -809,46 +1223,71 @@ int main(int argc, char** argv) {
         return 1;
     }
 
-    int tileWidth = width;
-    int tileHeight = height;
-    ComputeTileSize(routes, width, height, tileWidth, tileHeight);
+    SetConsoleCtrlHandler(ConsoleCtrlHandler, TRUE);
 
-    HINSTANCE hInstance = GetModuleHandle(nullptr);
-    if (!CreateDemoWindow(hInstance, routes, tileWidth, tileHeight)) {
-        pipeline->Stop();
-        pipeline->DeInit();
-        return 1;
+    if (!headless) {
+        HINSTANCE hInstance = GetModuleHandle(nullptr);
+        if (!CreateDemoWindow(hInstance, routes, tileWidth, tileHeight)) {
+            pipeline->Stop();
+            pipeline->DeInit();
+            g_multiDisplaySink.reset();
+            g_compositeSlot.reset();
+            g_routes.clear();
+            return 1;
+        }
     }
 
-    g_lastFpsTime = std::chrono::steady_clock::now();
+    const auto runStart = std::chrono::steady_clock::now();
+    g_lastFpsTime = runStart;
 
     bool running = true;
     MSG msg;
     while (running) {
-        while (PeekMessageA(&msg, nullptr, 0, 0, PM_REMOVE)) {
-            if (msg.message == WM_QUIT) {
-                running = false;
+        if (!headless) {
+            while (PeekMessageA(&msg, nullptr, 0, 0, PM_REMOVE)) {
+                if (msg.message == WM_QUIT) {
+                    running = false;
+                    break;
+                }
+                TranslateMessage(&msg);
+                DispatchMessageA(&msg);
+            }
+            if (!running) {
                 break;
             }
-            TranslateMessage(&msg);
-            DispatchMessageA(&msg);
         }
-        if (!running) {
+
+        if (g_stopRequested.load(std::memory_order_acquire)) {
+            if (!headless && g_hwnd != nullptr) {
+                DestroyWindow(g_hwnd);
+            }
             break;
         }
 
         bool anyNewFrame = false;
-        for (RouteState& state : g_routes) {
+        if (g_compositeMode) {
             DisplayFrame frame;
-            if (state.slot && state.slot->TryTake(frame)) {
-                state.current = std::move(frame);
-                state.hasFrame = true;
-                ++state.framesShown;
-                ++g_framesShown;
+            if (g_compositeSlot && g_compositeSlot->TryTake(frame)) {
+                g_compositeFrame = std::move(frame);
+                g_hasCompositeFrame = true;
                 anyNewFrame = true;
             }
+            if (g_multiDisplaySink) {
+                g_framesShown = g_multiDisplaySink->GetTotalDisplayedFrames();
+            }
+        } else {
+            for (RouteState& state : g_routes) {
+                DisplayFrame frame;
+                if (state.slot && state.slot->TryTake(frame)) {
+                    state.current = std::move(frame);
+                    state.hasFrame = true;
+                    ++state.framesShown;
+                    ++g_framesShown;
+                    anyNewFrame = true;
+                }
+            }
         }
-        if (anyNewFrame) {
+        if (!headless && anyNewFrame) {
             InvalidateRect(g_hwnd, nullptr, FALSE);
         }
 
@@ -859,36 +1298,63 @@ int main(int argc, char** argv) {
             const double fps = static_cast<double>(g_framesShown - g_lastFpsFrames) / elapsed;
             std::size_t detections = 0;
             std::size_t poses = 0;
-            for (const RouteState& state : g_routes) {
-                if (state.hasFrame) {
-                    detections += state.current.detections.size();
-                    poses += state.current.poses.size();
-                }
-            }
-            char title[160];
-            if (g_routes.size() == 1) {
-                if (pose) {
-                    std::snprintf(title, sizeof(title),
-                                  "Nexusflow-gpu + NexStream demo  |  %.1f FPS  |  %zu poses",
-                                  fps, poses);
-                } else {
-                    std::snprintf(title, sizeof(title),
-                                  "Nexusflow-gpu + NexStream demo  |  %.1f FPS  |  %zu detections",
-                                  fps, detections);
+            if (g_compositeMode) {
+                if (g_hasCompositeFrame) {
+                    detections = g_compositeFrame.detections.size();
                 }
             } else {
-                std::snprintf(title, sizeof(title),
-                              "Nexusflow-gpu + NexStream demo  |  %zu routes  |  %.1f FPS  |  %zu detections",
-                              g_routes.size(), fps, detections);
+                for (const RouteState& state : g_routes) {
+                    if (state.hasFrame) {
+                        detections += state.current.detections.size();
+                        poses += state.current.poses.size();
+                    }
+                }
             }
-            SetWindowTextA(g_hwnd, title);
+            if (headless) {
+                LOG_INFO("Headless: routes={} frames={} fps={:.1f} detections={} poses={}",
+                         g_routeCount, g_framesShown, fps, detections, poses);
+            } else {
+                char title[160];
+                if (g_routeCount == 1) {
+                    if (pose) {
+                        std::snprintf(title, sizeof(title),
+                                      "Nexusflow-gpu + NexStream demo  |  %.1f FPS  |  %zu poses",
+                                      fps, poses);
+                    } else {
+                        std::snprintf(title, sizeof(title),
+                                      "Nexusflow-gpu + NexStream demo  |  %.1f FPS  |  %zu detections",
+                                      fps, detections);
+                    }
+                } else {
+                    std::snprintf(title, sizeof(title),
+                                  "Nexusflow-gpu + NexStream demo  |  %d routes  |  %.1f FPS  |  %zu detections",
+                                  g_routeCount, fps, detections);
+                }
+                SetWindowTextA(g_hwnd, title);
+            }
             g_lastFpsFrames = g_framesShown;
             g_lastFpsTime = now;
         }
+
+        if (durationSec > 0.0 &&
+            std::chrono::duration<double>(now - runStart).count() >= durationSec) {
+            if (!headless && g_hwnd != nullptr) {
+                DestroyWindow(g_hwnd);
+            }
+            break;
+        }
+
         Sleep(1);
     }
 
+    const double totalElapsedSec =
+        std::chrono::duration<double>(std::chrono::steady_clock::now() - runStart).count();
+    auto ctx = pipeline->GetContext();
     pipeline->Stop();
+    PrintRunSummary(ctx, totalElapsedSec);
     pipeline->DeInit();
+    g_multiDisplaySink.reset();
+    g_compositeSlot.reset();
+    g_routes.clear();
     return 0;
 }
