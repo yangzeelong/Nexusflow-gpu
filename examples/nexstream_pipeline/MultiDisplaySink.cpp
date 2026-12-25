@@ -57,6 +57,21 @@ void MultiDisplaySink::ProcessGpu(Message& inputMessage, GpuStream& stream) {
 
     // `routeIds` is parallel to `items`; a single-route producer leaves it empty.
     const bool hasRouteIds = batch->routeIds.size() == batch->items.size();
+
+    // Phase 1: resolve routes, take frames, and enqueue every download on the
+    // module stream. One Synchronize() then covers all routes; synchronising per
+    // route made 16 routes take 16 full stalls per frame.
+    struct PendingRoute {
+        std::uint32_t routeId = 0;
+        const FrameDetections* detections = nullptr;
+        std::vector<std::uint8_t> raw;
+        int width = 0;
+        int height = 0;
+        int pitch = 0;
+    };
+    std::vector<PendingRoute> pending;
+    pending.reserve(batch->items.size());
+
     for (std::size_t i = 0; i < batch->items.size(); ++i) {
         std::uint32_t routeId = 0;
         if (hasRouteIds) {
@@ -73,55 +88,71 @@ void MultiDisplaySink::ProcessGpu(Message& inputMessage, GpuStream& stream) {
                      GetModuleName(), routeId, m_slots.size());
             continue;
         }
-        PublishRoute(routeId, batch->items[i], stream);
+
+        GpuFrame frame;
+        if (!m_caches[routeId]->Take(batch->items[i].frameId, frame)) {
+            // The frame was already evicted (slow branch) or has not been parked
+            // yet. Report the first miss per route: a persistent miss means the
+            // batch stage did not preserve this route's frame ids, and the window
+            // would stay black without any other symptom.
+            if (!m_missingFrameReported[routeId]) {
+                m_missingFrameReported[routeId] = true;
+                LOG_WARN("MultiDisplaySink '{}': frame {} is not in route {}'s cache; check that the "
+                         "batch stage preserves per-route frame ids",
+                         GetModuleName(), batch->items[i].frameId, routeId);
+            }
+            continue;
+        }
+        if (!frame.IsValid() || frame.width <= 0 || frame.height <= 0) {
+            LOG_WARN("MultiDisplaySink '{}': invalid frame {} on route {}",
+                     GetModuleName(), batch->items[i].frameId, routeId);
+            continue;
+        }
+
+        WaitInputReady(frame.readyEvent);
+
+        PendingRoute work;
+        work.routeId = routeId;
+        work.detections = &batch->items[i];
+        work.width = frame.width;
+        work.height = frame.height;
+        work.pitch = frame.pitch > 0 ? frame.pitch : work.width * 3;
+        const std::size_t rawBytes =
+            static_cast<std::size_t>(work.pitch) * static_cast<std::size_t>(work.height);
+        work.raw.resize(rawBytes);
+        if (!frame.buffer->CopyToHost(work.raw.data(), rawBytes, &stream)) {
+            LOG_ERROR("MultiDisplaySink '{}': failed to download frame {} on route {}",
+                      GetModuleName(), frame.frameId, routeId);
+            continue;
+        }
+        pending.push_back(std::move(work));
+    }
+
+    if (pending.empty()) {
+        return;
+    }
+    if (!stream.Synchronize()) {
+        LOG_ERROR("MultiDisplaySink '{}': stream synchronization failed for {} routes",
+                  GetModuleName(), pending.size());
+        return;
+    }
+
+    // Phase 2: strip pitch, track, map boxes, publish.
+    for (PendingRoute& work : pending) {
+        PublishRoute(work.routeId, *work.detections, work.raw, work.width, work.height, work.pitch);
     }
 }
 
 void MultiDisplaySink::PublishRoute(std::uint32_t routeId,
                                     const FrameDetections& detections,
-                                    GpuStream& stream) {
-    GpuFrame frame;
-    if (!m_caches[routeId]->Take(detections.frameId, frame)) {
-        // The frame was already evicted (slow branch) or has not been parked yet.
-        // Report the first miss per route: a persistent miss means the batch
-        // stage did not preserve this route's frame ids, and the window would
-        // stay black without any other symptom.
-        if (!m_missingFrameReported[routeId]) {
-            m_missingFrameReported[routeId] = true;
-            LOG_WARN("MultiDisplaySink '{}': frame {} is not in route {}'s cache; check that the "
-                     "batch stage preserves per-route frame ids",
-                     GetModuleName(), detections.frameId, routeId);
-        }
-        return;
-    }
-    if (!frame.IsValid() || frame.width <= 0 || frame.height <= 0) {
-        LOG_WARN("MultiDisplaySink '{}': invalid frame {} on route {}",
-                 GetModuleName(), detections.frameId, routeId);
-        return;
-    }
-
-    WaitInputReady(frame.readyEvent);
-
-    const int width = frame.width;
-    const int height = frame.height;
-    const int pitch = frame.pitch > 0 ? frame.pitch : width * 3;
+                                    const std::vector<std::uint8_t>& raw,
+                                    int width,
+                                    int height,
+                                    int pitch) {
     const std::size_t rowBytes = static_cast<std::size_t>(width) * 3u;
-    const std::size_t rawBytes = static_cast<std::size_t>(pitch) * static_cast<std::size_t>(height);
-
-    std::vector<std::uint8_t> raw(rawBytes, 0);
-    if (!frame.buffer->CopyToHost(raw.data(), rawBytes, &stream)) {
-        LOG_ERROR("MultiDisplaySink '{}': failed to download frame {} on route {}",
-                  GetModuleName(), frame.frameId, routeId);
-        return;
-    }
-    if (!stream.Synchronize()) {
-        LOG_ERROR("MultiDisplaySink '{}': stream synchronization failed for frame {} on route {}",
-                  GetModuleName(), frame.frameId, routeId);
-        return;
-    }
 
     DisplayFrame out;
-    out.frameId = frame.frameId;
+    out.frameId = detections.frameId;
     out.width = width;
     out.height = height;
     out.rgb.resize(rowBytes * static_cast<std::size_t>(height));

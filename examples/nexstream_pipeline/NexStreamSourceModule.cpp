@@ -148,10 +148,6 @@ void NexStreamSourceModule::CloseReader() {
 
 ErrorCode NexStreamSourceModule::OnGpuInit() {
     m_stopping.store(false);
-    if (!OpenReader()) {
-        return ErrorCode::FAILURE;
-    }
-
     // The delay is measured from Init(), so every route's clock starts when the
     // pipeline starts and a per-route `startDelayMs` staggers the routes.
     m_startTime = std::chrono::steady_clock::now();
@@ -159,7 +155,6 @@ ErrorCode NexStreamSourceModule::OnGpuInit() {
     m_placeholderFrames = 0;
     if (m_delayActive) {
         if (!AllocatePlaceholderFrame()) {
-            CloseReader();
             return ErrorCode::FAILURE;
         }
         // Backdate the last emission so the first placeholder goes out at once.
@@ -168,8 +163,8 @@ ErrorCode NexStreamSourceModule::OnGpuInit() {
                  GetModuleName(), m_startDelayMs, m_placeholderWidth, m_placeholderHeight);
     }
 
-    // The reader starts immediately even when delayed: it keeps decoding into the
-    // bounded queue, so the first real frame is ready when the delay ends.
+    // Open the reader on the reader thread: opening N decoders serially inside
+    // Init() stalls the whole pipeline for ten seconds or more at 16 routes.
     m_readerThread = std::thread([this]() { ReaderLoop(); });
     return ErrorCode::SUCCESS;
 }
@@ -243,6 +238,13 @@ ErrorCode NexStreamSourceModule::OnGpuDeInit() {
 }
 
 void NexStreamSourceModule::ReaderLoop() {
+    // Open here rather than in OnGpuInit(): N routes opening decoders serially
+    // inside Init() would stall the pipeline for ten seconds or more.
+    if (!OpenReader()) {
+        LOG_ERROR("NexStreamSourceModule '{}': failed to open '{}'", GetModuleName(), m_uri);
+        return;
+    }
+
     // Playback pacing: a file decodes far faster than real time, so frames are
     // released on the wall clock according to their PTS. Without this a 10 s clip
     // would loop dozens of times per second.

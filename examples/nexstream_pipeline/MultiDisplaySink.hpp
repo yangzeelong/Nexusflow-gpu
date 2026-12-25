@@ -53,8 +53,13 @@ protected:
     void ProcessGpu(Message& inputMessage, GpuStream& stream) override;
 
 private:
-    /// Downloads the frame of @p detections and publishes it to route @p routeId.
-    void PublishRoute(std::uint32_t routeId, const FrameDetections& detections, GpuStream& stream);
+    /// Publishes one already-downloaded frame to route @p routeId.
+    void PublishRoute(std::uint32_t routeId,
+                      const FrameDetections& detections,
+                      const std::vector<std::uint8_t>& raw,
+                      int width,
+                      int height,
+                      int pitch);
 
     /// One slot per route; the window layer takes the newest frame from it.
     std::vector<std::shared_ptr<FrameSlot>> m_slots;

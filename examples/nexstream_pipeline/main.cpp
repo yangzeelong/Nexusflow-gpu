@@ -642,15 +642,20 @@ std::unique_ptr<Pipeline> BuildMultiRoutePipeline(const std::vector<std::string>
 
         // Every source numbers its frames from 1, so each route needs its own
         // cache: a shared one would let one route overwrite another's frame.
-        auto cache = std::make_shared<FrameCache>(8);
+        // The cache is deeper than the single-route case because a 16-route
+        // display drains slower than the sources produce.
+        auto cache = std::make_shared<FrameCache>(32);
         auto slot = std::make_shared<FrameSlot>();
         auto source = std::make_shared<NexStreamSourceModule>("Source" + suffix, routeUri, cache);
         auto tagger = std::make_shared<RouteTagModule>("RouteTag" + suffix, static_cast<std::uint32_t>(route));
         auto preprocess = std::make_shared<GpuPreprocessModule>("Preprocess" + suffix);
 
+        // Multi-route tiles are small, so decoding at the model size instead of
+        // full resolution cuts the per-frame D2H volume by ~5x (16 routes at
+        // 1920x1080 would copy ~100 MB per frame and starve the display).
         Config sourceCfg;
-        sourceCfg.Add("outputWidth", width);
-        sourceCfg.Add("outputHeight", height);
+        sourceCfg.Add("outputWidth", 640);
+        sourceCfg.Add("outputHeight", 640);
         sourceCfg.Add("liveDropOldFrames", false);
         sourceCfg.Add("loopFile", true);
         // Stagger the stream pull: route i starts `i * staggerMs` ms later. The
