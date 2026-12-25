@@ -186,7 +186,7 @@ void PrintUsage(const char* argv0) {
         "  --height <px>                  Source/display reference height (must be > 0)\n"
         "  --routes <N>                   Number of routes in [1, %d] (default 1)\n"
         "  --max-batch <N>                Max inference/batcher batch size in [1, %d] (default %d)\n"
-        "  --infer-interval <N>           Inference frame-skip interval >= 1 (default 1)\n"
+        "  --skip-interval <N>            NexStream reader skipInterval >= 1 (1=no skip, 2=skip 1, default 1)\n"
         "  --page-size <N>                Max visible grid cells per page in [1, %d] (default %d)\n"
         "  --stagger-ms <ms>              Delay route i by i * ms after Init (default 0)\n"
         "  --output-mode <osd|raw|both>   Output topology: osd (GPU OSD + display),\n"
@@ -291,7 +291,7 @@ std::unique_ptr<Pipeline> BuildSingleRoutePipeline(const std::string& uri,
                                                    const std::string& enginePath,
                                                    int width,
                                                    int height,
-                                                   int inferInterval,
+                                                   int skipInterval,
                                                    bool poseMode,
                                                    OutputMode outputMode,
                                                    const std::string& metaJsonlPath,
@@ -315,7 +315,7 @@ std::unique_ptr<Pipeline> BuildSingleRoutePipeline(const std::string& uri,
     sourceCfg.Add("outputHeight", height);
     sourceCfg.Add("liveDropOldFrames", false);
     sourceCfg.Add("loopFile", true);
-    sourceCfg.Add("inferInterval", inferInterval);
+    sourceCfg.Add("skipInterval", skipInterval);
     if (source->Configure(sourceCfg) != ErrorCode::SUCCESS) {
         LOG_ERROR("Failed to configure Source");
         return nullptr;
@@ -409,7 +409,7 @@ std::unique_ptr<Pipeline> BuildSingleRoutePipeline(const std::string& uri,
 std::unique_ptr<Pipeline> BuildMultiRoutePipeline(const std::vector<std::string>& uris,
                                                   int routes,
                                                   int maxBatch,
-                                                  int inferInterval,
+                                                  int skipInterval,
                                                   int pageSize,
                                                   const std::string& enginePath,
                                                   int width,
@@ -485,9 +485,9 @@ std::unique_ptr<Pipeline> BuildMultiRoutePipeline(const std::vector<std::string>
     int srcOutWidth = 640;
     int srcOutHeight = 360;
     ComputeMultiRouteSourceSize(width, height, srcOutWidth, srcOutHeight);
-    LOG_INFO("Multi-route config: routes={} maxBatch={} inferInterval={} pageSize={} ({}x{} grid) "
+    LOG_INFO("Multi-route config: routes={} maxBatch={} skipInterval={} pageSize={} ({}x{} grid) "
              "preprocessGroups={} cacheDepth={} srcDecode={}x{} (ref {}x{})",
-             routes, effectiveBatch, inferInterval, visibleCells, grid.cols, grid.rows,
+             routes, effectiveBatch, skipInterval, visibleCells, grid.cols, grid.rows,
              preprocessGroupCount, cacheDepth, srcOutWidth, srcOutHeight, width, height);
 
     PipelineBuilder builder;
@@ -514,7 +514,7 @@ std::unique_ptr<Pipeline> BuildMultiRoutePipeline(const std::vector<std::string>
         sourceCfg.Add("loopFile", true);
         sourceCfg.Add("fallbackPlaceholderOnFailure", true);
         sourceCfg.Add("startDelayMs", static_cast<int>(route) * staggerMs);
-        sourceCfg.Add("inferInterval", inferInterval);
+        sourceCfg.Add("skipInterval", skipInterval);
         if (source->Configure(sourceCfg) != ErrorCode::SUCCESS) {
             LOG_ERROR("Failed to configure Source{}", route);
             return nullptr;
@@ -603,7 +603,7 @@ int main(int argc, char** argv) {
     int height = 1080;
     int routes = 1;
     int maxBatch = kMaxEngineBatch;
-    int inferInterval = 1;
+    int skipInterval = 1;
     int pageSize = kMaxPageSize;
     int staggerMs = 0;
     bool pose = false;
@@ -688,14 +688,14 @@ int main(int argc, char** argv) {
                 LOG_ERROR("--max-batch must be an integer in [1, {}], got '{}'", kMaxEngineBatch, valStr);
                 return 1;
             }
-        } else if (arg == "--infer-interval") {
+        } else if (arg == "--skip-interval") {
             if (i + 1 >= argc) {
-                LOG_ERROR("--infer-interval requires an integer value (>= 1)");
+                LOG_ERROR("--skip-interval requires an integer value (>= 1)");
                 return 1;
             }
             const char* valStr = argv[++i];
-            if (!ParseStrictInt(valStr, inferInterval) || inferInterval < 1) {
-                LOG_ERROR("--infer-interval must be an integer >= 1, got '{}'", valStr);
+            if (!ParseStrictInt(valStr, skipInterval) || skipInterval < 1) {
+                LOG_ERROR("--skip-interval must be an integer >= 1, got '{}'", valStr);
                 return 1;
             }
         } else if (arg == "--page-size") {
@@ -792,8 +792,8 @@ int main(int argc, char** argv) {
         LOG_ERROR("--max-batch must be in [1, {}], got {}", kMaxEngineBatch, maxBatch);
         return 1;
     }
-    if (inferInterval < 1) {
-        LOG_ERROR("--infer-interval must be >= 1, got {}", inferInterval);
+    if (skipInterval < 1) {
+        LOG_ERROR("--skip-interval must be >= 1, got {}", skipInterval);
         return 1;
     }
     if (pageSize < 1 || pageSize > kMaxPageSize) {
@@ -856,7 +856,7 @@ int main(int argc, char** argv) {
                                             singleEnginePath,
                                             width,
                                             height,
-                                            inferInterval,
+                                            skipInterval,
                                             pose,
                                             outputMode,
                                             metaJsonlPath,
@@ -866,7 +866,7 @@ int main(int argc, char** argv) {
         pipeline = BuildMultiRoutePipeline(uris,
                                            routes,
                                            maxBatch,
-                                           inferInterval,
+                                           skipInterval,
                                            pageSize,
                                            enginePath,
                                            width,

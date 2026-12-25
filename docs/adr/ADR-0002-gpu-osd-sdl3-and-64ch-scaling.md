@@ -19,7 +19,7 @@
 3. **32/64 路扩展受限**：
    - `GpuBatcherModule` 当前要求 `batchSize == routeCount`，且 `main.cpp` 硬限制 `routes <= 16`；
    - 64 路下若每路缓存 48 帧且全部塞入单张 1080p 画布，既会显著膨胀显存，也会让每格仅剩 `240×135` 无法观看；
-   - 单卡 RTX 4070 SUPER 仅 1 个 NVDEC 引擎（1080p 硬解上限约 600–850 FPS），32/64 路需通过子码流（如 720p）与推理跳帧（`inferInterval`）协同调度。
+   - 单卡 RTX 4070 SUPER 仅 1 个 NVDEC 引擎（1080p 硬解上限约 600–850 FPS），32/64 路需通过子码流（如 720p）与 NexStream 0.4.0 解码侧输出跳帧（`skipInterval`）协同调度。
 
 ---
 
@@ -42,7 +42,7 @@
 利用 NexusFlow 零拷贝广播，`Postprocess` 下游支持按 `--output-mode <osd|raw|both>` 灵活挂载：
 
 ```text
-[Sources (N 路, 可选 inferInterval)]
+[Sources (N 路, NexStream skipInterval)]
   ─► [Shared Preprocess (每 16 路分组 1 个)]
   ─► [GpuBatcher (解耦 routeCount 与 maxBatchSize，轮转满批/超时部分批)]
   ─► [GpuInfer (TensorRT batch <= 16)]
@@ -62,8 +62,8 @@
    - 允许 `routeCount > maxBatchSize`（如 32/64 路共享 `batch=16` TensorRT 引擎）。
    - 维护轮转游标 `m_roundRobinCursor`：每次最多采集 `min(routeCount, maxBatchSize)` 条非空路由（当非空路由数 `>= maxBatchSize` 立即满批发射；未满但超过 `maxWaitMs` 时发射当前非空子集）。
    - `routeCount <= maxBatchSize` 且 `maxWaitMs == 0` 保持 100% 向后兼容。
-2. **推理跳帧（`inferInterval`）与浅环缓存**：
-   - `NexStreamSourceModule` 支持 `inferInterval`（默认 `1`），当 `> 1` 时每 `inferInterval` 帧发射 1 帧进入推理链路，降低高路数下的预处理/推理/后处理负载。
+2. **解码侧输出跳帧（`skipInterval`）与浅环缓存**：
+   - `NexStreamSourceModule` 透传 `skipInterval`（默认 `1`）至 NexStream 0.4.0 `VideoReaderConfig::skipInterval`，在解码完成后、`VideoConverter`（NPP 色彩转换/缩放）之前直接丢弃被跳过帧并释放 surface，同时保持 H.264/HEVC 参考链不花屏，降低转换与全链路推理负载。
    - 多路 `routes > 16` 时采用更浅的每路 `FrameCache`（如 `16` 帧）控制总显存占用，并按每 16 路分组配置 `GpuPreprocessModule` 避免 64 条边挤爆单个模块输入轮询。
 3. **分页 / 焦点视图（O(1) 显示开销）**：
    - `MultiDisplaySink` 支持 `pageSize`（默认 `16`，即 4×4）与线程安全翻页/单路焦点切换（`NextPage()` / `PrevPage()` / `SetFocusedRoute(int)`）。
@@ -80,5 +80,5 @@
   4. 新增 `SdlDisplayWindow`（SDL3）替换 Win32 GDI OSD，支持 `--output-mode <osd|raw|both>`，完成构建、单测、Headless 实测与独立代码评审。
 - **阶段 2（32 / 64 路扩展与压测）**：
   1. `GpuBatcherModule` 支持 `routeCount > maxBatchSize` 轮转分批 + 单元测试；
-  2. `NexStreamSourceModule` 增加 `inferInterval`；`MultiDisplaySink` 增加分页/焦点视图 + SDL3 翻页/点击交互；
+  2. `NexStreamSourceModule` 集成 NexStream 0.4.0 `skipInterval`；`MultiDisplaySink` 增加分页/焦点视图 + SDL3 翻页/点击交互；
   3. `main.cpp` 放开 `--routes` 至 64、分组共享 `Preprocess`、浅环缓存，完成 32 路 / 64 路实测压测与独立代码评审。

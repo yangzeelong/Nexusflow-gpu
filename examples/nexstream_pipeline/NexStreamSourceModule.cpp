@@ -79,7 +79,7 @@ ErrorCode NexStreamSourceModule::Configure(const Config& config) {
     m_startDelayMs = config.GetValueOrDefault<int>("startDelayMs", m_startDelayMs);
     m_fallbackPlaceholderOnFailure =
         config.GetValueOrDefault<bool>("fallbackPlaceholderOnFailure", m_fallbackPlaceholderOnFailure);
-    m_inferInterval = config.GetValueOrDefault<int>("inferInterval", m_inferInterval);
+    m_skipInterval = config.GetValueOrDefault<int>("skipInterval", m_skipInterval);
 
     if (m_uri.empty()) {
         LOG_ERROR("NexStreamSourceModule '{}': empty uri", GetModuleName());
@@ -100,9 +100,9 @@ ErrorCode NexStreamSourceModule::Configure(const Config& config) {
                   GetModuleName(), m_startDelayMs);
         return ErrorCode::FAILURE;
     }
-    if (m_inferInterval < 1) {
-        LOG_ERROR("NexStreamSourceModule '{}': invalid inferInterval {} (must be >= 1)",
-                  GetModuleName(), m_inferInterval);
+    if (m_skipInterval < 1) {
+        LOG_ERROR("NexStreamSourceModule '{}': invalid skipInterval {} (must be >= 1)",
+                  GetModuleName(), m_skipInterval);
         return ErrorCode::FAILURE;
     }
     return ErrorCode::SUCCESS;
@@ -134,6 +134,7 @@ bool NexStreamSourceModule::OpenReader() {
     m_readerConfig.liveDropOldFrames = m_liveDropOldFrames;
     m_readerConfig.maxBufferedFrames = 2;
     m_readerConfig.monotonicPts = false;
+    m_readerConfig.skipInterval = m_skipInterval;
 
     auto reader = std::make_shared<nexstream::VideoReader>();
     const nexstream::Status status = reader->Open(m_uri, m_readerConfig);
@@ -227,7 +228,6 @@ ErrorCode NexStreamSourceModule::OnGpuInit() {
     m_stopping.store(false, std::memory_order_release);
     m_readerFailed.store(false, std::memory_order_release);
     m_failureFallbackLogged = false;
-    m_decodedFrameCount = 0;
     // Defer the stagger clock anchor until the first ProcessGpu() call so
     // slow Pipeline::Init() work (such as TensorRT engine loading) does not
     // consume `startDelayMs` before playback actually begins.
@@ -603,15 +603,6 @@ void NexStreamSourceModule::ProcessGpu(Message& /*inputMessage*/, GpuStream& /*s
     if (width <= 0 || height <= 0 || pitch <= 0) {
         LOG_WARN("NexStreamSourceModule '{}': invalid frame geometry {}x{} pitch={}",
                  GetModuleName(), width, height, pitch);
-        return;
-    }
-
-    ++m_decodedFrameCount;
-    if (m_inferInterval > 1 &&
-        ((m_decodedFrameCount - 1u) % static_cast<std::uint64_t>(m_inferInterval)) != 0u) {
-        // Inference frame-skip: drop without advancing m_nextFrameId or writing
-        // to m_cache so downstream frameId/cache stay contiguous (0 cache miss).
-        // Do not call ReportBlockedWaitEnded() because we consumed a queued frame.
         return;
     }
 

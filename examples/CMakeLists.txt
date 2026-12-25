@@ -40,15 +40,16 @@ if(NF_GPU_ENABLE_CUDA AND NF_GPU_ENABLE_TENSORRT)
 endif()
 
 # --- NexStream demo (optional) ---
-# Needs NexStream >= 0.3.0 installed with its CMake package. Point NEXSTREAM_ROOT
-# at the install prefix, or let the glob below pick up a local C:/Tools install.
-# When NexStream is absent the target is skipped and the rest of the build is
-# unaffected.
+# Needs NexStream >= 0.4.0 installed with its CMake package. Point NEXSTREAM_ROOT
+# at the install prefix, or let the glob below pick up the newest local C:/Tools
+# install. When NexStream is absent the target is skipped and the rest of the
+# build is unaffected.
 if(NF_GPU_ENABLE_CUDA AND NF_GPU_ENABLE_TENSORRT)
   if(DEFINED ENV{NEXSTREAM_ROOT})
     list(APPEND CMAKE_PREFIX_PATH "$ENV{NEXSTREAM_ROOT}")
   else()
     file(GLOB _nf_nexstream_dirs LIST_DIRECTORIES true "C:/Tools/NexStream-*")
+    list(SORT _nf_nexstream_dirs ORDER DESCENDING)
     foreach(_dir IN LISTS _nf_nexstream_dirs)
       if(EXISTS "${_dir}/lib/cmake/Nexstream/NexstreamConfig.cmake")
         list(APPEND CMAKE_PREFIX_PATH "${_dir}")
@@ -57,7 +58,7 @@ if(NF_GPU_ENABLE_CUDA AND NF_GPU_ENABLE_TENSORRT)
     endforeach()
   endif()
 
-  find_package(Nexstream 0.3.0 CONFIG QUIET)
+  find_package(Nexstream 0.4.0 CONFIG QUIET)
   if(Nexstream_FOUND)
     # Optional SDL3 for lightweight cross-platform display window.
     # Point SDL3_ROOT (env) or -DSDL3_DIR=<path> at the SDL3 CMake package.

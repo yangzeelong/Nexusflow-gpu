@@ -53,10 +53,10 @@ namespace demo {
 ///   the stream fails, hits a terminal read error, or reaches non-looping EOF,
 ///   emits paced placeholder black frames instead of going silent so a single
 ///   broken route does not stall a multi-route batcher.
-/// - `inferInterval` (int, default 1, must be >= 1): inference frame-skip
-///   interval. When > 1, only 1 of every `inferInterval` decoded frames is
-///   cached and forwarded downstream; skipped frames do not advance `frameId`
-///   or write to `FrameCache`.
+/// - `skipInterval` (int, default 1, must be >= 1): passed to NexStream
+///   `VideoReaderConfig::skipInterval`. Drops skipped decoded frames inside
+///   NexStream before NPP color conversion/scaling, keeping H.264/HEVC
+///   reference-frame chains intact while cutting conversion and downstream load.
 ///
 /// Why placeholder frames instead of staying silent: `GpuBatcherModule` in
 /// multi-route mode only emits a batch once *every* route has an item (the batch
@@ -111,7 +111,7 @@ private:
     bool m_loopFile = true;
     int m_startDelayMs = 0;
     bool m_fallbackPlaceholderOnFailure = false;
-    int m_inferInterval = 1;
+    int m_skipInterval = 1;
 
     std::mutex m_readerMutex;
     std::shared_ptr<nexstream::VideoReader> m_reader;
@@ -128,7 +128,6 @@ private:
     std::size_t m_maxQueueDepth = 4;
 
     std::uint64_t m_nextFrameId = 0;
-    std::uint64_t m_decodedFrameCount = 0;
     std::uint32_t m_lastEpoch = 0;
     bool m_hasEpoch = false;
 
