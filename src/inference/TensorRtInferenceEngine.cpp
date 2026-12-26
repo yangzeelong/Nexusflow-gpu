@@ -2,12 +2,15 @@
 
 #include <nexusflow/Logging.hpp>
 #include <nexusflow_gpu/core/GpuDevice.hpp>
+#include <nexusflow_gpu/core/GpuEvent.hpp>
 #include <nexusflow_gpu/core/GpuMemoryPool.hpp>
 
 #if NF_GPU_HAS_TENSORRT
 #include <NvInfer.h>
 #include <cuda_runtime.h>
 
+#include <atomic>
+#include <cassert>
 #include <fstream>
 #include <iterator>
 #include <limits>
@@ -115,6 +118,9 @@ struct TensorRtInferenceEngine::Impl {
     std::unique_ptr<nvinfer1::IExecutionContext> context;
     std::unique_ptr<GpuMemoryPool> outputPool;
     std::shared_ptr<GpuBuffer> stagingInput;
+    std::shared_ptr<GpuEvent> stagingReadyEvent;
+    cudaStream_t lastStagingStream = nullptr;
+    std::atomic<bool> inferInProgress{false};
 
     int deviceId = 0;
     int maxBatchSize = 1;
@@ -235,6 +241,8 @@ void TensorRtInferenceEngine::Unload() {
     m_impl->engine.reset();
     m_impl->runtime.reset();
     m_impl->stagingInput.reset();
+    m_impl->stagingReadyEvent.reset();
+    m_impl->lastStagingStream = nullptr;
     m_impl->outputPool.reset();
     m_impl->inputSpecs.clear();
     m_impl->outputSpecs.clear();
@@ -268,6 +276,19 @@ ErrorCode TensorRtInferenceEngine::InferAsync(const std::vector<GpuTensor>& inpu
     if (!guard.IsValid()) {
         return ErrorCode::FAILURE;
     }
+
+    // Enforce single-caller serialized execution contract on this engine's
+    // IExecutionContext and shared stagingInput buffer.
+    bool expected = false;
+    if (!m_impl->inferInProgress.compare_exchange_strong(expected, true, std::memory_order_acq_rel)) {
+        assert(false && "TensorRtInferenceEngine::InferAsync does not support concurrent calls on one instance");
+        LOG_ERROR("TensorRtInferenceEngine::InferAsync concurrent call rejected on single execution context");
+        return ErrorCode::FAILURE;
+    }
+    struct InferActiveGuard {
+        std::atomic<bool>& flag;
+        ~InferActiveGuard() { flag.store(false, std::memory_order_release); }
+    } activeGuard{m_impl->inferInProgress};
 
     // Bind input tensor(s). Supports:
     // - 1-to-1 binding when inputs.size() == inputSpecs.size()
@@ -358,15 +379,29 @@ ErrorCode TensorRtInferenceEngine::InferAsync(const std::vector<GpuTensor>& inpu
             return ErrorCode::FAILURE;
         }
 
+        if (m_impl->stagingReadyEvent && m_impl->lastStagingStream != nullptr &&
+            m_impl->lastStagingStream != rawStream) {
+            if (!stream.WaitEvent(*m_impl->stagingReadyEvent)) {
+                LOG_ERROR("TensorRtInferenceEngine failed to wait previous staging event on switched stream");
+                return ErrorCode::FAILURE;
+            }
+        }
         if (!m_impl->stagingInput || m_impl->stagingInput->SizeBytes() < totalBytes) {
             if (m_impl->stagingInput) {
                 // Ensure any previous async operations referencing the old
                 // staging buffer have completed before freeing it.
-                cudaError_t syncErr = cudaStreamSynchronize(rawStream);
-                if (syncErr != cudaSuccess) {
-                    LOG_ERROR("TensorRtInferenceEngine stream sync before staging realloc failed: {}",
-                              cudaGetErrorString(syncErr));
-                    return ErrorCode::FAILURE;
+                if (m_impl->stagingReadyEvent) {
+                    if (!m_impl->stagingReadyEvent->Synchronize()) {
+                        LOG_ERROR("TensorRtInferenceEngine staging event sync before realloc failed");
+                        return ErrorCode::FAILURE;
+                    }
+                } else {
+                    cudaError_t syncErr = cudaStreamSynchronize(rawStream);
+                    if (syncErr != cudaSuccess) {
+                        LOG_ERROR("TensorRtInferenceEngine stream sync before staging realloc failed: {}",
+                                  cudaGetErrorString(syncErr));
+                        return ErrorCode::FAILURE;
+                    }
                 }
             }
             auto newStaging = GpuBuffer::Allocate(totalBytes, m_impl->deviceId, MemoryType::kDevice);
@@ -495,6 +530,16 @@ ErrorCode TensorRtInferenceEngine::InferAsync(const std::vector<GpuTensor>& inpu
     if (!m_impl->context->enqueueV3(rawStream)) {
         LOG_ERROR("TensorRtInferenceEngine enqueueV3 failed");
         return ErrorCode::FAILURE;
+    }
+
+    if (m_impl->inputSpecs.size() == 1 && inputs.size() > 1) {
+        if (!m_impl->stagingReadyEvent) {
+            m_impl->stagingReadyEvent = GpuEvent::Create(m_impl->deviceId, false);
+        }
+        if (m_impl->stagingReadyEvent) {
+            m_impl->stagingReadyEvent->Record(stream);
+            m_impl->lastStagingStream = rawStream;
+        }
     }
 
     outputs = std::move(localOutputs);

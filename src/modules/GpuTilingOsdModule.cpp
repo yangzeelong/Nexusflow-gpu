@@ -320,6 +320,7 @@ void GpuTilingOsdModule::RenderBatch(const DetectionBatch& batch, GpuStream& str
     // Declare syncGuard AFTER retainedInputs and outCanvas so stack unwinding on
     // any exception synchronizes `stream` BEFORE releasing either buffer.
     std::vector<std::shared_ptr<GpuBuffer>> retainedInputs;
+    retainedInputs.reserve(batch.items.size());
     std::shared_ptr<GpuBuffer> outCanvas;
     StreamSyncGuard syncGuard{stream, false};
     bool blittedAny = false;
@@ -386,6 +387,11 @@ void GpuTilingOsdModule::RenderBatch(const DetectionBatch& batch, GpuStream& str
             dstH = m_tileHeight;
         }
 
+        // Retain input and arm StreamSyncGuard BEFORE launching GPU work so that
+        // any exception thrown during submission or subsequent steps always
+        // synchronizes `stream` before releasing `retainedInputs` / `outCanvas`.
+        retainedInputs.push_back(ref->buffer);
+        syncGuard.Activate();
         if (!ResizeBlitBgr24(*ref->buffer,
                              ref->width,
                              ref->height,
@@ -401,8 +407,6 @@ void GpuTilingOsdModule::RenderBatch(const DetectionBatch& batch, GpuStream& str
                              stream)) {
             throw std::runtime_error("GpuTilingOsdModule '" + GetModuleName() + "' ResizeBlitBgr24 failed");
         }
-        retainedInputs.push_back(ref->buffer);
-        syncGuard.Activate();
         blittedAny = true;
     }
 

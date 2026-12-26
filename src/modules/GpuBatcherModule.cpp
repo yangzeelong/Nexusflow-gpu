@@ -78,6 +78,7 @@ ErrorCode GpuBatcherModule::Configure(const Config& config) {
     }
     m_maxWaitMs = maxWaitMs;
     m_hasPartialWaitStart = false;
+    m_flushPending = false;
     m_roundRobinCursor = 0;
     m_routeCount = static_cast<std::size_t>(routeCount);
     m_activeRouteCount = m_routeCount;
@@ -94,6 +95,15 @@ ErrorCode GpuBatcherModule::Configure(const Config& config) {
 }
 
 bool GpuBatcherModule::GetNextIdleDeadline(std::chrono::steady_clock::time_point& outDeadline) const {
+    if (m_flushPending) {
+        const bool hasPending = (m_routeCount > 0)
+                                    ? HasAnyPendingMultiRoute()
+                                    : (!m_pendingFrames.empty() || !m_pendingTensors.empty());
+        if (hasPending) {
+            outDeadline = std::chrono::steady_clock::time_point::min();
+            return true;
+        }
+    }
     if (m_maxWaitMs <= 0 || !m_hasPartialWaitStart) {
         return false;
     }
@@ -102,17 +112,24 @@ bool GpuBatcherModule::GetNextIdleDeadline(std::chrono::steady_clock::time_point
 }
 
 void GpuBatcherModule::OnIdleTimeout() {
-    if (m_maxWaitMs <= 0) {
+    if (!m_flushPending && m_maxWaitMs <= 0) {
         return;
     }
     if (m_routeCount > 0) {
         TryEmitMultiRouteBatch(/*forcePartial=*/true);
+        if (m_flushPending && !HasAnyPendingMultiRoute()) {
+            m_flushPending = false;
+        }
         return;
     }
     if (!m_pendingFrames.empty() || !m_pendingTensors.empty()) {
         EmitPendingBatch(/*countPartial=*/true);
+        if (m_flushPending && m_pendingFrames.empty() && m_pendingTensors.empty()) {
+            m_flushPending = false;
+        }
     } else {
         m_hasPartialWaitStart = false;
+        m_flushPending = false;
     }
 }
 
@@ -140,6 +157,7 @@ ErrorCode GpuBatcherModule::OnGpuDeInit() {
     m_routeEos.assign(m_routeCount, false);
     m_activeRouteCount = m_routeCount;
     m_hasPartialWaitStart = false;
+    m_flushPending = false;
     m_roundRobinCursor = 0;
     return ErrorCode::SUCCESS;
 }
@@ -181,6 +199,9 @@ void GpuBatcherModule::ProcessGpu(Message& inputMessage, GpuStream& /*stream*/) 
     if (inputMessage.HasType<GpuFlushSignal>() || inputMessage.HasType<GpuEosSignal>()) {
         if (!m_pendingFrames.empty() || !m_pendingTensors.empty()) {
             EmitPendingBatch(true);
+            // If both frames and tensors were buffered (or > maxBatchSize items),
+            // keep draining via immediate OnIdleTimeout() (ADR-0004: 1 Broadcast/call).
+            m_flushPending = (!m_pendingFrames.empty() || !m_pendingTensors.empty());
         }
         return;
     }
@@ -239,9 +260,11 @@ void GpuBatcherModule::ProcessMultiRoute(Message& inputMessage) {
     }
 
     if (inputMessage.HasType<GpuFlushSignal>()) {
-        // ADR-001: GpuFlushSignal unconditionally flushes any non-empty buffered
-        // subset regardless of maxWaitMs (and emits nothing when empty).
+        // ADR-001: GpuFlushSignal unconditionally flushes all buffered subsets
+        // regardless of maxWaitMs. Emit one batch now (ADR-0004) and schedule
+        // immediate idle-drain turns until every buffered tensor & frame is empty.
         TryEmitMultiRouteBatch(/*forcePartial=*/true);
+        m_flushPending = HasAnyPendingMultiRoute();
         return;
     }
 
@@ -253,7 +276,11 @@ void GpuBatcherModule::ProcessMultiRoute(Message& inputMessage) {
                 --m_activeRouteCount;
             }
         }
-        TryEmitMultiRouteBatch(/*forcePartial=*/(m_activeRouteCount == 0));
+        const bool allRoutesEnded = (m_activeRouteCount == 0);
+        TryEmitMultiRouteBatch(/*forcePartial=*/allRoutesEnded);
+        if (allRoutesEnded) {
+            m_flushPending = HasAnyPendingMultiRoute();
+        }
         return;
     }
 

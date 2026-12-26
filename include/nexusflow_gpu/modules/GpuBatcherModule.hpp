@@ -127,6 +127,7 @@ private:
     std::size_t m_roundRobinCursor = 0;
     int m_maxWaitMs = 0;
     bool m_hasPartialWaitStart = false;
+    bool m_flushPending = false;
     std::chrono::steady_clock::time_point m_partialWaitStart;
     std::vector<std::deque<GpuFrame>> m_routeFrames;
     std::vector<std::deque<GpuTensor>> m_routeTensors;

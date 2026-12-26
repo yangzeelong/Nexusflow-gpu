@@ -845,4 +845,58 @@ TEST(GpuWave1ContractTest, GpuPosePostprocessRejectsGpuBatchAndCountsMetric) {
     ASSERT_EQ(ErrorCode::SUCCESS, pipeline->DeInit());
 }
 
+// -----------------------------------------------------------------------------
+// 6. Mixed kError + kPending completion events on one pooled buffer: must stay
+//    in retiringQueue until kPending finishes, then poison & never reuse.
+// -----------------------------------------------------------------------------
+TEST(GpuWave1ContractTest, MemoryPoolMixedErrorAndPendingWaitsBeforePoison) {
+    if (GpuDevice::GetDeviceCount() == 0) {
+        GTEST_SKIP() << "No GPU device available on this host";
+    }
+
+    GpuMemoryPool pool(0, 0);
+    auto errEv = GpuEvent::Create(0, false);
+    auto pendingEv = GpuEvent::Create(0, false);
+    ASSERT_NE(nullptr, errEv);
+    ASSERT_NE(nullptr, pendingEv);
+    errEv->SetTestStatusOverride(true, GpuEventStatus::kError);
+    pendingEv->SetTestStatusOverride(true, GpuEventStatus::kPending);
+
+    {
+        auto buf = pool.Acquire(512, MemoryType::kDevice);
+        ASSERT_NE(nullptr, buf);
+        // Attach kError FIRST, kPending SECOND to catch early-return bugs.
+        buf->AttachCompletionEvent(errEv);
+        buf->AttachCompletionEvent(pendingEv);
+    }
+
+    // While pendingEv is still kPending, buffer MUST remain retiring (NOT freed/poisoned).
+    {
+        auto stats = pool.GetStats();
+        EXPECT_EQ(1u, stats.retiringBuffers);
+        EXPECT_EQ(0u, stats.poisonedBuffersTotal);
+        EXPECT_EQ(0u, stats.cachedBuffers);
+    }
+
+    // Reap via Acquire while pendingEv is still kPending: still must stay retiring.
+    auto other = pool.Acquire(512, MemoryType::kDevice);
+    ASSERT_NE(nullptr, other);
+    {
+        auto stats = pool.GetStats();
+        EXPECT_EQ(1u, stats.retiringBuffers);
+        EXPECT_EQ(0u, stats.poisonedBuffersTotal);
+    }
+    other.reset();
+
+    // Once pendingEv completes, Reap/Trim must poison the buffer (never recycle it).
+    pendingEv->SetTestStatusOverride(true, GpuEventStatus::kReady);
+    pool.Trim();
+    {
+        auto stats = pool.GetStats();
+        EXPECT_EQ(0u, stats.retiringBuffers);
+        EXPECT_EQ(1u, stats.poisonedBuffersTotal);
+        EXPECT_EQ(0u, stats.cachedBuffers);
+    }
+}
+
 } // namespace

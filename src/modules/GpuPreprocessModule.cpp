@@ -188,6 +188,7 @@ void GpuPreprocessModule::ProcessGpu(Message& inputMessage, GpuStream& stream) {
 
     const FrameStamp stamp = frame.EffectiveStamp();
     auto readyEvent = RecordOutputReady();
+    outBuf->AttachCompletionEvent(readyEvent);
     RetainInputUntil(frame.buffer, readyEvent);
 
     GpuTensor tensor;

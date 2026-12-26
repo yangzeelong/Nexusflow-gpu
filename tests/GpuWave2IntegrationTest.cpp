@@ -554,3 +554,90 @@ TEST(GpuWave2IntegrationTest, MultiRouteSingleRouteEosAndUnconditionalFlush) {
     EXPECT_EQ(0u, batches[1].items[0].routeId);
     EXPECT_EQ(11u, batches[1].items[0].stamp.key.frameIndex);
 }
+
+// -----------------------------------------------------------------------------
+// 5. GpuBatcherModule with maxWaitMs==0 fully drains mixed tensor/frame,
+//    single-route multi-item, and uneven multi-route buffers on Flush & EOS.
+// -----------------------------------------------------------------------------
+TEST(GpuWave2IntegrationTest, GpuBatcherMaxWaitZeroDrainsMixedAndUnevenQueuesOnFlushAndEos) {
+    if (GpuDevice::GetDeviceCount() == 0) {
+        GTEST_SKIP() << "No GPU device available on this host";
+    }
+
+    auto src = std::make_shared<Wave2PassiveSource>("src");
+    auto batcher = std::make_shared<GpuBatcherModule>("batcher", 2);
+    Config cfg;
+    cfg.Add("maxBatchSize", 2);
+    cfg.Add("routeCount", 3);
+    cfg.Add("maxWaitMs", 0);
+    ASSERT_EQ(ErrorCode::SUCCESS, batcher->Configure(cfg));
+    auto sink = std::make_shared<Wave2BatchCollectorSink>("sink");
+
+    PipelineBuilder builder;
+    builder.AddModules(src, batcher, sink).Connect(src, batcher).Connect(batcher, sink);
+    auto pipeline = builder.Build(32);
+    ASSERT_NE(nullptr, pipeline);
+    ASSERT_EQ(ErrorCode::SUCCESS, pipeline->Init());
+    ASSERT_EQ(ErrorCode::SUCCESS, pipeline->Start());
+
+    // Push uneven items on route 0 (2 tensors + 1 frame) while routes 1 & 2 are idle,
+    // so targetBatch=2 is never met on arrival and maxWaitMs==0 has no timeout.
+    ASSERT_EQ(PushResult::kOk, pipeline->Push("src", MakeMessage(MakeDummyTensor(0u, 100u))));
+    ASSERT_EQ(PushResult::kOk, pipeline->Push("src", MakeMessage(MakeDummyTensor(0u, 101u))));
+
+    GpuFrame dummyFrame;
+    dummyFrame.streamId = 0u;
+    dummyFrame.frameId = 200u;
+    dummyFrame.stamp.key = {0u, 1u, 200u};
+    dummyFrame.width = 4;
+    dummyFrame.height = 4;
+    dummyFrame.pitch = 12;
+    dummyFrame.format = PixelFormat::kBGR8;
+    dummyFrame.buffer = GpuBuffer::Allocate(48, 0, MemoryType::kDevice);
+    ASSERT_NE(nullptr, dummyFrame.buffer);
+    ASSERT_EQ(PushResult::kOk, pipeline->Push("src", MakeMessage(dummyFrame)));
+
+    // Single GpuFlushSignal must drain ALL 3 batches (tensor #1, tensor #2, frame #1)
+    // via ADR-0004-compliant immediate OnIdleTimeout() turns even with maxWaitMs==0.
+    ASSERT_EQ(PushResult::kOk, pipeline->Push("src", MakeMessage(GpuFlushSignal{1u})));
+    ASSERT_TRUE(sink->WaitForCount(3u, std::chrono::milliseconds(1500)));
+
+    // Now push uneven multi-route items (route 0: 2 tensors, route 1: 1 tensor) and
+    // send EOS for all 3 routes -> must drain every remaining item to zero.
+    ASSERT_EQ(PushResult::kOk, pipeline->Push("src", MakeMessage(MakeDummyTensor(0u, 300u))));
+    ASSERT_EQ(PushResult::kOk, pipeline->Push("src", MakeMessage(MakeDummyTensor(0u, 301u))));
+    ASSERT_EQ(PushResult::kOk, pipeline->Push("src", MakeMessage(MakeDummyTensor(1u, 302u))));
+    // Route 0 + Route 1 already reached targetBatch=2 on arrival -> emits batch #4 (2 items).
+    // Route 0 still has 1 leftover tensor (301). Send EOS on all 3 routes -> drains batch #5.
+    ASSERT_EQ(PushResult::kOk, pipeline->Push("src", MakeMessage(GpuEosSignal{0u})));
+    ASSERT_EQ(PushResult::kOk, pipeline->Push("src", MakeMessage(GpuEosSignal{1u})));
+    ASSERT_EQ(PushResult::kOk, pipeline->Push("src", MakeMessage(GpuEosSignal{2u})));
+    ASSERT_TRUE(sink->WaitForCount(5u, std::chrono::milliseconds(1500)));
+
+    ASSERT_EQ(ErrorCode::SUCCESS, pipeline->Stop());
+    auto ctx = pipeline->GetContext();
+    ASSERT_NE(nullptr, ctx);
+    ASSERT_EQ(ErrorCode::SUCCESS, pipeline->DeInit());
+
+    // Nothing left abandoned on stop.
+    CounterSnapshot abandoned;
+    if (ctx->GetMetrics().GetCounter("batcher.abandonedOnStopTotal", abandoned)) {
+        EXPECT_EQ(0u, abandoned.total);
+    }
+
+    const auto batches = sink->Batches();
+    ASSERT_EQ(5u, batches.size());
+    std::size_t totalTensors = 0;
+    std::size_t totalFrames = 0;
+    for (const auto& b : batches) {
+        for (const auto& item : b.items) {
+            if (item.IsTensor()) {
+                ++totalTensors;
+            } else {
+                ++totalFrames;
+            }
+        }
+    }
+    EXPECT_EQ(5u, totalTensors);
+    EXPECT_EQ(1u, totalFrames);
+}

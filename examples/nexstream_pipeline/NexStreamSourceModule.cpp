@@ -175,6 +175,12 @@ bool NexStreamSourceModule::OpenReader() {
         return false;
     }
 
+    // Advance source-owned monotonic epoch base on every successful OpenReader()
+    // so reopening a fresh VideoReader (whose internal epoch starts at 0) never
+    // collides with earlier real frames, and real frames always occupy epoch >= 1
+    // (reserving epoch == 0 exclusively for placeholder frames).
+    m_openEpochBase.fetch_add(1, std::memory_order_acq_rel);
+
     const auto infoRes = reader->GetStreamInfo();
     if (infoRes.isOk()) {
         LOG_INFO("NexStreamSourceModule '{}': opened '{}' ({}x{}, codec={})",
@@ -304,11 +310,14 @@ void NexStreamSourceModule::EmitPlaceholderFrame() {
     }
 
     auto readyEvent = RecordOutputReady();
-    // ADR-001: offline placeholder frames never consume real stream frameIndex.
+    // ADR-001: offline placeholder frames occupy reserved epoch 0 (real decoded
+    // frames always have epoch >= 1 via m_openEpochBase) with monotonic
+    // placeholder frameIndex so placeholder FrameKeys never collide with real
+    // frames or with each other.
     FrameStamp stamp;
     stamp.key.sourceId = static_cast<std::uint32_t>(m_streamId);
     stamp.key.epoch = 0;
-    stamp.key.frameIndex = 0;
+    stamp.key.frameIndex = m_placeholderFrames;
     stamp.ptsUs = 0;
 
     auto record = std::make_shared<FrameRecord>();
@@ -731,7 +740,8 @@ void NexStreamSourceModule::ProcessGpu(Message& /*inputMessage*/, GpuStream& str
         return;
     }
 
-    const std::uint32_t epoch = held.StreamEpoch();
+    const std::uint64_t epochBase = m_openEpochBase.load(std::memory_order_acquire);
+    const std::uint64_t epoch = (epochBase > 0 ? epochBase : 1ull) + static_cast<std::uint64_t>(held.StreamEpoch());
     if (m_hasEpoch && epoch != m_lastEpoch) {
         LOG_INFO("NexStreamSourceModule '{}': stream epoch changed {} -> {}",
                  GetModuleName(), m_lastEpoch, epoch);
@@ -741,7 +751,7 @@ void NexStreamSourceModule::ProcessGpu(Message& /*inputMessage*/, GpuStream& str
 
     FrameStamp stamp;
     stamp.key.sourceId = static_cast<std::uint32_t>(m_streamId);
-    stamp.key.epoch = static_cast<std::uint64_t>(epoch);
+    stamp.key.epoch = epoch;
     stamp.key.frameIndex = held.FrameIndex();
     stamp.ptsUs = PtsToMicroseconds(held);
     const nexstream::Rational tb = held.TimeBase();

@@ -5,6 +5,7 @@
 #include <nexusflow/PipelineContext.hpp>
 
 #include <algorithm>
+#include <cmath>
 #include <limits>
 #include <utility>
 
@@ -18,7 +19,22 @@ void ByteTracker::Reset() {
     m_nextId = 1;
 }
 
+namespace {
+
+bool IsValidDetection(const Detection& d) {
+    return std::isfinite(d.score) && d.score >= 0.0f &&
+           std::isfinite(d.box.x1) && std::isfinite(d.box.y1) &&
+           std::isfinite(d.box.x2) && std::isfinite(d.box.y2) &&
+           d.box.x2 > d.box.x1 && d.box.y2 > d.box.y1;
+}
+
+} // namespace
+
 float ByteTracker::IoU(const BoundingBox& a, const BoundingBox& b) {
+    if (!std::isfinite(a.x1) || !std::isfinite(a.y1) || !std::isfinite(a.x2) || !std::isfinite(a.y2) ||
+        !std::isfinite(b.x1) || !std::isfinite(b.y1) || !std::isfinite(b.x2) || !std::isfinite(b.y2)) {
+        return 0.0f;
+    }
     const float x1 = std::max(a.x1, b.x1);
     const float y1 = std::max(a.y1, b.y1);
     const float x2 = std::min(a.x2, b.x2);
@@ -84,9 +100,12 @@ std::vector<int> ByteTracker::Update(const std::vector<Detection>& detections) {
     const std::size_t count = detections.size();
     std::vector<int> trackIds(count, -1);
 
-    std::vector<std::size_t> order(count);
+    std::vector<std::size_t> order;
+    order.reserve(count);
     for (std::size_t i = 0; i < count; ++i) {
-        order[i] = i;
+        if (IsValidDetection(detections[i])) {
+            order.push_back(i);
+        }
     }
     std::stable_sort(order.begin(), order.end(),
                      [&detections](std::size_t a, std::size_t b) {
@@ -101,7 +120,7 @@ std::vector<int> ByteTracker::Update(const std::vector<Detection>& detections) {
     MatchStage(detections, order, m_params.lowThreshold, m_params.highThreshold,
                trackMatched, trackIds);
 
-    for (std::size_t k = 0; k < count; ++k) {
+    for (std::size_t k = 0; k < order.size(); ++k) {
         const std::size_t di = order[k];
         if (detections[di].score < m_params.highThreshold || trackIds[di] >= 0) {
             continue;

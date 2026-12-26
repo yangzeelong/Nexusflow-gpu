@@ -306,9 +306,17 @@ void GpuStructuredOutputModule::EmitRouteDetections(std::uint32_t routeId,
         cb = m_callback;
     }
 
-    // Honor GpuModuleBase completion contract when pixels may be read by callback.
+    // Honor GpuModuleBase completion contract AND establish a strict CPU-side
+    // happens-before barrier before invoking the user callback: RequireInputReady()
+    // validates event status and orders GPU work on our stream, while
+    // Synchronize() guarantees upstream async GPU writes are visible to CPU
+    // reads performed inside `cb(result)`.
     if (cb && ref->readyEvent) {
         RequireInputReady(ref->readyEvent);
+        if (!ref->readyEvent->Synchronize()) {
+            throw std::runtime_error("GpuStructuredOutputModule '" + GetModuleName() +
+                                     "' failed to synchronize input readyEvent before CPU callback");
+        }
     }
 
     const int srcWidth = ref->width;

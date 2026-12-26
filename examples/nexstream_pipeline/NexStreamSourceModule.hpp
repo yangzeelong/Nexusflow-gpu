@@ -134,7 +134,8 @@ private:
     std::size_t m_maxQueueDepth = 2;
 
     std::uint64_t m_nextFrameId = 0;
-    std::uint32_t m_lastEpoch = 0;
+    std::atomic<std::uint64_t> m_openEpochBase{0};
+    std::uint64_t m_lastEpoch = 0;
     bool m_hasEpoch = false;
 
     // Start-delay and failure-fallback state. Only the worker thread touches

@@ -92,19 +92,25 @@ void FreeRaw(void* ptr, int deviceId, MemoryType type) {
 
 GpuEventStatus EvaluateCompletionEvents(const std::vector<std::shared_ptr<GpuEvent>>& events) {
     bool hasPending = false;
+    bool hasError = false;
     for (std::size_t i = 0; i < events.size(); ++i) {
         if (!events[i]) {
             continue;
         }
         const GpuEventStatus status = events[i]->QueryStatus();
-        if (status == GpuEventStatus::kError) {
-            return GpuEventStatus::kError;
-        }
         if (status == GpuEventStatus::kPending) {
             hasPending = true;
+        } else if (status == GpuEventStatus::kError) {
+            hasError = true;
         }
     }
-    return hasPending ? GpuEventStatus::kPending : GpuEventStatus::kReady;
+    // Never poison/free a retiring buffer while another event attached to the
+    // same buffer is still pending on the GPU. Wait until all pending events
+    // settle, then poison on error or recycle when all are ready.
+    if (hasPending) {
+        return GpuEventStatus::kPending;
+    }
+    return hasError ? GpuEventStatus::kError : GpuEventStatus::kReady;
 }
 
 void SynchronizePendingEvents(const std::vector<std::shared_ptr<GpuEvent>>& events) {

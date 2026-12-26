@@ -112,6 +112,11 @@ void GpuInferModule::ProcessGpu(Message& inputMessage, GpuStream& stream) {
 
         auto readyEvent = RecordOutputReady();
         RetainInputUntil(inTensor.buffer, readyEvent);
+        for (std::size_t i = 0; i < outputs.size(); ++i) {
+            if (outputs[i].buffer) {
+                outputs[i].buffer->AttachCompletionEvent(readyEvent);
+            }
+        }
 
         if (outputs.size() == 1) {
             outputs[0].stamp = inStamp;
@@ -183,6 +188,11 @@ void GpuInferModule::ProcessGpu(Message& inputMessage, GpuStream& stream) {
         auto readyEvent = RecordOutputReady();
         for (std::size_t i = 0; i < inputTensors.size(); ++i) {
             RetainInputUntil(inputTensors[i].buffer, readyEvent);
+        }
+        for (std::size_t i = 0; i < outputs.size(); ++i) {
+            if (outputs[i].buffer) {
+                outputs[i].buffer->AttachCompletionEvent(readyEvent);
+            }
         }
 
         GpuBatch outBatch;

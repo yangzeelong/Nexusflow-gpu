@@ -30,6 +30,16 @@ public:
 
     /// Enqueues one inference pass on @p stream.
     ///
+    /// Threading / stream contract:
+    /// - A single `TensorRtInferenceEngine` instance owns one `nvinfer1::IExecutionContext`
+    ///   and one internal batched `stagingInput` buffer. Concurrent `InferAsync()`
+    ///   calls on the same instance are prohibited and rejected at runtime (and
+    ///   asserted in Debug builds).
+    /// - Serialized calls on the same CUDA stream are pipelined asynchronously;
+    ///   if a subsequent serialized call switches to a different CUDA stream,
+    ///   the engine inserts a GPU stream-wait on the previous staging completion
+    ///   event before reusing `stagingInput`.
+    ///
     /// Accepted input layouts:
     /// - 1-to-1: `inputs.size() == GetInputSpecs().size()`, each tensor bound directly.
     /// - Batched packing: one engine input and `inputs.size() > 1`; every item is

@@ -9,6 +9,7 @@
 #include <nexusflow_gpu/core/GpuBuffer.hpp>
 #include <nexusflow_gpu/core/GpuDevice.hpp>
 #include <nexusflow_gpu/core/GpuEvent.hpp>
+#include <nexusflow_gpu/core/GpuStream.hpp>
 #include <nexusflow_gpu/modules/ByteTrackModule.hpp>
 #include <nexusflow_gpu/modules/GpuModuleSchema.hpp>
 #include <nexusflow_gpu/modules/GpuStructuredOutputModule.hpp>
@@ -23,6 +24,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <fstream>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -402,4 +404,139 @@ TEST(GpuWave3M1ModulesTest, GpuTilingOsdCompositesFromFrameRefAndBroadcastsGpuFr
     EXPECT_EQ(PixelFormat::kBGR8, frames[0].format);
     EXPECT_NE(nullptr, frames[0].readyEvent);
     EXPECT_EQ(2u, tiler->GetTotalRenderedFrames());
+}
+
+// -----------------------------------------------------------------------------
+// 5. GpuStructuredOutputModule CPU callback strictly synchronizes async GPU
+//    writes on a separate CUDA stream before invoking the callback.
+// -----------------------------------------------------------------------------
+TEST(GpuWave3M1ModulesTest, StructuredOutputCallbackSynchronizesAsyncGpuWriteBeforeCpuRead) {
+    if (GpuDevice::GetDeviceCount() == 0) {
+        GTEST_SKIP() << "No GPU device available on this host";
+    }
+
+    auto src = std::make_shared<M1PassiveSource>("src");
+    auto outMod = std::make_shared<GpuStructuredOutputModule>("structured_sync");
+    Config cfg;
+    cfg.Add("routeCount", 1);
+    cfg.Add("modelWidth", 64);
+    cfg.Add("modelHeight", 64);
+    ASSERT_EQ(ErrorCode::SUCCESS, outMod->Configure(cfg));
+
+    constexpr int kW = 256;
+    constexpr int kH = 256;
+    constexpr std::size_t kBytes = static_cast<std::size_t>(kW) * static_cast<std::size_t>(kH) * 3u;
+    constexpr std::uint8_t kSentinel = 0x5Au;
+
+    std::atomic<bool> callbackRan{false};
+    std::atomic<bool> eventWasReady{false};
+    std::atomic<bool> pixelsMatched{false};
+    std::mutex cbMu;
+    std::condition_variable cbCv;
+
+    outMod->SetCallback([&](const StructuredFrameResult& res) {
+        bool ready = (res.frameRef && res.frameRef->readyEvent &&
+                      res.frameRef->readyEvent->QueryStatus() == GpuEventStatus::kReady);
+        bool matched = false;
+        if (res.frameRef && res.frameRef->buffer) {
+            std::vector<std::uint8_t> host(kBytes, 0);
+            if (res.frameRef->buffer->CopyToHost(host.data(), kBytes)) {
+                matched = (host.front() == kSentinel && host[kBytes / 2] == kSentinel && host.back() == kSentinel);
+            }
+        }
+        eventWasReady.store(ready, std::memory_order_release);
+        pixelsMatched.store(matched, std::memory_order_release);
+        {
+            std::lock_guard<std::mutex> lk(cbMu);
+            callbackRan.store(true, std::memory_order_release);
+        }
+        cbCv.notify_all();
+    });
+
+    PipelineBuilder builder;
+    builder.AddModules(src, outMod).Connect(src, outMod);
+    auto pipeline = builder.Build(8);
+    ASSERT_NE(nullptr, pipeline);
+    ASSERT_EQ(ErrorCode::SUCCESS, pipeline->Init());
+    ASSERT_EQ(ErrorCode::SUCCESS, pipeline->Start());
+
+    // Producer writes asynchronously on its own independent CUDA stream and
+    // records readyEvent without host-synchronizing before pushing to pipeline.
+    auto producerStream = GpuStream::Create(0);
+    ASSERT_NE(nullptr, producerStream);
+    auto devBuf = GpuBuffer::Allocate(kBytes, 0, MemoryType::kDevice);
+    ASSERT_NE(nullptr, devBuf);
+    std::vector<std::uint8_t> pinnedData(kBytes, kSentinel);
+    ASSERT_TRUE(devBuf->CopyFromHost(pinnedData.data(), kBytes, producerStream.get()));
+    auto readyEv = GpuEvent::Create(0, false);
+    ASSERT_NE(nullptr, readyEv);
+    ASSERT_TRUE(readyEv->Record(*producerStream));
+
+    auto rec = std::make_shared<FrameRecord>();
+    rec->stamp.key = {0u, 1u, 7u};
+    rec->buffer = devBuf;
+    rec->readyEvent = readyEv;
+    rec->width = kW;
+    rec->height = kH;
+    rec->pitch = kW * 3;
+    rec->format = PixelFormat::kBGR8;
+
+    FrameDetections fd;
+    fd.streamId = 0;
+    fd.frameId = 7;
+    fd.stamp = rec->stamp;
+    fd.frameRef = rec;
+    ASSERT_EQ(PushResult::kOk, pipeline->Push("src", MakeMessage(std::move(fd))));
+
+    {
+        std::unique_lock<std::mutex> lk(cbMu);
+        ASSERT_TRUE(cbCv.wait_for(lk, std::chrono::milliseconds(2000), [&]() {
+            return callbackRan.load(std::memory_order_acquire);
+        }));
+    }
+
+    ASSERT_EQ(ErrorCode::SUCCESS, pipeline->Stop());
+    ASSERT_EQ(ErrorCode::SUCCESS, pipeline->DeInit());
+
+    EXPECT_TRUE(eventWasReady.load(std::memory_order_acquire));
+    EXPECT_TRUE(pixelsMatched.load(std::memory_order_acquire));
+}
+
+// -----------------------------------------------------------------------------
+// 6. ByteTracker rejects NaN/Inf/inverted boxes without polluting or hijacking
+//    existing valid tracks.
+// -----------------------------------------------------------------------------
+TEST(GpuWave3M1ModulesTest, ByteTrackerRejectsNanInfAndInvalidBoxesWithoutPollutingTracks) {
+    ByteTracker tracker;
+
+    Detection valid;
+    valid.box = {10.0f, 20.0f, 50.0f, 60.0f};
+    valid.classId = 0;
+    valid.score = 0.9f;
+
+    const auto ids1 = tracker.Update({valid});
+    ASSERT_EQ(1u, ids1.size());
+    ASSERT_GT(ids1[0], 0);
+    const int expectedTrackId = ids1[0];
+
+    Detection nanBox = valid;
+    nanBox.box.x1 = std::numeric_limits<float>::quiet_NaN();
+    Detection infScore = valid;
+    infScore.score = std::numeric_limits<float>::infinity();
+    Detection inverted = valid;
+    inverted.box.x2 = 5.0f; // x2 < x1
+
+    // Feed invalid detections alongside the valid one: invalid ones get -1,
+    // valid one keeps its track ID without being hijacked.
+    const auto ids2 = tracker.Update({nanBox, infScore, inverted, valid});
+    ASSERT_EQ(4u, ids2.size());
+    EXPECT_EQ(-1, ids2[0]);
+    EXPECT_EQ(-1, ids2[1]);
+    EXPECT_EQ(-1, ids2[2]);
+    EXPECT_EQ(expectedTrackId, ids2[3]);
+
+    // Third update with only valid detection must still match the same track ID.
+    const auto ids3 = tracker.Update({valid});
+    ASSERT_EQ(1u, ids3.size());
+    EXPECT_EQ(expectedTrackId, ids3[0]);
 }
