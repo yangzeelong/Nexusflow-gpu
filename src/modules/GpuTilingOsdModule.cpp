@@ -317,9 +317,10 @@ void GpuTilingOsdModule::RenderBatch(const DetectionBatch& batch, GpuStream& str
     const std::size_t pageStart = static_cast<std::size_t>(currentPage) * m_pageSize;
     const std::size_t pageEnd = std::min(pageStart + m_pageSize, m_routeCount);
 
-    // Declare syncGuard AFTER retainedInputs so stack unwinding on any exception
-    // synchronizes `stream` BEFORE releasing `retainedInputs`, preventing async GPU UAF.
+    // Declare syncGuard AFTER retainedInputs and outCanvas so stack unwinding on
+    // any exception synchronizes `stream` BEFORE releasing either buffer.
     std::vector<std::shared_ptr<GpuBuffer>> retainedInputs;
+    std::shared_ptr<GpuBuffer> outCanvas;
     StreamSyncGuard syncGuard{stream, false};
     bool blittedAny = false;
 
@@ -411,7 +412,7 @@ void GpuTilingOsdModule::RenderBatch(const DetectionBatch& batch, GpuStream& str
 
     // Acquire a fresh pooled output canvas per frame so downstream async readers
     // never race with the next frame's CopyFrom / OSD render (ADR-001).
-    auto outCanvas = m_outputPool->Acquire(m_canvasBytes, MemoryType::kDevice);
+    outCanvas = m_outputPool->Acquire(m_canvasBytes, MemoryType::kDevice);
     if (!outCanvas || !outCanvas->IsValid()) {
         throw std::runtime_error("GpuTilingOsdModule '" + GetModuleName() + "' failed to acquire output canvas");
     }
@@ -516,18 +517,6 @@ void GpuTilingOsdModule::RenderBatch(const DetectionBatch& batch, GpuStream& str
         ctx->GetMetrics().IncrementCounter(m_metricRenderedTotal, 1);
     }
 }
-
-struct StreamSyncGuard {
-    GpuStream& stream;
-    bool active = false;
-    ~StreamSyncGuard() {
-        if (active) {
-            stream.Synchronize();
-        }
-    }
-    void Activate() { active = true; }
-    void Dismiss() { active = false; }
-};
 
 } // namespace gpu
 } // namespace nexusflow
