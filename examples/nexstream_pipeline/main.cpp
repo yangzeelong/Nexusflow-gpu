@@ -302,6 +302,16 @@ void PrintRunSummary(const std::shared_ptr<PipelineContext>& ctx,
         LOG_INFO("Summary (GpuStructuredOutputModule): emittedFrames={}",
                  handles.structuredModule->GetTotalEmittedFrames());
     }
+    std::uint64_t totalPlaceholders = 0;
+    for (const auto& source : handles.sources) {
+        if (source) {
+            totalPlaceholders += source->GetPlaceholderFrameCount();
+        }
+    }
+    if (totalPlaceholders > 0) {
+        LOG_WARN("Summary: {} placeholder frame(s) were emitted across {} source(s)",
+                 totalPlaceholders, handles.sources.size());
+    }
 
     if (!ctx) {
         std::fflush(stdout);
@@ -888,6 +898,29 @@ int main(int argc, char** argv) {
     int tileWidth = width;
     int tileHeight = height;
     ComputeTileSize(visibleCells, width, height, tileWidth, tileHeight);
+
+    // Fail fast on missing local media files so benchmarks never silently fall
+    // back to zero-decode placeholder frames.
+    auto checkLocalUri = [](const std::string& path) -> bool {
+        if (path.find("://") != std::string::npos) {
+            return true;
+        }
+        std::ifstream f(path, std::ios::binary);
+        return f.good();
+    };
+    if (routes == 1) {
+        if (!checkLocalUri(uri)) {
+            LOG_ERROR("Input media file does not exist or cannot be opened: '{}'", uri);
+            return 1;
+        }
+    } else {
+        for (const auto& u : uris) {
+            if (!checkLocalUri(u)) {
+                LOG_ERROR("Input media file does not exist or cannot be opened: '{}'", u);
+                return 1;
+            }
+        }
+    }
 
     RegisterBuiltinGpuModules();
 

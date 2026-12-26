@@ -87,6 +87,9 @@ public:
     const std::string& GetUri() const { return m_uri; }
     std::size_t GetMaxInFlightFrames() const { return m_maxInFlightFrames; }
     std::size_t GetInFlightFrames() const;
+    std::uint64_t GetPlaceholderFrameCount() const {
+        return m_placeholderFrames.load(std::memory_order_relaxed);
+    }
 
 protected:
     ErrorCode OnGpuInit() override;
@@ -123,6 +126,7 @@ private:
     std::shared_ptr<nexstream::VideoReader> m_reader;
     nexstream::VideoReaderConfig m_readerConfig;
     std::thread m_readerThread;
+    bool m_readerStarted = false;
     std::atomic<bool> m_stopping{false};
     std::atomic<bool> m_readerFailed{false};
     std::mutex m_stopMutex;
@@ -153,7 +157,7 @@ private:
     std::shared_ptr<GpuBuffer> m_placeholderBuffer;
     int m_placeholderWidth = 0;
     int m_placeholderHeight = 0;
-    std::uint64_t m_placeholderFrames = 0;
+    std::atomic<std::uint64_t> m_placeholderFrames{0};
 };
 
 } // namespace demo

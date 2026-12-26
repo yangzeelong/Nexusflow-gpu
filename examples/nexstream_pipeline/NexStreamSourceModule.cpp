@@ -23,6 +23,22 @@ namespace {
 /// without an output, so the worker's own idle backoff (sourceIdleMs, 1 ms) plus
 /// the OS timer granularity add to the interval.
 constexpr int kPlaceholderIntervalMs = 33;
+constexpr std::size_t kMaxConcurrentOpens = 4u;
+
+/// Process-wide semaphore limiting how many NVDEC/FFmpeg VideoReader::Open()
+/// calls execute simultaneously. Opening 64 1080p hardware decoders at once
+/// can contend on the CUDA driver lock / NVDEC session pool and intermittently
+/// stall startup; bounding concurrency to 4 keeps 64-route startup deterministic.
+struct ReaderOpenGate {
+    std::mutex mutex;
+    std::condition_variable cv;
+    std::size_t active = 0;
+};
+
+ReaderOpenGate& GetReaderOpenGate() {
+    static ReaderOpenGate gate;
+    return gate;
+}
 
 /// Fallback placeholder geometry when `outputWidth`/`outputHeight` are 0 (native
 /// size), which is only known after the reader has opened the stream.
@@ -152,7 +168,34 @@ bool NexStreamSourceModule::OpenReader() {
     m_readerConfig.skipInterval = m_skipInterval;
 
     auto reader = std::make_shared<nexstream::VideoReader>();
-    const nexstream::Status status = reader->Open(m_uri, m_readerConfig);
+    nexstream::Status status = nexstream::Status::Ok();
+    {
+        auto& gate = GetReaderOpenGate();
+        std::unique_lock<std::mutex> gateLock(gate.mutex);
+        while (gate.active >= kMaxConcurrentOpens && !m_stopping.load(std::memory_order_acquire)) {
+            gate.cv.wait_for(gateLock, std::chrono::milliseconds(50));
+        }
+        if (m_stopping.load(std::memory_order_acquire)) {
+            return false;
+        }
+        ++gate.active;
+        gateLock.unlock();
+
+        struct GateReleaseGuard {
+            ReaderOpenGate& g;
+            ~GateReleaseGuard() {
+                {
+                    std::lock_guard<std::mutex> lk(g.mutex);
+                    if (g.active > 0) {
+                        --g.active;
+                    }
+                }
+                g.cv.notify_one();
+            }
+        } releaseGuard{gate};
+
+        status = reader->Open(m_uri, m_readerConfig);
+    }
     if (status.isErr()) {
         LOG_ERROR("NexStreamSourceModule '{}': failed to open '{}': {}",
                   GetModuleName(), m_uri, status.error().ToString());
@@ -264,7 +307,8 @@ ErrorCode NexStreamSourceModule::OnGpuInit() {
     m_lastPlaceholderTime =
         std::chrono::steady_clock::now() - std::chrono::milliseconds(kPlaceholderIntervalMs);
     m_delayActive = m_startDelayMs > 0;
-    m_placeholderFrames = 0;
+    m_placeholderFrames.store(0, std::memory_order_relaxed);
+    m_readerStarted = false;
     if (m_delayActive || m_fallbackPlaceholderOnFailure) {
         if (!AllocatePlaceholderFrame()) {
             return ErrorCode::FAILURE;
@@ -275,9 +319,9 @@ ErrorCode NexStreamSourceModule::OnGpuInit() {
         }
     }
 
-    // Open the reader on the reader thread: opening N decoders serially inside
-    // Init() stalls the whole pipeline for ten seconds or more at 16 routes.
-    m_readerThread = std::thread([this]() { ReaderLoop(); });
+    // Defer spawning m_readerThread until the first ProcessGpu() call so
+    // Pipeline::Init() finishes all sources and TensorRT engine loading cleanly
+    // before any NVDEC decoder opens begin.
     return ErrorCode::SUCCESS;
 }
 
@@ -318,7 +362,7 @@ void NexStreamSourceModule::EmitPlaceholderFrame() {
     FrameStamp stamp;
     stamp.key.sourceId = static_cast<std::uint32_t>(m_streamId);
     stamp.key.epoch = 0;
-    stamp.key.frameIndex = m_placeholderFrames;
+    stamp.key.frameIndex = m_placeholderFrames.fetch_add(1, std::memory_order_relaxed);
     stamp.ptsUs = 0;
 
     auto record = std::make_shared<FrameRecord>();
@@ -342,13 +386,13 @@ void NexStreamSourceModule::EmitPlaceholderFrame() {
     out.height = m_placeholderHeight;
     out.pitch = m_placeholderWidth * 3;
     out.format = PixelFormat::kBGR8;
-    ++m_placeholderFrames;
 
     Broadcast(MakeMessage(std::move(out), GetModuleName()));
 }
 
 ErrorCode NexStreamSourceModule::OnGpuDeInit() {
     StopAndJoinReader();
+    m_readerStarted = false;
     // Frames already handed downstream keep the buffer alive through their own
     // shared_ptr; this only drops the module's reference.
     m_placeholderBuffer.reset();
@@ -573,6 +617,10 @@ void NexStreamSourceModule::ReaderLoop() {
 }
 
 void NexStreamSourceModule::ProcessGpu(Message& /*inputMessage*/, GpuStream& stream) {
+    if (!m_readerStarted && !m_stopping.load(std::memory_order_acquire)) {
+        m_readerStarted = true;
+        m_readerThread = std::thread([this]() { ReaderLoop(); });
+    }
     if (m_delayActive) {
         const auto now = std::chrono::steady_clock::now();
         if (!m_delayClockStarted) {
@@ -596,7 +644,7 @@ void NexStreamSourceModule::ProcessGpu(Message& /*inputMessage*/, GpuStream& str
         }
         m_delayActive = false;
         LOG_INFO("NexStreamSourceModule '{}': start delay of {} ms elapsed after {} placeholder frames; switching to decoded frames",
-                 GetModuleName(), m_startDelayMs, m_placeholderFrames);
+                 GetModuleName(), m_startDelayMs, m_placeholderFrames.load(std::memory_order_relaxed));
     }
 
     QueuedFrame queued;
