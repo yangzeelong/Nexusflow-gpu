@@ -15,6 +15,7 @@ set(NF_GPU_TEST_SOURCES
   GpuVisionPipelineTest.cpp
   GpuWave1ContractTest.cpp
   GpuWave2IntegrationTest.cpp
+  GpuWave3M1ModulesTest.cpp
 )
 if(NF_GPU_ENABLE_TENSORRT)
   list(APPEND NF_GPU_TEST_SOURCES GpuTensorRtTest.cpp)

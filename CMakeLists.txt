@@ -118,12 +118,16 @@ set(NF_GPU_SOURCES
   src/inference/InferenceEngineFactory.cpp
   src/inference/MockInferenceEngine.cpp
   src/inference/TensorRtInferenceEngine.cpp
+  src/modules/ByteTrackModule.cpp
   src/modules/GpuBatcherModule.cpp
   src/modules/GpuInferModule.cpp
   src/modules/GpuModuleBase.cpp
+  src/modules/GpuModuleSchema.cpp
   src/modules/GpuPosePostprocessModule.cpp
   src/modules/GpuPostprocessModule.cpp
   src/modules/GpuPreprocessModule.cpp
+  src/modules/GpuStructuredOutputModule.cpp
+  src/modules/GpuTilingOsdModule.cpp
   src/payload/GpuPayload.cpp
 )
 if(NF_GPU_ENABLE_CUDA)
@@ -149,6 +153,9 @@ target_link_libraries(nexusflow_gpu
   PUBLIC
     ${_NF_CORE_TARGET}
 )
+if(WIN32)
+  target_link_libraries(nexusflow_gpu PRIVATE ws2_32)
+endif()
 
 if(NF_GPU_ENABLE_CUDA)
   target_compile_definitions(nexusflow_gpu PUBLIC NF_GPU_HAS_CUDA=1)
