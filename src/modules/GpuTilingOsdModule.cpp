@@ -50,6 +50,18 @@ bool FiniteCoordToInt(float v, int& out) {
     return true;
 }
 
+struct StreamSyncGuard {
+    GpuStream& stream;
+    bool active = false;
+    ~StreamSyncGuard() {
+        if (active) {
+            stream.Synchronize();
+        }
+    }
+    void Activate() { active = true; }
+    void Dismiss() { active = false; }
+};
+
 } // namespace
 
 GpuTilingOsdModule::GpuTilingOsdModule(std::string name, int defaultDeviceId)
@@ -226,21 +238,18 @@ ErrorCode GpuTilingOsdModule::OnGpuInit() {
     }
 
     m_cleanCanvas = GpuBuffer::Allocate(m_canvasBytes, GetDeviceId(), MemoryType::kDevice);
-    m_osdCanvas = GpuBuffer::Allocate(m_canvasBytes, GetDeviceId(), MemoryType::kDevice);
-    if (!m_cleanCanvas || !m_cleanCanvas->IsValid() || !m_osdCanvas || !m_osdCanvas->IsValid()) {
+    m_outputPool.reset(new GpuMemoryPool(GetDeviceId()));
+    if (!m_cleanCanvas || !m_cleanCanvas->IsValid() || !m_outputPool) {
         m_osdRenderer.Reset();
         m_cleanCanvas.reset();
-        m_osdCanvas.reset();
+        m_outputPool.reset();
         return ErrorCode::FAILURE;
     }
 
-    std::vector<std::uint8_t> zeros(m_canvasBytes, 0);
-    if (!m_cleanCanvas->CopyFromHost(zeros.data(), m_canvasBytes, &GetStream()) ||
-        !m_osdCanvas->CopyFromHost(zeros.data(), m_canvasBytes, &GetStream()) ||
-        !GetStream().Synchronize()) {
+    if (!ClearBufferZero(*m_cleanCanvas, GetStream()) || !GetStream().Synchronize()) {
         m_osdRenderer.Reset();
         m_cleanCanvas.reset();
-        m_osdCanvas.reset();
+        m_outputPool.reset();
         return ErrorCode::FAILURE;
     }
 
@@ -256,7 +265,7 @@ ErrorCode GpuTilingOsdModule::OnGpuInit() {
 ErrorCode GpuTilingOsdModule::OnGpuDeInit() {
     m_osdRenderer.Reset();
     m_cleanCanvas.reset();
-    m_osdCanvas.reset();
+    m_outputPool.reset();
     m_trackers.clear();
     m_routeModelDetections.clear();
     m_routeTrackIds.clear();
@@ -281,7 +290,7 @@ void GpuTilingOsdModule::ProcessGpu(Message& inputMessage, GpuStream& stream) {
 }
 
 void GpuTilingOsdModule::RenderBatch(const DetectionBatch& batch, GpuStream& stream) {
-    if (!m_cleanCanvas || !m_osdCanvas || !m_osdRenderer.IsInitialized()) {
+    if (!m_cleanCanvas || !m_outputPool || !m_osdRenderer.IsInitialized()) {
         throw std::logic_error("GpuTilingOsdModule '" + GetModuleName() + "' is not initialized");
     }
 
@@ -297,8 +306,7 @@ void GpuTilingOsdModule::RenderBatch(const DetectionBatch& batch, GpuStream& str
     const int focusedRoute = focusMode ? rawFocused : -1;
 
     if (!m_hasRenderedLayout || currentPage != m_lastRenderedPage || focusedRoute != m_lastRenderedFocusedRoute) {
-        std::vector<std::uint8_t> zeros(m_canvasBytes, 0);
-        if (!m_cleanCanvas->CopyFromHost(zeros.data(), m_canvasBytes, &stream)) {
+        if (!ClearBufferZero(*m_cleanCanvas, stream)) {
             throw std::runtime_error("GpuTilingOsdModule '" + GetModuleName() + "' failed to clear canvas");
         }
         m_hasRenderedLayout = true;
@@ -309,7 +317,10 @@ void GpuTilingOsdModule::RenderBatch(const DetectionBatch& batch, GpuStream& str
     const std::size_t pageStart = static_cast<std::size_t>(currentPage) * m_pageSize;
     const std::size_t pageEnd = std::min(pageStart + m_pageSize, m_routeCount);
 
+    // Declare syncGuard AFTER retainedInputs so stack unwinding on any exception
+    // synchronizes `stream` BEFORE releasing `retainedInputs`, preventing async GPU UAF.
     std::vector<std::shared_ptr<GpuBuffer>> retainedInputs;
+    StreamSyncGuard syncGuard{stream, false};
     bool blittedAny = false;
 
     for (std::size_t i = 0; i < batch.items.size(); ++i) {
@@ -390,6 +401,7 @@ void GpuTilingOsdModule::RenderBatch(const DetectionBatch& batch, GpuStream& str
             throw std::runtime_error("GpuTilingOsdModule '" + GetModuleName() + "' ResizeBlitBgr24 failed");
         }
         retainedInputs.push_back(ref->buffer);
+        syncGuard.Activate();
         blittedAny = true;
     }
 
@@ -397,7 +409,13 @@ void GpuTilingOsdModule::RenderBatch(const DetectionBatch& batch, GpuStream& str
         return;
     }
 
-    if (!m_osdCanvas->CopyFrom(*m_cleanCanvas, &stream)) {
+    // Acquire a fresh pooled output canvas per frame so downstream async readers
+    // never race with the next frame's CopyFrom / OSD render (ADR-001).
+    auto outCanvas = m_outputPool->Acquire(m_canvasBytes, MemoryType::kDevice);
+    if (!outCanvas || !outCanvas->IsValid()) {
+        throw std::runtime_error("GpuTilingOsdModule '" + GetModuleName() + "' failed to acquire output canvas");
+    }
+    if (!outCanvas->CopyFrom(*m_cleanCanvas, &stream)) {
         throw std::runtime_error("GpuTilingOsdModule '" + GetModuleName() + "' failed to copy clean canvas");
     }
 
@@ -463,14 +481,16 @@ void GpuTilingOsdModule::RenderBatch(const DetectionBatch& batch, GpuStream& str
         }
     }
 
-    if (!m_osdRenderer.Render(*m_osdCanvas, m_canvasWidth, m_canvasHeight, m_canvasPitch, rects, lines, texts, stream)) {
+    if (!m_osdRenderer.Render(*outCanvas, m_canvasWidth, m_canvasHeight, m_canvasPitch, rects, lines, texts, stream)) {
         throw std::runtime_error("GpuTilingOsdModule '" + GetModuleName() + "' GpuOsdRenderer::Render failed");
     }
 
     auto readyEvent = RecordOutputReady();
+    outCanvas->AttachCompletionEvent(readyEvent);
     for (std::size_t i = 0; i < retainedInputs.size(); ++i) {
         RetainInputUntil(retainedInputs[i], readyEvent);
     }
+    syncGuard.Dismiss();
 
     const std::uint64_t outFrameId = ++m_compositeFrameId;
     FrameStamp outStamp;
@@ -479,7 +499,7 @@ void GpuTilingOsdModule::RenderBatch(const DetectionBatch& batch, GpuStream& str
     outStamp.key.frameIndex = outFrameId;
 
     GpuFrame outFrame;
-    outFrame.buffer = m_osdCanvas;
+    outFrame.buffer = std::move(outCanvas);
     outFrame.readyEvent = std::move(readyEvent);
     outFrame.stamp = outStamp;
     outFrame.frameId = outFrameId;
@@ -496,6 +516,18 @@ void GpuTilingOsdModule::RenderBatch(const DetectionBatch& batch, GpuStream& str
         ctx->GetMetrics().IncrementCounter(m_metricRenderedTotal, 1);
     }
 }
+
+struct StreamSyncGuard {
+    GpuStream& stream;
+    bool active = false;
+    ~StreamSyncGuard() {
+        if (active) {
+            stream.Synchronize();
+        }
+    }
+    void Activate() { active = true; }
+    void Dismiss() { active = false; }
+};
 
 } // namespace gpu
 } // namespace nexusflow

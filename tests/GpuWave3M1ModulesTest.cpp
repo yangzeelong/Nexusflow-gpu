@@ -376,8 +376,12 @@ TEST(GpuWave3M1ModulesTest, GpuTilingOsdCompositesFromFrameRefAndBroadcastsGpuFr
     batch.items.push_back(std::move(fd0));
     batch.items.push_back(std::move(fd1));
 
+    // Push 2 consecutive batches while sink retains both output GpuFrames:
+    // pooled output buffers must be distinct so frame 2 never overwrites frame 1 in-flight.
+    ASSERT_EQ(PushResult::kOk, pipeline->Push("src", MakeMessage(batch)));
+    batch.batchId = 2;
     ASSERT_EQ(PushResult::kOk, pipeline->Push("src", MakeMessage(std::move(batch))));
-    ASSERT_TRUE(sink->WaitFrames(1u, std::chrono::milliseconds(2000)));
+    ASSERT_TRUE(sink->WaitFrames(2u, std::chrono::milliseconds(2000)));
 
     // Verify pagination/focus controls are thread-safe and update view state.
     tiler->SetFocusedRoute(1);
@@ -389,11 +393,13 @@ TEST(GpuWave3M1ModulesTest, GpuTilingOsdCompositesFromFrameRefAndBroadcastsGpuFr
     ASSERT_EQ(ErrorCode::SUCCESS, pipeline->DeInit());
 
     const auto frames = sink->Frames();
-    ASSERT_EQ(1u, frames.size());
+    ASSERT_EQ(2u, frames.size());
     EXPECT_TRUE(frames[0].IsValid());
+    EXPECT_TRUE(frames[1].IsValid());
+    EXPECT_NE(frames[0].buffer->Data(), frames[1].buffer->Data());
     EXPECT_EQ(128, frames[0].width);
     EXPECT_EQ(48, frames[0].height);
     EXPECT_EQ(PixelFormat::kBGR8, frames[0].format);
     EXPECT_NE(nullptr, frames[0].readyEvent);
-    EXPECT_EQ(1u, tiler->GetTotalRenderedFrames());
+    EXPECT_EQ(2u, tiler->GetTotalRenderedFrames());
 }

@@ -1,6 +1,7 @@
 #ifndef NEXUSFLOW_GPU_MODULES_GPU_TILING_OSD_MODULE_HPP
 #define NEXUSFLOW_GPU_MODULES_GPU_TILING_OSD_MODULE_HPP
 
+#include <nexusflow_gpu/core/GpuMemoryPool.hpp>
 #include <nexusflow_gpu/core/GpuOsd.hpp>
 #include <nexusflow_gpu/modules/ByteTrackModule.hpp>
 #include <nexusflow_gpu/modules/GpuModuleBase.hpp>
@@ -91,7 +92,7 @@ private:
     int m_lastRenderedFocusedRoute = -1;
 
     std::shared_ptr<GpuBuffer> m_cleanCanvas;
-    std::shared_ptr<GpuBuffer> m_osdCanvas;
+    std::unique_ptr<GpuMemoryPool> m_outputPool;
     GpuOsdRenderer m_osdRenderer;
 
     std::vector<ByteTracker> m_trackers;
