@@ -162,7 +162,7 @@ bool DisplaySink::RenderAndDownload(const GpuFrame& frame,
         return false;
     }
 
-    WaitInputReady(frame.readyEvent);
+    RequireInputReady(frame.readyEvent);
 
     // Guarantee stream synchronization before caller releases `frame.buffer`
     // even if OSD rendering or host download exits early.

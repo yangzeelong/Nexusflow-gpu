@@ -114,6 +114,7 @@ protected:
         }
         RequireInputReady(frame->readyEvent);
         const std::size_t rowBytes = static_cast<std::size_t>(frame->width) * 3u;
+        const std::size_t dibPitch = (rowBytes + 3u) & ~static_cast<std::size_t>(3u);
         const std::size_t srcPitch = frame->pitch > 0 ? static_cast<std::size_t>(frame->pitch) : rowBytes;
         const std::size_t totalBytes = srcPitch * static_cast<std::size_t>(frame->height);
         std::vector<std::uint8_t> hostBuf(totalBytes);
@@ -124,9 +125,9 @@ protected:
         disp.width = frame->width;
         disp.height = frame->height;
         disp.frameId = frame->frameId;
-        disp.rgb.resize(rowBytes * static_cast<std::size_t>(frame->height));
+        disp.rgb.assign(dibPitch * static_cast<std::size_t>(frame->height), 0u);
         for (int y = 0; y < frame->height; ++y) {
-            std::memcpy(disp.rgb.data() + static_cast<std::size_t>(y) * rowBytes,
+            std::memcpy(disp.rgb.data() + static_cast<std::size_t>(y) * dibPitch,
                         hostBuf.data() + static_cast<std::size_t>(y) * srcPitch,
                         rowBytes);
         }

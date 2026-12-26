@@ -540,3 +540,126 @@ TEST(GpuWave3M1ModulesTest, ByteTrackerRejectsNanInfAndInvalidBoxesWithoutPollut
     ASSERT_EQ(1u, ids3.size());
     EXPECT_EQ(expectedTrackId, ids3[0]);
 }
+
+// -----------------------------------------------------------------------------
+// 7. GpuStructuredOutputModule rejects device FrameRef with null readyEvent
+//    when a CPU callback is registered (never reads unsynchronized GPU memory).
+// -----------------------------------------------------------------------------
+TEST(GpuWave3M1ModulesTest, StructuredOutputCallbackRejectsDeviceFrameRefWithoutReadyEvent) {
+    if (GpuDevice::GetDeviceCount() == 0) {
+        GTEST_SKIP() << "No GPU device available on this host";
+    }
+
+    auto src = std::make_shared<M1PassiveSource>("src");
+    auto outMod = std::make_shared<GpuStructuredOutputModule>("structured_no_ev");
+    Config cfg;
+    cfg.Add("routeCount", 1);
+    cfg.Add("modelWidth", 64);
+    cfg.Add("modelHeight", 64);
+    ASSERT_EQ(ErrorCode::SUCCESS, outMod->Configure(cfg));
+
+    std::atomic<int> cbCount{0};
+    outMod->SetCallback([&](const StructuredFrameResult&) {
+        cbCount.fetch_add(1, std::memory_order_relaxed);
+    });
+
+    PipelineBuilder builder;
+    builder.AddModules(src, outMod).Connect(src, outMod);
+    auto pipeline = builder.Build(4);
+    ASSERT_NE(nullptr, pipeline);
+    ASSERT_EQ(ErrorCode::SUCCESS, pipeline->Init());
+
+    auto rec = std::make_shared<FrameRecord>();
+    rec->stamp.key = {0u, 1u, 1u};
+    rec->buffer = GpuBuffer::Allocate(64u * 64u * 3u, 0, MemoryType::kDevice);
+    ASSERT_NE(nullptr, rec->buffer);
+    rec->readyEvent.reset(); // Deliberately missing readyEvent on device buffer.
+    rec->width = 64;
+    rec->height = 64;
+    rec->pitch = 64 * 3;
+    rec->format = PixelFormat::kBGR8;
+
+    FrameDetections fd;
+    fd.streamId = 0;
+    fd.frameId = 1;
+    fd.stamp = rec->stamp;
+    fd.frameRef = rec;
+    Message msg = MakeMessage(std::move(fd));
+    EXPECT_THROW(outMod->Process(msg), std::runtime_error);
+    EXPECT_EQ(0, cbCount.load(std::memory_order_relaxed));
+
+    ASSERT_EQ(ErrorCode::SUCCESS, pipeline->DeInit());
+}
+
+// -----------------------------------------------------------------------------
+// 8. GpuTilingOsdModule hold-last-valid-frame contract: missing FrameRef on a
+//    visible route increments missingFrameRefTotal and does not emit/overlay
+//    new detections on stale pixels.
+// -----------------------------------------------------------------------------
+TEST(GpuWave3M1ModulesTest, GpuTilingOsdMissingFrameRefDoesNotOverlayNewBoxesOnStalePixels) {
+    if (GpuDevice::GetDeviceCount() == 0) {
+        GTEST_SKIP() << "No GPU device available on this host";
+    }
+
+    auto src = std::make_shared<M1PassiveSource>("src");
+    auto tiler = std::make_shared<GpuTilingOsdModule>("tiler_hold");
+    auto sink = std::make_shared<GpuFrameCollectorSink>("sink");
+    Config cfg;
+    cfg.Add("routeCount", 1);
+    cfg.Add("gridCols", 1);
+    cfg.Add("gridRows", 1);
+    cfg.Add("pageSize", 1);
+    cfg.Add("tileWidth", 64);
+    cfg.Add("tileHeight", 48);
+    cfg.Add("modelWidth", 64);
+    cfg.Add("modelHeight", 48);
+    ASSERT_EQ(ErrorCode::SUCCESS, tiler->Configure(cfg));
+
+    PipelineBuilder builder;
+    builder.AddModules(src, tiler, sink).Connect(src, tiler).Connect(tiler, sink);
+    auto pipeline = builder.Build(8);
+    ASSERT_NE(nullptr, pipeline);
+    ASSERT_EQ(ErrorCode::SUCCESS, pipeline->Init());
+    ASSERT_EQ(ErrorCode::SUCCESS, pipeline->Start());
+
+    // Batch 1: valid frame on route 0 -> rendered (totalRenderedFrames == 1).
+    DetectionBatch validBatch;
+    validBatch.batchId = 1;
+    validBatch.routeIds = {0u};
+    FrameDetections fd1;
+    fd1.streamId = 0;
+    fd1.frameId = 1;
+    fd1.stamp.key = {0u, 1u, 1u};
+    fd1.frameRef = MakeTestFrameRef(0u, 1u, 1u, 64, 48, 0x30);
+    validBatch.items.push_back(std::move(fd1));
+    ASSERT_EQ(PushResult::kOk, pipeline->Push("src", MakeMessage(std::move(validBatch))));
+    ASSERT_TRUE(sink->WaitFrames(1u, std::chrono::milliseconds(1500)));
+
+    // Batch 2: missing FrameRef + new detection -> must NOT render stale pixels with new box.
+    DetectionBatch missingBatch;
+    missingBatch.batchId = 2;
+    missingBatch.routeIds = {0u};
+    FrameDetections fd2;
+    fd2.streamId = 0;
+    fd2.frameId = 2;
+    fd2.stamp.key = {0u, 1u, 2u};
+    fd2.frameRef.reset();
+    Detection det;
+    det.box = {2.0f, 2.0f, 30.0f, 30.0f};
+    det.classId = 0;
+    det.score = 0.95f;
+    fd2.detections.push_back(det);
+    missingBatch.items.push_back(std::move(fd2));
+    ASSERT_EQ(PushResult::kOk, pipeline->Push("src", MakeMessage(std::move(missingBatch))));
+    std::this_thread::sleep_for(std::chrono::milliseconds(60));
+
+    ASSERT_EQ(ErrorCode::SUCCESS, pipeline->Stop());
+    auto ctx = pipeline->GetContext();
+    ASSERT_NE(nullptr, ctx);
+    ASSERT_EQ(ErrorCode::SUCCESS, pipeline->DeInit());
+
+    EXPECT_EQ(1u, tiler->GetTotalRenderedFrames());
+    CounterSnapshot missingCounter;
+    ASSERT_TRUE(ctx->GetMetrics().GetCounter("tiler_hold.missingFrameRefTotal", missingCounter));
+    EXPECT_EQ(1u, missingCounter.total);
+}

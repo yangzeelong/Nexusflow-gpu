@@ -338,7 +338,35 @@ void GpuTilingOsdModule::RenderBatch(const DetectionBatch& batch, GpuStream& str
             continue;
         }
 
-        // Update per-route tracker for all routes (even off-page).
+        const bool isVisible =
+            focusMode ? (static_cast<int>(routeId) == focusedRoute) : (routeId >= pageStart && routeId < pageEnd);
+
+        const FrameRef& ref = batch.items[i].frameRef;
+        std::size_t srcPitch = 0;
+        bool validVisibleFrame = false;
+        if (isVisible) {
+            if (!ref || !ref->IsValid() || ref->width <= 0 || ref->height <= 0 || ref->pitch < 0) {
+                if (ctx) {
+                    ctx->GetMetrics().IncrementCounter(m_metricMissingFrameRefTotal, 1);
+                }
+                // Hold-last-valid-frame contract: do NOT update this visible route's
+                // cached detections when its FrameRef is missing/invalid, so new boxes
+                // are never drawn on top of stale pixels in `m_cleanCanvas`.
+                continue;
+            }
+            const std::size_t minRowBytes = static_cast<std::size_t>(ref->width) * 3u;
+            srcPitch = ref->pitch > 0 ? static_cast<std::size_t>(ref->pitch) : minRowBytes;
+            if (srcPitch < minRowBytes || ref->buffer->SizeBytes() < srcPitch * static_cast<std::size_t>(ref->height)) {
+                if (ctx) {
+                    ctx->GetMetrics().IncrementCounter(m_metricMissingFrameRefTotal, 1);
+                }
+                continue;
+            }
+            validVisibleFrame = true;
+        }
+
+        // Update per-route tracker and cached detections for off-page routes and
+        // for visible routes whose FrameRef is valid and about to be blitted.
         const auto& dets = batch.items[i].detections;
         const std::vector<int> ids = m_trackers[routeId].Update(dets);
         m_routeModelDetections[routeId].clear();
@@ -351,27 +379,11 @@ void GpuTilingOsdModule::RenderBatch(const DetectionBatch& batch, GpuStream& str
             }
         }
 
-        const bool isVisible =
-            focusMode ? (static_cast<int>(routeId) == focusedRoute) : (routeId >= pageStart && routeId < pageEnd);
-        if (!isVisible) {
-            continue;
-        }
-
-        const FrameRef& ref = batch.items[i].frameRef;
-        if (!ref || !ref->IsValid() || ref->width <= 0 || ref->height <= 0 || ref->pitch < 0) {
-            if (ctx) {
-                ctx->GetMetrics().IncrementCounter(m_metricMissingFrameRefTotal, 1);
-            }
+        if (!validVisibleFrame) {
             continue;
         }
 
         RequireInputReady(ref->readyEvent);
-
-        const std::size_t minRowBytes = static_cast<std::size_t>(ref->width) * 3u;
-        const std::size_t srcPitch = ref->pitch > 0 ? static_cast<std::size_t>(ref->pitch) : minRowBytes;
-        if (srcPitch < minRowBytes || ref->buffer->SizeBytes() < srcPitch * static_cast<std::size_t>(ref->height)) {
-            continue;
-        }
 
         int dstX = 0;
         int dstY = 0;

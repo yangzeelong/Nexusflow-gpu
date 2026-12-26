@@ -118,8 +118,8 @@ struct TensorRtInferenceEngine::Impl {
     std::unique_ptr<nvinfer1::IExecutionContext> context;
     std::unique_ptr<GpuMemoryPool> outputPool;
     std::shared_ptr<GpuBuffer> stagingInput;
-    std::shared_ptr<GpuEvent> stagingReadyEvent;
-    cudaStream_t lastStagingStream = nullptr;
+    std::shared_ptr<GpuEvent> lastInferEvent;
+    cudaStream_t lastInferStream = nullptr;
     std::atomic<bool> inferInProgress{false};
 
     int deviceId = 0;
@@ -237,19 +237,19 @@ void TensorRtInferenceEngine::Unload() {
         return;
     }
     ScopedDeviceGuard guard(m_impl->deviceId);
-    // Wait for any in-flight async work referencing stagingInput / execution
-    // context before releasing GPU resources.
-    if (m_impl->stagingReadyEvent) {
-        (void)m_impl->stagingReadyEvent->Synchronize();
-    } else if (m_impl->lastStagingStream != nullptr && guard.IsValid()) {
-        (void)cudaStreamSynchronize(m_impl->lastStagingStream);
+    // Wait for any in-flight async work (both staged and 1-to-1) referencing
+    // this engine's execution context / stagingInput before releasing GPU resources.
+    if (m_impl->lastInferEvent) {
+        (void)m_impl->lastInferEvent->Synchronize();
+    } else if (m_impl->lastInferStream != nullptr && guard.IsValid()) {
+        (void)cudaStreamSynchronize(m_impl->lastInferStream);
     }
     m_impl->context.reset();
     m_impl->engine.reset();
     m_impl->runtime.reset();
     m_impl->stagingInput.reset();
-    m_impl->stagingReadyEvent.reset();
-    m_impl->lastStagingStream = nullptr;
+    m_impl->lastInferEvent.reset();
+    m_impl->lastInferStream = nullptr;
     m_impl->outputPool.reset();
     m_impl->inputSpecs.clear();
     m_impl->outputSpecs.clear();
@@ -302,31 +302,41 @@ ErrorCode TensorRtInferenceEngine::InferAsync(const std::vector<GpuTensor>& inpu
     // - Single-input batched mode when inputSpecs.size() == 1 and inputs.size() > 1:
     //   packs per-frame tensors contiguously into a dedicated stream-safe staging buffer.
     cudaStream_t rawStream = static_cast<cudaStream_t>(stream.NativeHandle());
-    // Guard that ensures any async GPU work submitted to `stagingInput` is
-    // tracked via `stagingReadyEvent` (or synchronized on error) even if a
-    // subsequent step (setTensorAddress, output alloc, enqueueV3, or event
-    // creation/recording) fails.
-    struct StagingCompletionGuard {
+    // Cross-stream serialization for the shared IExecutionContext & stagingInput:
+    // if the previous InferAsync (staged OR 1-to-1) ran on a different CUDA stream,
+    // wait its completion event before touching context bindings or staging memory.
+    if (m_impl->lastInferEvent && m_impl->lastInferStream != nullptr &&
+        m_impl->lastInferStream != rawStream) {
+        if (!stream.WaitEvent(*m_impl->lastInferEvent)) {
+            LOG_ERROR("TensorRtInferenceEngine failed to wait previous inference event on switched stream");
+            return ErrorCode::FAILURE;
+        }
+    }
+
+    // Guard that ensures any async GPU work submitted to this engine (staged
+    // cudaMemcpyAsync or enqueueV3) is tracked via `lastInferEvent` (or
+    // synchronized on error) even if a subsequent step fails.
+    struct InferCompletionGuard {
         Impl* impl = nullptr;
         GpuStream* stream = nullptr;
         cudaStream_t rawStream = nullptr;
         bool active = false;
-        ~StagingCompletionGuard() {
+        ~InferCompletionGuard() {
             if (!active || !impl || !stream) {
                 return;
             }
-            if (!impl->stagingReadyEvent) {
-                impl->stagingReadyEvent = GpuEvent::Create(impl->deviceId, false);
+            if (!impl->lastInferEvent) {
+                impl->lastInferEvent = GpuEvent::Create(impl->deviceId, false);
             }
-            if (!impl->stagingReadyEvent || !impl->stagingReadyEvent->Record(*stream)) {
+            if (!impl->lastInferEvent || !impl->lastInferEvent->Record(*stream)) {
                 (void)cudaStreamSynchronize(rawStream);
-                impl->stagingReadyEvent.reset();
-                impl->lastStagingStream = nullptr;
+                impl->lastInferEvent.reset();
+                impl->lastInferStream = nullptr;
                 return;
             }
-            impl->lastStagingStream = rawStream;
+            impl->lastInferStream = rawStream;
         }
-    } stagingGuard{m_impl.get(), &stream, rawStream, false};
+    } inferGuard{m_impl.get(), &stream, rawStream, false};
 
     if (m_impl->inputSpecs.size() == 1 && inputs.size() > 1) {
         const auto& spec = m_impl->inputSpecs[0];
@@ -412,20 +422,13 @@ ErrorCode TensorRtInferenceEngine::InferAsync(const std::vector<GpuTensor>& inpu
             return ErrorCode::FAILURE;
         }
 
-        if (m_impl->stagingReadyEvent && m_impl->lastStagingStream != nullptr &&
-            m_impl->lastStagingStream != rawStream) {
-            if (!stream.WaitEvent(*m_impl->stagingReadyEvent)) {
-                LOG_ERROR("TensorRtInferenceEngine failed to wait previous staging event on switched stream");
-                return ErrorCode::FAILURE;
-            }
-        }
         if (!m_impl->stagingInput || m_impl->stagingInput->SizeBytes() < totalBytes) {
             if (m_impl->stagingInput) {
                 // Ensure any previous async operations referencing the old
                 // staging buffer have completed before freeing it.
-                if (m_impl->stagingReadyEvent) {
-                    if (!m_impl->stagingReadyEvent->Synchronize()) {
-                        LOG_ERROR("TensorRtInferenceEngine staging event sync before realloc failed");
+                if (m_impl->lastInferEvent) {
+                    if (!m_impl->lastInferEvent->Synchronize()) {
+                        LOG_ERROR("TensorRtInferenceEngine inference event sync before staging realloc failed");
                         return ErrorCode::FAILURE;
                     }
                 } else {
@@ -452,7 +455,7 @@ ErrorCode TensorRtInferenceEngine::InferAsync(const std::vector<GpuTensor>& inpu
                 LOG_ERROR("TensorRtInferenceEngine pack input failed: {}", cudaGetErrorString(err));
                 return ErrorCode::FAILURE;
             }
-            stagingGuard.active = true;
+            inferGuard.active = true;
         }
         if (!m_impl->context->setTensorAddress(spec.name.c_str(), m_impl->stagingInput->Data())) {
             LOG_ERROR("TensorRtInferenceEngine setTensorAddress failed for '{}'", spec.name);
@@ -566,21 +569,22 @@ ErrorCode TensorRtInferenceEngine::InferAsync(const std::vector<GpuTensor>& inpu
         return ErrorCode::FAILURE;
     }
 
-    if (stagingGuard.active) {
-        if (!m_impl->stagingReadyEvent) {
-            m_impl->stagingReadyEvent = GpuEvent::Create(m_impl->deviceId, false);
-        }
-        if (!m_impl->stagingReadyEvent || !m_impl->stagingReadyEvent->Record(stream)) {
-            LOG_ERROR("TensorRtInferenceEngine failed to record staging completion event; synchronizing stream");
-            (void)cudaStreamSynchronize(rawStream);
-            m_impl->stagingReadyEvent.reset();
-            m_impl->lastStagingStream = nullptr;
-            stagingGuard.active = false;
-            return ErrorCode::FAILURE;
-        }
-        m_impl->lastStagingStream = rawStream;
-        stagingGuard.active = false;
+    // Track completion for BOTH staged and 1-to-1 async enqueueV3 calls so
+    // subsequent cross-stream calls and Unload() never race with in-flight GPU work.
+    inferGuard.active = true;
+    if (!m_impl->lastInferEvent) {
+        m_impl->lastInferEvent = GpuEvent::Create(m_impl->deviceId, false);
     }
+    if (!m_impl->lastInferEvent || !m_impl->lastInferEvent->Record(stream)) {
+        LOG_ERROR("TensorRtInferenceEngine failed to record inference completion event; synchronizing stream");
+        (void)cudaStreamSynchronize(rawStream);
+        m_impl->lastInferEvent.reset();
+        m_impl->lastInferStream = nullptr;
+        inferGuard.active = false;
+        return ErrorCode::FAILURE;
+    }
+    m_impl->lastInferStream = rawStream;
+    inferGuard.active = false;
 
     outputs = std::move(localOutputs);
     return ErrorCode::SUCCESS;

@@ -688,3 +688,72 @@ TEST(GpuWave2IntegrationTest, GpuBatcherMaxWaitZeroDrainsFlushUnderContinuousArr
     EXPECT_EQ(11u, batches[1].items[0].stamp.key.frameIndex);
     EXPECT_EQ(12u, batches[2].items[0].stamp.key.frameIndex);
 }
+
+// -----------------------------------------------------------------------------
+// 7. Mixed-type multi-route Flush (T(route0) + F(route1)) under maxWaitMs==0:
+//    a post-flush T(route1) arriving immediately MUST NOT steal credit from or
+//    strand the pre-flush F(route1).
+// -----------------------------------------------------------------------------
+TEST(GpuWave2IntegrationTest, GpuBatcherMaxWaitZeroMixedTypeFlushNotStarvedByPostFlushTensor) {
+    if (GpuDevice::GetDeviceCount() == 0) {
+        GTEST_SKIP() << "No GPU device available on this host";
+    }
+
+    auto src = std::make_shared<Wave2PassiveSource>("src");
+    auto batcher = std::make_shared<GpuBatcherModule>("batcher", 2);
+    Config cfg;
+    cfg.Add("maxBatchSize", 2);
+    cfg.Add("routeCount", 2);
+    cfg.Add("maxWaitMs", 0);
+    ASSERT_EQ(ErrorCode::SUCCESS, batcher->Configure(cfg));
+    auto sink = std::make_shared<Wave2BatchCollectorSink>("sink");
+
+    PipelineBuilder builder;
+    builder.AddModules(src, batcher, sink).Connect(src, batcher).Connect(batcher, sink);
+    auto pipeline = builder.Build(32);
+    ASSERT_NE(nullptr, pipeline);
+    ASSERT_EQ(ErrorCode::SUCCESS, pipeline->Init());
+    ASSERT_EQ(ErrorCode::SUCCESS, pipeline->Start());
+
+    GpuFrame preFlushFrame;
+    preFlushFrame.streamId = 1u;
+    preFlushFrame.frameId = 55u;
+    preFlushFrame.stamp.key = {1u, 1u, 55u};
+    preFlushFrame.width = 4;
+    preFlushFrame.height = 4;
+    preFlushFrame.pitch = 12;
+    preFlushFrame.format = PixelFormat::kBGR8;
+    preFlushFrame.buffer = GpuBuffer::Allocate(48, 0, MemoryType::kDevice);
+    ASSERT_NE(nullptr, preFlushFrame.buffer);
+
+    // Pre-flush: T(route0, idx=10) + F(route1, idx=55), then Flush, then
+    // immediately push post-flush T(route1, idx=99) with zero delay.
+    ASSERT_EQ(PushResult::kOk, pipeline->Push("src", MakeMessage(MakeDummyTensor(0u, 10u))));
+    ASSERT_EQ(PushResult::kOk, pipeline->Push("src", MakeMessage(preFlushFrame)));
+    ASSERT_EQ(PushResult::kOk, pipeline->Push("src", MakeMessage(GpuFlushSignal{1u})));
+    ASSERT_EQ(PushResult::kOk, pipeline->Push("src", MakeMessage(MakeDummyTensor(1u, 99u))));
+
+    // Both pre-flush T(route0, idx=10) and pre-flush F(route1, idx=55) MUST be
+    // emitted (post-flush T(route1, idx=99) stays buffered waiting for full batch).
+    ASSERT_TRUE(sink->WaitForCount(2u, std::chrono::milliseconds(1500)));
+
+    ASSERT_EQ(ErrorCode::SUCCESS, pipeline->Stop());
+    ASSERT_EQ(ErrorCode::SUCCESS, pipeline->DeInit());
+
+    const auto batches = sink->Batches();
+    ASSERT_EQ(2u, batches.size());
+    bool sawPreTensor = false;
+    bool sawPreFrame = false;
+    for (const auto& b : batches) {
+        for (const auto& item : b.items) {
+            if (item.IsTensor() && item.routeId == 0u && item.stamp.key.frameIndex == 10u) {
+                sawPreTensor = true;
+            }
+            if (!item.IsTensor() && item.routeId == 1u && item.stamp.key.frameIndex == 55u) {
+                sawPreFrame = true;
+            }
+        }
+    }
+    EXPECT_TRUE(sawPreTensor);
+    EXPECT_TRUE(sawPreFrame);
+}

@@ -125,15 +125,19 @@ private:
     /// 0 = single-route (count-based) mode; > 0 = multi-route aggregation.
     std::size_t m_routeCount = 0;
     std::size_t m_roundRobinCursor = 0;
-    std::size_t CountTotalPendingItems() const;
+    bool HasPendingFlushTensors() const;
+    bool HasPendingFlushFrames() const;
+    bool HasPendingFlush() const { return HasPendingFlushTensors() || HasPendingFlushFrames(); }
 
     int m_maxWaitMs = 0;
     bool m_hasPartialWaitStart = false;
-    bool m_flushPending = false;
-    std::size_t m_flushRemainingItems = 0;
+    std::size_t m_singleFlushTensors = 0;
+    std::size_t m_singleFlushFrames = 0;
     std::chrono::steady_clock::time_point m_partialWaitStart;
     std::vector<std::deque<GpuFrame>> m_routeFrames;
     std::vector<std::deque<GpuTensor>> m_routeTensors;
+    std::vector<std::size_t> m_routeFlushFrames;
+    std::vector<std::size_t> m_routeFlushTensors;
     std::vector<bool> m_routeEos;
     std::size_t m_activeRouteCount = 0;
 
