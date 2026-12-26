@@ -77,21 +77,10 @@ ErrorCode GpuInferModule::OnGpuInit() {
 }
 
 ErrorCode GpuInferModule::OnGpuDeInit() {
-    m_inFlightInputs.clear();
     if (m_engine && m_engine->IsLoaded()) {
         m_engine->Unload();
     }
     return ErrorCode::SUCCESS;
-}
-
-void GpuInferModule::ReapCompletedInputs() {
-    while (!m_inFlightInputs.empty()) {
-        const auto& front = m_inFlightInputs.front();
-        if (front.first && !front.first->Query()) {
-            break;
-        }
-        m_inFlightInputs.pop_front();
-    }
 }
 
 void GpuInferModule::ProcessGpu(Message& inputMessage, GpuStream& stream) {
@@ -99,12 +88,12 @@ void GpuInferModule::ProcessGpu(Message& inputMessage, GpuStream& stream) {
         throw std::logic_error("GpuInferModule '" + GetModuleName() + "' engine is not loaded");
     }
 
-    ReapCompletedInputs();
     auto ctx = GetContext();
 
     if (inputMessage.HasType<GpuTensor>()) {
         const auto& inTensor = inputMessage.Borrow<GpuTensor>();
-        WaitInputReady(inTensor.readyEvent);
+        RequireInputReady(inTensor.readyEvent);
+        const FrameStamp inStamp = inTensor.EffectiveStamp();
 
         std::vector<GpuTensor> inputs;
         inputs.push_back(inTensor);
@@ -122,20 +111,26 @@ void GpuInferModule::ProcessGpu(Message& inputMessage, GpuStream& stream) {
         }
 
         auto readyEvent = RecordOutputReady();
-        if (inTensor.buffer && readyEvent) {
-            std::vector<std::shared_ptr<GpuBuffer>> retained;
-            retained.push_back(inTensor.buffer);
-            m_inFlightInputs.emplace_back(readyEvent, std::move(retained));
-        }
+        RetainInputUntil(inTensor.buffer, readyEvent);
 
         if (outputs.size() == 1) {
+            outputs[0].stamp = inStamp;
+            outputs[0].frameId = inStamp.key.frameIndex;
+            outputs[0].streamId = inStamp.key.sourceId;
             outputs[0].readyEvent = readyEvent;
             Broadcast(MakeMessage(std::move(outputs[0]), GetModuleName()));
         } else {
-            GpuBatch outBatch;
-            outBatch.tensors = std::move(outputs);
-            outBatch.readyEvent = readyEvent;
-            Broadcast(MakeMessage(std::move(outBatch), GetModuleName()));
+            GpuMultiOutput multiOut;
+            multiOut.stamp = inStamp;
+            multiOut.readyEvent = readyEvent;
+            for (std::size_t i = 0; i < outputs.size(); ++i) {
+                outputs[i].stamp = inStamp;
+                outputs[i].frameId = inStamp.key.frameIndex;
+                outputs[i].streamId = inStamp.key.sourceId;
+                outputs[i].readyEvent = readyEvent;
+            }
+            multiOut.outputs = std::move(outputs);
+            Broadcast(MakeMessage(std::move(multiOut), GetModuleName()));
         }
 
         if (ctx) {
@@ -149,25 +144,30 @@ void GpuInferModule::ProcessGpu(Message& inputMessage, GpuStream& stream) {
 
     if (inputMessage.HasType<GpuBatch>()) {
         const auto& inBatch = inputMessage.Borrow<GpuBatch>();
-        if (inBatch.tensors.empty()) {
-            LOG_WARN("GpuInferModule '{}': received GpuBatch without tensors (batchId={})",
+        std::vector<GpuTensor> inputTensors;
+        std::vector<const GpuBatchItem*> tensorItems;
+        inputTensors.reserve(inBatch.items.size());
+        tensorItems.reserve(inBatch.items.size());
+
+        RequireInputReady(inBatch.readyEvent);
+        for (std::size_t i = 0; i < inBatch.items.size(); ++i) {
+            if (!inBatch.items[i].IsTensor()) {
+                continue;
+            }
+            RequireInputReady(inBatch.items[i].tensor.readyEvent);
+            inputTensors.push_back(inBatch.items[i].tensor);
+            tensorItems.push_back(&inBatch.items[i]);
+        }
+
+        if (inputTensors.empty()) {
+            LOG_WARN("GpuInferModule '{}': received GpuBatch without tensor items (batchId={})",
                      GetModuleName(), inBatch.batchId);
             return;
         }
 
-        WaitInputReady(inBatch.readyEvent);
-        std::vector<std::shared_ptr<GpuBuffer>> retained;
-        retained.reserve(inBatch.tensors.size());
-        for (std::size_t i = 0; i < inBatch.tensors.size(); ++i) {
-            WaitInputReady(inBatch.tensors[i].readyEvent);
-            if (inBatch.tensors[i].buffer) {
-                retained.push_back(inBatch.tensors[i].buffer);
-            }
-        }
-
         std::vector<GpuTensor> outputs;
         auto t0 = std::chrono::steady_clock::now();
-        ErrorCode code = m_engine->InferAsync(inBatch.tensors, outputs, stream);
+        ErrorCode code = m_engine->InferAsync(inputTensors, outputs, stream);
         auto t1 = std::chrono::steady_clock::now();
 
         if (code != ErrorCode::SUCCESS) {
@@ -178,23 +178,51 @@ void GpuInferModule::ProcessGpu(Message& inputMessage, GpuStream& stream) {
         }
 
         auto readyEvent = RecordOutputReady();
-        if (!retained.empty() && readyEvent) {
-            m_inFlightInputs.emplace_back(readyEvent, std::move(retained));
+        for (std::size_t i = 0; i < inputTensors.size(); ++i) {
+            RetainInputUntil(inputTensors[i].buffer, readyEvent);
         }
 
         GpuBatch outBatch;
         outBatch.batchId = inBatch.batchId;
-        outBatch.tensors = std::move(outputs);
+        outBatch.hasRouteIds = inBatch.hasRouteIds;
         outBatch.readyEvent = readyEvent;
-        // Preserve per-item identity: the engine reports only the first input's
-        // frameId on its output tensors, and downstream stages need the route
-        // and frameId of every item to split results back per stream.
-        outBatch.routeIds = inBatch.routeIds;
-        outBatch.frameIds = inBatch.frameIds;
+        outBatch.items.reserve(tensorItems.size());
+
+        if (outputs.size() == tensorItems.size()) {
+            for (std::size_t i = 0; i < tensorItems.size(); ++i) {
+                const FrameStamp stamp = tensorItems[i]->stamp;
+                outputs[i].stamp = stamp;
+                outputs[i].frameId = stamp.key.frameIndex;
+                outputs[i].streamId = inBatch.hasRouteIds ? tensorItems[i]->routeId : stamp.key.sourceId;
+                outputs[i].readyEvent = readyEvent;
+
+                GpuBatchItem item;
+                item.kind = GpuBatchItemKind::kTensor;
+                item.stamp = stamp;
+                item.routeId = tensorItems[i]->routeId;
+                item.tensor = std::move(outputs[i]);
+                outBatch.items.push_back(std::move(item));
+            }
+        } else {
+            // Packed batched inference output(s): preserve per-item FrameStamp/routeId
+            // in outBatch.items and store packed [B, ...] tensor(s) in packedOutputs.
+            for (std::size_t i = 0; i < tensorItems.size(); ++i) {
+                GpuBatchItem item;
+                item.kind = GpuBatchItemKind::kTensor;
+                item.stamp = tensorItems[i]->stamp;
+                item.routeId = tensorItems[i]->routeId;
+                outBatch.items.push_back(std::move(item));
+            }
+            for (std::size_t i = 0; i < outputs.size(); ++i) {
+                outputs[i].readyEvent = readyEvent;
+            }
+            outBatch.packedOutputs = std::move(outputs);
+        }
+
         Broadcast(MakeMessage(std::move(outBatch), GetModuleName()));
 
         if (ctx) {
-            const std::uint64_t itemCount = static_cast<std::uint64_t>(inBatch.tensors.size());
+            const std::uint64_t itemCount = static_cast<std::uint64_t>(tensorItems.size());
             double inferMs = std::chrono::duration<double, std::milli>(t1 - t0).count();
             ctx->GetMetrics().IncrementCounter(m_metricInferCallsTotal, 1);
             ctx->GetMetrics().IncrementCounter(m_metricInferItemsTotal, itemCount);

@@ -123,7 +123,7 @@ void GpuBatcherModule::ProcessGpu(Message& inputMessage, GpuStream& /*stream*/) 
 
     if (inputMessage.HasType<GpuFrame>()) {
         const auto& frame = inputMessage.Borrow<GpuFrame>();
-        WaitInputReady(frame.readyEvent);
+        RequireInputReady(frame.readyEvent);
         m_pendingFrames.push_back(frame);
         if (m_pendingFrames.size() >= m_maxBatchSize) {
             EmitPendingBatch();
@@ -133,7 +133,7 @@ void GpuBatcherModule::ProcessGpu(Message& inputMessage, GpuStream& /*stream*/) 
 
     if (inputMessage.HasType<GpuTensor>()) {
         const auto& tensor = inputMessage.Borrow<GpuTensor>();
-        WaitInputReady(tensor.readyEvent);
+        RequireInputReady(tensor.readyEvent);
         m_pendingTensors.push_back(tensor);
         if (m_pendingTensors.size() >= m_maxBatchSize) {
             EmitPendingBatch();
@@ -155,7 +155,7 @@ void GpuBatcherModule::ProcessGpu(Message& inputMessage, GpuStream& /*stream*/) 
 void GpuBatcherModule::ProcessMultiRoute(Message& inputMessage) {
     if (inputMessage.HasType<GpuFrame>()) {
         const auto& frame = inputMessage.Borrow<GpuFrame>();
-        WaitInputReady(frame.readyEvent);
+        RequireInputReady(frame.readyEvent);
         const RouteEnqueueResult result =
             EnqueueRouteItem(m_routeFrames, frame.streamId, frame, RouteQueueCapacity());
         if (result == RouteEnqueueResult::kOutOfRange) {
@@ -175,7 +175,7 @@ void GpuBatcherModule::ProcessMultiRoute(Message& inputMessage) {
 
     if (inputMessage.HasType<GpuTensor>()) {
         const auto& tensor = inputMessage.Borrow<GpuTensor>();
-        WaitInputReady(tensor.readyEvent);
+        RequireInputReady(tensor.readyEvent);
         const RouteEnqueueResult result =
             EnqueueRouteItem(m_routeTensors, tensor.streamId, tensor, RouteQueueCapacity());
         if (result == RouteEnqueueResult::kOutOfRange) {
@@ -315,21 +315,19 @@ void GpuBatcherModule::EmitMultiRouteTensorBatch(std::size_t maxItems) {
     }
 
     GpuBatch batch;
-    batch.tensors.reserve(limit);
-    batch.routeIds.reserve(limit);
-    batch.frameIds.reserve(limit);
+    batch.hasRouteIds = true;
+    batch.items.reserve(limit);
 
     std::size_t lastTakenRoute = m_roundRobinCursor;
     bool tookAny = false;
-    for (std::size_t offset = 0; offset < m_routeCount && batch.tensors.size() < limit; ++offset) {
+    for (std::size_t offset = 0; offset < m_routeCount && batch.items.size() < limit; ++offset) {
         const std::size_t route = (m_roundRobinCursor + offset) % m_routeCount;
         if (m_routeTensors[route].empty()) {
             continue;
         }
-        batch.tensors.push_back(m_routeTensors[route].front());
-        batch.routeIds.push_back(static_cast<std::uint32_t>(route));
-        batch.frameIds.push_back(m_routeTensors[route].front().frameId);
+        GpuTensor tensor = std::move(m_routeTensors[route].front());
         m_routeTensors[route].pop_front();
+        batch.items.push_back(GpuBatchItem::FromTensor(std::move(tensor), static_cast<std::uint32_t>(route)));
         lastTakenRoute = route;
         tookAny = true;
     }
@@ -361,21 +359,19 @@ void GpuBatcherModule::EmitMultiRouteFrameBatch(std::size_t maxItems) {
     }
 
     GpuBatch batch;
-    batch.frames.reserve(limit);
-    batch.routeIds.reserve(limit);
-    batch.frameIds.reserve(limit);
+    batch.hasRouteIds = true;
+    batch.items.reserve(limit);
 
     std::size_t lastTakenRoute = m_roundRobinCursor;
     bool tookAny = false;
-    for (std::size_t offset = 0; offset < m_routeCount && batch.frames.size() < limit; ++offset) {
+    for (std::size_t offset = 0; offset < m_routeCount && batch.items.size() < limit; ++offset) {
         const std::size_t route = (m_roundRobinCursor + offset) % m_routeCount;
         if (m_routeFrames[route].empty()) {
             continue;
         }
-        batch.frames.push_back(m_routeFrames[route].front());
-        batch.routeIds.push_back(static_cast<std::uint32_t>(route));
-        batch.frameIds.push_back(m_routeFrames[route].front().frameId);
+        GpuFrame frame = std::move(m_routeFrames[route].front());
         m_routeFrames[route].pop_front();
+        batch.items.push_back(GpuBatchItem::FromFrame(std::move(frame), static_cast<std::uint32_t>(route)));
         lastTakenRoute = route;
         tookAny = true;
     }
@@ -413,8 +409,18 @@ void GpuBatcherModule::ReportDroppedItems(std::uint64_t count) {
 void GpuBatcherModule::EmitPendingBatch() {
     GpuBatch batch;
     batch.batchId = ++m_nextBatchId;
-    batch.frames.swap(m_pendingFrames);
-    batch.tensors.swap(m_pendingTensors);
+    batch.hasRouteIds = false;
+    batch.items.reserve(m_pendingFrames.size() + m_pendingTensors.size());
+    for (std::size_t i = 0; i < m_pendingFrames.size(); ++i) {
+        const std::uint32_t route = m_pendingFrames[i].streamId;
+        batch.items.push_back(GpuBatchItem::FromFrame(std::move(m_pendingFrames[i]), route));
+    }
+    m_pendingFrames.clear();
+    for (std::size_t i = 0; i < m_pendingTensors.size(); ++i) {
+        const std::uint32_t route = m_pendingTensors[i].streamId;
+        batch.items.push_back(GpuBatchItem::FromTensor(std::move(m_pendingTensors[i]), route));
+    }
+    m_pendingTensors.clear();
     batch.readyEvent = RecordOutputReady();
 
     const std::size_t itemCount = batch.Size();

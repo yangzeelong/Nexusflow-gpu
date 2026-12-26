@@ -85,8 +85,9 @@ ErrorCode MockInferenceEngine::InferAsync(const std::vector<GpuTensor>& inputs,
         outTensor.shape = inTensor.shape;
         outTensor.dtype = inTensor.dtype;
         outTensor.name = inTensor.name.empty() ? "output" : (inTensor.name + "_out");
-        outTensor.frameId = inTensor.frameId;
-        outTensor.streamId = inTensor.streamId;
+        outTensor.stamp = inTensor.EffectiveStamp();
+        outTensor.frameId = outTensor.stamp.key.frameIndex;
+        outTensor.streamId = outTensor.stamp.key.sourceId;
 
         if (reusePreallocated) {
             outputs[i] = std::move(outTensor);

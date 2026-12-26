@@ -5,11 +5,8 @@
 #include <nexusflow_gpu/modules/GpuModuleBase.hpp>
 #include <nexusflow_gpu/payload/GpuPayload.hpp>
 
-#include <deque>
 #include <memory>
 #include <string>
-#include <utility>
-#include <vector>
 
 namespace nexusflow {
 namespace gpu {
@@ -28,9 +25,10 @@ namespace gpu {
 ///
 /// Supported inputs:
 /// - `GpuTensor`: runs InferAsync({tensor}, outputs, stream). Emits `GpuTensor`
-///   if outputs.size() == 1, or `GpuBatch` if outputs.size() > 1.
-/// - `GpuBatch`: runs InferAsync(batch.tensors, outputs, stream). Emits one
-///   `GpuBatch` preserving `batchId` and attaching a new `readyEvent`.
+///   if outputs.size() == 1, or `GpuMultiOutput` if outputs.size() > 1.
+/// - `GpuBatch`: runs InferAsync(inputTensors, outputs, stream). Emits one
+///   `GpuBatch` preserving `batchId`, per-item `FrameStamp`/`routeId`, and attaching
+///   a new `readyEvent`.
 class GpuInferModule : public GpuModuleBase {
 public:
     explicit GpuInferModule(std::string name, int defaultDeviceId = 0);
@@ -52,15 +50,9 @@ protected:
     void ProcessGpu(Message& inputMessage, GpuStream& stream) override;
 
 private:
-    void ReapCompletedInputs();
-
     std::string m_backendName = "mock";
     InferenceEngineConfig m_engineConfig;
     std::unique_ptr<IInferenceEngine> m_engine;
-
-    // Retains input GpuBuffers until the recorded stream event completes so
-    // upstream GpuMemoryPools cannot recycle & overwrite them across streams.
-    std::deque<std::pair<std::shared_ptr<GpuEvent>, std::vector<std::shared_ptr<GpuBuffer>>>> m_inFlightInputs;
 
     std::string m_metricInferCallsTotal;
     std::string m_metricInferItemsTotal;

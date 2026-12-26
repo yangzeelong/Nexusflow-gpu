@@ -1,6 +1,7 @@
 #include <nexusflow_gpu/core/GpuBuffer.hpp>
 
 #include <nexusflow_gpu/core/GpuDevice.hpp>
+#include <nexusflow_gpu/core/GpuEvent.hpp>
 #include <nexusflow_gpu/core/GpuStream.hpp>
 #include <nexusflow/Logging.hpp>
 
@@ -78,6 +79,17 @@ std::shared_ptr<GpuBuffer> GpuBuffer::WrapExternal(void* ptr,
     return std::shared_ptr<GpuBuffer>(new GpuBuffer(ptr, bytes, deviceId, type, std::move(deleter)));
 }
 
+std::shared_ptr<GpuBuffer> GpuBuffer::WrapExternal(void* ptr,
+                                                   std::size_t bytes,
+                                                   int deviceId,
+                                                   MemoryType type,
+                                                   CompletionDeleter completionDeleter) {
+    if (ptr == nullptr || bytes == 0 || deviceId < 0) {
+        return nullptr;
+    }
+    return std::shared_ptr<GpuBuffer>(new GpuBuffer(ptr, bytes, deviceId, type, std::move(completionDeleter)));
+}
+
 GpuBuffer::GpuBuffer(void* ptr, std::size_t bytes, int deviceId, MemoryType type, Deleter deleter)
     : m_ptr(ptr),
       m_sizeBytes(bytes),
@@ -86,12 +98,59 @@ GpuBuffer::GpuBuffer(void* ptr, std::size_t bytes, int deviceId, MemoryType type
       m_id(NextBufferId()),
       m_deleter(std::move(deleter)) {}
 
+GpuBuffer::GpuBuffer(void* ptr, std::size_t bytes, int deviceId, MemoryType type, CompletionDeleter completionDeleter)
+    : m_ptr(ptr),
+      m_sizeBytes(bytes),
+      m_deviceId(deviceId),
+      m_type(type),
+      m_id(NextBufferId()),
+      m_completionDeleter(std::move(completionDeleter)) {}
+
 GpuBuffer::~GpuBuffer() {
-    if (m_ptr != nullptr && m_deleter) {
-        m_deleter(m_ptr);
+    std::vector<std::shared_ptr<GpuEvent>> events;
+    {
+        std::lock_guard<std::mutex> lock(m_eventsMutex);
+        events.swap(m_completionEvents);
+    }
+
+    if (m_ptr != nullptr) {
+        if (m_completionDeleter) {
+            m_completionDeleter(m_ptr, std::move(events));
+        } else if (m_deleter) {
+            for (std::size_t i = 0; i < events.size(); ++i) {
+                if (!events[i]) {
+                    continue;
+                }
+                const GpuEventStatus status = events[i]->QueryStatus();
+                if (status == GpuEventStatus::kPending) {
+                    events[i]->Synchronize();
+                } else if (status == GpuEventStatus::kError) {
+                    LOG_ERROR("GpuBuffer id={} releasing with errored completion event", m_id);
+                }
+            }
+            m_deleter(m_ptr);
+        }
     }
     m_ptr = nullptr;
     m_sizeBytes = 0;
+}
+
+void GpuBuffer::AttachCompletionEvent(std::shared_ptr<GpuEvent> event) {
+    if (!event) {
+        return;
+    }
+    std::lock_guard<std::mutex> lock(m_eventsMutex);
+    for (std::size_t i = 0; i < m_completionEvents.size(); ++i) {
+        if (m_completionEvents[i].get() == event.get()) {
+            return;
+        }
+    }
+    m_completionEvents.push_back(std::move(event));
+}
+
+std::size_t GpuBuffer::CompletionEventCount() const {
+    std::lock_guard<std::mutex> lock(m_eventsMutex);
+    return m_completionEvents.size();
 }
 
 bool GpuBuffer::CopyFromHost(const void* src, std::size_t bytes, const GpuStream* stream) {

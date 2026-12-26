@@ -54,7 +54,7 @@ GpuStream::~GpuStream() {
 }
 
 bool GpuStream::WaitEvent(const GpuEvent& event) const {
-    if (!m_valid || !event.IsValid()) {
+    if (!m_valid || !event.IsValid() || event.HasTestErrorOverride()) {
         return false;
     }
 #if NF_GPU_HAS_CUDA

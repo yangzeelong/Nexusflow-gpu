@@ -118,9 +118,10 @@ protected:
         bool finished = false;
         {
             std::lock_guard<std::mutex> lock(m_mutex);
-            for (std::size_t i = 0; i < batch.tensors.size(); ++i) {
+            for (std::size_t i = 0; i < batch.items.size(); ++i) {
+                ASSERT_TRUE(batch.items[i].IsTensor());
                 float firstVal = 0.0f;
-                ASSERT_TRUE(batch.tensors[i].buffer->CopyToHost(&firstVal, sizeof(float), &stream));
+                ASSERT_TRUE(batch.items[i].tensor.buffer->CopyToHost(&firstVal, sizeof(float), &stream));
                 ASSERT_TRUE(stream.Synchronize());
                 m_firstValues.push_back(firstVal);
             }
@@ -190,11 +191,18 @@ protected:
             std::lock_guard<std::mutex> lock(m_mutex);
             RecordedBatch record;
             record.batchId = batch.batchId;
-            record.routeIds = batch.routeIds;
-            record.batchFrameIds = batch.frameIds;
-            for (const auto& tensor : batch.tensors) {
-                record.streamIds.push_back(tensor.streamId);
-                record.frameIds.push_back(tensor.frameId);
+            for (const auto& item : batch.items) {
+                if (batch.hasRouteIds) {
+                    record.routeIds.push_back(item.routeId);
+                }
+                record.batchFrameIds.push_back(item.stamp.key.frameIndex);
+                if (item.IsTensor()) {
+                    record.streamIds.push_back(item.tensor.streamId);
+                    record.frameIds.push_back(item.tensor.frameId);
+                } else {
+                    record.streamIds.push_back(item.frame.streamId);
+                    record.frameIds.push_back(item.frame.frameId);
+                }
             }
             m_batches.push_back(std::move(record));
             if (m_batches.size() == m_expectedBatches) {
@@ -748,20 +756,34 @@ TEST(GpuPhase3Test, PostprocessGpuNmsRestoresPackedBatch16Identity) {
     ASSERT_EQ(ErrorCode::SUCCESS, pipeline->Init());
     ASSERT_EQ(ErrorCode::SUCCESS, pipeline->Start());
 
-    // Batch 1: packed batchSize=16 with both routeIds and frameIds populated.
+    // Batch 1: packed batchSize=16 with both routeIds and FrameStamps populated.
     GpuBatch packedWithRoutes;
     packedWithRoutes.batchId = 42u;
-    packedWithRoutes.tensors.push_back(makePackedTensor());
-    packedWithRoutes.routeIds = expectedRouteIds;
-    packedWithRoutes.frameIds = expectedFrameIds;
+    packedWithRoutes.hasRouteIds = true;
+    packedWithRoutes.packedOutputs.push_back(makePackedTensor());
+    for (std::size_t b = 0; b < batchSize; ++b) {
+        GpuBatchItem item;
+        item.kind = GpuBatchItemKind::kTensor;
+        item.routeId = expectedRouteIds[b];
+        item.stamp.key.sourceId = expectedRouteIds[b];
+        item.stamp.key.frameIndex = expectedFrameIds[b];
+        packedWithRoutes.items.push_back(std::move(item));
+    }
     ASSERT_EQ(PushResult::kOk, pipeline->Push("src", MakeMessage(std::move(packedWithRoutes))));
 
-    // Batch 2: packed batchSize=16 with frameIds populated but routeIds empty,
-    // verifying hasFrameIds works independently of routeIds.
+    // Batch 2: packed batchSize=16 with FrameStamps populated and hasRouteIds=false,
+    // verifying per-item identity works independently of multi-route mode.
     GpuBatch packedFrameIdsOnly;
     packedFrameIdsOnly.batchId = 43u;
-    packedFrameIdsOnly.tensors.push_back(makePackedTensor());
-    packedFrameIdsOnly.frameIds = expectedFrameIds;
+    packedFrameIdsOnly.hasRouteIds = false;
+    packedFrameIdsOnly.packedOutputs.push_back(makePackedTensor());
+    for (std::size_t b = 0; b < batchSize; ++b) {
+        GpuBatchItem item;
+        item.kind = GpuBatchItemKind::kTensor;
+        item.stamp.key.sourceId = 0u;
+        item.stamp.key.frameIndex = expectedFrameIds[b];
+        packedFrameIdsOnly.items.push_back(std::move(item));
+    }
     ASSERT_EQ(PushResult::kOk, pipeline->Push("src", MakeMessage(std::move(packedFrameIdsOnly))));
 
     ASSERT_EQ(std::future_status::ready, future.wait_for(std::chrono::seconds(5)));

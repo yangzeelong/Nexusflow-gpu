@@ -5,10 +5,13 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <mutex>
+#include <vector>
 
 namespace nexusflow {
 namespace gpu {
 
+class GpuEvent;
 class GpuStream;
 
 enum class MemoryType {
@@ -26,6 +29,7 @@ enum class MemoryType {
 class GpuBuffer {
 public:
     using Deleter = std::function<void(void*)>;
+    using CompletionDeleter = std::function<void(void*, std::vector<std::shared_ptr<GpuEvent>>&&)>;
 
     /// Allocates @p bytes on @p deviceId with the specified @p type.
     /// Returns nullptr on failure or if bytes == 0.
@@ -40,10 +44,25 @@ public:
                                                    MemoryType type,
                                                    Deleter deleter);
 
+    /// Wraps an externally owned pointer with a completion-aware deleter that
+    /// receives all attached GPU completion events when the last shared_ptr dies.
+    static std::shared_ptr<GpuBuffer> WrapExternal(void* ptr,
+                                                   std::size_t bytes,
+                                                   int deviceId,
+                                                   MemoryType type,
+                                                   CompletionDeleter completionDeleter);
+
     ~GpuBuffer();
 
     GpuBuffer(const GpuBuffer&) = delete;
     GpuBuffer& operator=(const GpuBuffer&) = delete;
+
+    /// Attaches a GPU completion event that must finish before this buffer's
+    /// underlying memory can be recycled or freed. Thread-safe.
+    void AttachCompletionEvent(std::shared_ptr<GpuEvent> event);
+
+    /// Returns the number of completion events currently attached to this buffer.
+    std::size_t CompletionEventCount() const;
 
     /// Copies @p bytes from host memory @p src into this buffer.
     /// When @p stream is non-null, executes asynchronously on @p stream.
@@ -69,6 +88,7 @@ public:
 
 private:
     GpuBuffer(void* ptr, std::size_t bytes, int deviceId, MemoryType type, Deleter deleter);
+    GpuBuffer(void* ptr, std::size_t bytes, int deviceId, MemoryType type, CompletionDeleter completionDeleter);
 
     static std::uint64_t NextBufferId();
 
@@ -78,6 +98,9 @@ private:
     MemoryType m_type = MemoryType::kDevice;
     std::uint64_t m_id = 0;
     Deleter m_deleter;
+    CompletionDeleter m_completionDeleter;
+    mutable std::mutex m_eventsMutex;
+    std::vector<std::shared_ptr<GpuEvent>> m_completionEvents;
 };
 
 } // namespace gpu

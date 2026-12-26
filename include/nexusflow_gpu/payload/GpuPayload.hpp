@@ -4,11 +4,13 @@
 #include <nexusflow/Message.hpp>
 #include <nexusflow_gpu/core/GpuBuffer.hpp>
 #include <nexusflow_gpu/core/GpuEvent.hpp>
+#include <nexusflow_gpu/payload/FrameIdentity.hpp>
 
 #include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace nexusflow {
@@ -50,11 +52,13 @@ struct GpuFrame {
     std::uint64_t frameId = 0;
     std::int64_t ptsUs = 0;
     std::uint32_t streamId = 0;
+    FrameStamp stamp;
     int width = 0;
     int height = 0;
     int pitch = 0;
     PixelFormat format = PixelFormat::kUnknown;
 
+    FrameStamp EffectiveStamp() const { return ResolveFrameStamp(stamp, frameId, streamId, ptsUs); }
     bool IsValid() const { return buffer != nullptr && buffer->IsValid(); }
 };
 
@@ -68,33 +72,95 @@ struct GpuTensor {
     std::string name;
     std::uint64_t frameId = 0;
     std::uint32_t streamId = 0;
+    FrameStamp stamp;
 
+    FrameStamp EffectiveStamp() const { return ResolveFrameStamp(stamp, frameId, streamId, 0); }
     std::size_t ElementCount() const;
     std::size_t ExpectedBytes() const;
     bool IsValid() const { return buffer != nullptr && buffer->IsValid(); }
 };
 
-/// Aggregated batch payload to satisfy NexusFlow's single-output-per-Process
-/// contract (ADR-0004) while enabling batched GPU inference.
+/// Kind of payload held inside a GpuBatchItem.
+enum class GpuBatchItemKind {
+    kFrame = 0,
+    kTensor,
+};
+
+/// Single item inside a multi-frame GpuBatch (ADR-001).
+/// Carries its own FrameStamp and routeId directly so per-item identity is never
+/// guessed via `frameIdBase + b` or stored in error-prone parallel arrays.
+struct GpuBatchItem {
+    GpuBatchItemKind kind = GpuBatchItemKind::kTensor;
+    GpuFrame frame;
+    GpuTensor tensor;
+    FrameStamp stamp;
+    std::uint32_t routeId = 0;
+
+    static GpuBatchItem FromFrame(GpuFrame f, std::uint32_t route = 0) {
+        GpuBatchItem item;
+        item.kind = GpuBatchItemKind::kFrame;
+        item.stamp = f.EffectiveStamp();
+        item.routeId = route;
+        item.frame = std::move(f);
+        item.frame.stamp = item.stamp;
+        item.frame.frameId = item.stamp.key.frameIndex;
+        item.frame.streamId = item.stamp.key.sourceId;
+        item.frame.ptsUs = item.stamp.ptsUs;
+        return item;
+    }
+
+    static GpuBatchItem FromTensor(GpuTensor t, std::uint32_t route = 0) {
+        GpuBatchItem item;
+        item.kind = GpuBatchItemKind::kTensor;
+        item.stamp = t.EffectiveStamp();
+        item.routeId = route;
+        item.tensor = std::move(t);
+        item.tensor.stamp = item.stamp;
+        item.tensor.frameId = item.stamp.key.frameIndex;
+        item.tensor.streamId = item.stamp.key.sourceId;
+        return item;
+    }
+
+    bool IsFrame() const { return kind == GpuBatchItemKind::kFrame; }
+    bool IsTensor() const { return kind == GpuBatchItemKind::kTensor; }
+    bool IsValid() const { return IsFrame() ? frame.IsValid() : tensor.IsValid(); }
+};
+
+/// Aggregated multi-frame batch payload to satisfy NexusFlow's single-output-per-Process
+/// contract (ADR-0004) while preserving explicit per-item identity (ADR-001).
+///
+/// Strictly represents multi-frame aggregation (single-frame multi-head outputs
+/// use GpuMultiOutput instead).
 struct GpuBatch {
-    std::vector<GpuFrame> frames;
-    std::vector<GpuTensor> tensors;
+    std::vector<GpuBatchItem> items;
+
+    /// Optional packed output tensor(s) produced by a batched inference engine
+    /// (e.g., TensorRT outputting a single [B, C, A] tensor for B items).
+    /// When non-empty, `items` still carries all B per-item FrameStamp/routeId entries.
+    std::vector<GpuTensor> packedOutputs;
+
     std::shared_ptr<GpuEvent> readyEvent;
 
     std::uint64_t batchId = 0;
 
-    /// Route (input stream) each item came from, parallel to `frames` followed
-    /// by `tensors`. Empty for single-route batches. A multi-route batcher fills
-    /// it so downstream stages can split results back per stream.
-    std::vector<std::uint32_t> routeIds;
+    /// True when produced by a multi-route batcher (item.routeId is meaningful
+    /// and should be propagated to DetectionBatch::routeIds).
+    bool hasRouteIds = false;
 
-    /// Source frameId of each item, parallel to `routeIds`. A batched inference
-    /// engine only reports the first input's frameId on its output tensor, so
-    /// downstream stages need this to restore per-item identity.
-    std::vector<std::uint64_t> frameIds;
+    std::size_t Size() const { return items.size(); }
+    bool Empty() const { return items.empty(); }
+    bool HasPackedOutputs() const { return !packedOutputs.empty(); }
+};
 
-    std::size_t Size() const { return frames.size() + tensors.size(); }
-    bool Empty() const { return frames.empty() && tensors.empty(); }
+/// Single-frame multi-head inference output (ADR-001).
+/// Keeps single-frame multi-output tensors strictly separate from multi-frame GpuBatch.
+struct GpuMultiOutput {
+    FrameStamp stamp;
+    std::vector<GpuTensor> outputs;
+    std::shared_ptr<GpuEvent> readyEvent;
+
+    std::size_t Size() const { return outputs.size(); }
+    bool Empty() const { return outputs.empty(); }
 };
 
 /// Control signal asking a stateful GPU stage (such as GpuBatcherModule)
@@ -122,6 +188,7 @@ struct Detection {
 struct FrameDetections {
     std::uint64_t frameId = 0;
     std::uint32_t streamId = 0;
+    FrameStamp stamp;
     std::vector<Detection> detections;
 };
 
@@ -155,6 +222,7 @@ struct PoseDetection {
 struct FramePoses {
     std::uint64_t frameId = 0;
     std::uint32_t streamId = 0;
+    FrameStamp stamp;
     std::vector<PoseDetection> poses;
 };
 
@@ -175,6 +243,11 @@ struct CloneAble<gpu::GpuTensor> {
 template <>
 struct CloneAble<gpu::GpuBatch> {
     static gpu::GpuBatch Clone(const gpu::GpuBatch& src);
+};
+
+template <>
+struct CloneAble<gpu::GpuMultiOutput> {
+    static gpu::GpuMultiOutput Clone(const gpu::GpuMultiOutput& src);
 };
 
 } // namespace nexusflow

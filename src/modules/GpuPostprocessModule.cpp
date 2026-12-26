@@ -166,161 +166,268 @@ std::vector<Detection> GpuPostprocessModule::ApplyNms(const std::vector<Detectio
     return kept;
 }
 
-FrameDetections GpuPostprocessModule::DecodeTensor(const GpuTensor& tensor,
-                                                   GpuStream& stream,
-                                                   std::uint64_t frameIdBase) const {
-    FrameDetections result;
-    result.frameId = frameIdBase;
-    result.streamId = tensor.streamId;
+std::shared_ptr<GpuBuffer> GpuPostprocessModule::AcquirePinnedHost(std::size_t bytes) const {
+    if (bytes == 0) {
+        return nullptr;
+    }
+    if (m_scratchPool) {
+        auto buf = m_scratchPool->Acquire(bytes, MemoryType::kPinnedHost);
+        if (buf) {
+            return buf;
+        }
+    }
+    return GpuBuffer::Allocate(bytes, GetDeviceId(), MemoryType::kPinnedHost);
+}
 
+std::vector<FrameDetections> GpuPostprocessModule::DecodeXyxy6Tensor(
+    const GpuTensor& tensor,
+    GpuStream& stream,
+    const std::vector<FrameStamp>& stamps) const {
     if (!tensor.IsValid() || tensor.dtype != DataType::kFloat32) {
         throw std::runtime_error("GpuPostprocessModule '" + GetModuleName() + "' expects valid FP32 GpuTensor");
     }
-
-    const std::size_t numRows = ResolveXyxy6Rows(tensor);
-    if (numRows == 0) {
-        return result;
+    if (stamps.empty()) {
+        throw std::runtime_error("GpuPostprocessModule '" + GetModuleName() + "' received empty FrameStamp list");
     }
-    const std::size_t requiredBytes = numRows * 6u * sizeof(float);
-    if (tensor.buffer->SizeBytes() < requiredBytes) {
+
+    std::size_t batchSize = 1;
+    std::size_t numRowsPerBatch = 0;
+
+    if (tensor.shape.size() == 3) {
+        if (tensor.shape[0] <= 0 || tensor.shape[1] < 0 || tensor.shape[2] != 6) {
+            throw std::runtime_error("GpuPostprocessModule '" + GetModuleName() +
+                                     "' invalid 3D xyxy6 tensor shape (expected [B, R, 6])");
+        }
+        batchSize = static_cast<std::size_t>(tensor.shape[0]);
+        numRowsPerBatch = static_cast<std::size_t>(tensor.shape[1]);
+        if (batchSize != stamps.size()) {
+            throw std::runtime_error("GpuPostprocessModule '" + GetModuleName() +
+                                     "' xyxy6 shape[0] (" + std::to_string(batchSize) +
+                                     ") does not match input item count (" + std::to_string(stamps.size()) + ")");
+        }
+    } else {
+        if (stamps.size() > 1) {
+            throw std::runtime_error("GpuPostprocessModule '" + GetModuleName() +
+                                     "' xyxy6 packed batch with B=" + std::to_string(stamps.size()) +
+                                     " > 1 requires 3D [B, R, 6] tensor shape");
+        }
+        batchSize = 1;
+        numRowsPerBatch = ResolveXyxy6Rows(tensor);
+    }
+
+    std::vector<FrameDetections> results;
+    results.reserve(batchSize);
+
+    if (numRowsPerBatch == 0) {
+        for (std::size_t b = 0; b < batchSize; ++b) {
+            FrameDetections fd;
+            fd.stamp = stamps[b];
+            fd.frameId = stamps[b].key.frameIndex;
+            fd.streamId = stamps[b].key.sourceId;
+            results.push_back(std::move(fd));
+        }
+        return results;
+    }
+
+    const std::size_t kMaxFloats = std::numeric_limits<std::size_t>::max() / sizeof(float);
+    if (numRowsPerBatch > kMaxFloats / 6u) {
+        throw std::runtime_error("GpuPostprocessModule '" + GetModuleName() + "' xyxy6 row count overflow");
+    }
+    const std::size_t perBatchFloats = numRowsPerBatch * 6u;
+    if (batchSize > kMaxFloats / perBatchFloats) {
+        throw std::runtime_error("GpuPostprocessModule '" + GetModuleName() + "' xyxy6 batch shape overflow");
+    }
+    const std::size_t perBatchBytes = perBatchFloats * sizeof(float);
+    const std::size_t totalBytes = batchSize * perBatchBytes;
+    if (tensor.buffer->SizeBytes() < totalBytes) {
         throw std::runtime_error("GpuPostprocessModule '" + GetModuleName() + "' buffer smaller than xyxy6 shape");
     }
 
 #if NF_GPU_HAS_CUDA
     if (tensor.buffer->Type() == MemoryType::kDevice && m_scratchPool) {
         const bool useGpuNms = ShouldUseGpuNms();
+        cudaStream_t rawStream = static_cast<cudaStream_t>(stream.NativeHandle());
+
         auto countBuf = m_scratchPool->Acquire(sizeof(unsigned int), MemoryType::kDevice);
-        auto candidateBuf = m_scratchPool->Acquire(requiredBytes, MemoryType::kDevice);
-        if (!countBuf || !candidateBuf ||
+        auto candidateBuf = m_scratchPool->Acquire(perBatchBytes, MemoryType::kDevice);
+        auto pinnedCountBuf = AcquirePinnedHost(sizeof(unsigned int));
+        if (!countBuf || !candidateBuf || !pinnedCountBuf ||
             countBuf->Type() != MemoryType::kDevice || candidateBuf->Type() != MemoryType::kDevice) {
             throw std::runtime_error("GpuPostprocessModule '" + GetModuleName() +
                                      "' failed to acquire CUDA decode scratch buffers");
         }
 
-        cudaStream_t rawStream = static_cast<cudaStream_t>(stream.NativeHandle());
-        cudaError_t err = cudaMemsetAsync(countBuf->Data(), 0, sizeof(unsigned int), rawStream);
-        if (err == cudaSuccess) {
-            err = cuda::LaunchDecodeXyxy6(static_cast<const float*>(tensor.buffer->Data()),
-                                          numRows,
-                                          m_scoreThreshold,
-                                          static_cast<float*>(candidateBuf->Data()),
-                                          static_cast<unsigned int*>(countBuf->Data()),
-                                          rawStream);
-        }
+        const std::size_t keptRows = m_maxDetections;
+        const std::size_t keptBytes = keptRows * 6u * sizeof(float);
+        std::shared_ptr<GpuBuffer> keptCountBuf;
+        std::shared_ptr<GpuBuffer> keptBuf;
+        std::shared_ptr<GpuBuffer> workspaceBuf;
+        std::shared_ptr<GpuBuffer> pinnedDataBuf;
+        std::size_t workspaceBytes = 0;
 
         if (useGpuNms) {
-            const std::size_t keptRows = m_maxDetections;
-            const std::size_t keptBytes = keptRows * 6u * sizeof(float);
-            const std::size_t workspaceBytes = cuda::NmsWorkspaceBytes(1, numRows, m_maxDetections);
-            auto keptCountBuf = m_scratchPool->Acquire(sizeof(unsigned int), MemoryType::kDevice);
-            auto keptBuf = m_scratchPool->Acquire(keptBytes, MemoryType::kDevice);
-            auto workspaceBuf = m_scratchPool->Acquire(workspaceBytes, MemoryType::kDevice);
-            if (!keptCountBuf || !keptBuf || !workspaceBuf ||
+            workspaceBytes = cuda::NmsWorkspaceBytes(1, numRowsPerBatch, m_maxDetections);
+            keptCountBuf = m_scratchPool->Acquire(sizeof(unsigned int), MemoryType::kDevice);
+            keptBuf = m_scratchPool->Acquire(keptBytes, MemoryType::kDevice);
+            workspaceBuf = m_scratchPool->Acquire(workspaceBytes, MemoryType::kDevice);
+            pinnedDataBuf = AcquirePinnedHost(keptBytes);
+            if (!keptCountBuf || !keptBuf || !workspaceBuf || !pinnedDataBuf ||
                 keptCountBuf->Type() != MemoryType::kDevice || keptBuf->Type() != MemoryType::kDevice ||
                 workspaceBuf->Type() != MemoryType::kDevice) {
                 stream.Synchronize();
                 throw std::runtime_error("GpuPostprocessModule '" + GetModuleName() +
                                          "' failed to acquire CUDA NMS scratch buffers");
             }
-            if (err == cudaSuccess) {
-                err = cuda::LaunchNms(static_cast<const float*>(candidateBuf->Data()),
-                                      static_cast<const unsigned int*>(countBuf->Data()),
-                                      numRows * 6u,
-                                      1,
-                                      numRows,
-                                      m_scoreThreshold,
-                                      m_nmsIouThreshold,
-                                      m_maxDetections,
-                                      static_cast<float*>(keptBuf->Data()),
-                                      static_cast<unsigned int*>(keptCountBuf->Data()),
-                                      workspaceBuf->Data(),
-                                      workspaceBytes,
-                                      rawStream);
-            }
-
-            unsigned int hostCount = 0;
-            std::vector<float> hostKept(keptRows * 6u, 0.0f);
-            if (err == cudaSuccess) {
-                err = cudaMemcpyAsync(&hostCount,
-                                      keptCountBuf->Data(),
-                                      sizeof(unsigned int),
-                                      cudaMemcpyDeviceToHost,
-                                      rawStream);
-            }
-            if (err == cudaSuccess) {
-                err = cudaMemcpyAsync(hostKept.data(),
-                                      keptBuf->Data(),
-                                      keptBytes,
-                                      cudaMemcpyDeviceToHost,
-                                      rawStream);
-            }
-            err = SynchronizeAndGetError(stream, err);
-            if (err != cudaSuccess) {
+        } else {
+            pinnedDataBuf = AcquirePinnedHost(perBatchBytes);
+            if (!pinnedDataBuf) {
                 throw std::runtime_error("GpuPostprocessModule '" + GetModuleName() +
-                                         "' CUDA xyxy6 decode/NMS failed: " + cudaGetErrorString(err));
+                                         "' failed to acquire pinned host decode buffer");
+            }
+        }
+
+        for (std::size_t b = 0; b < batchSize; ++b) {
+            const float* srcSlice = static_cast<const float*>(tensor.buffer->Data()) + b * perBatchFloats;
+            cudaError_t err = cudaMemsetAsync(countBuf->Data(), 0, sizeof(unsigned int), rawStream);
+            if (err == cudaSuccess) {
+                err = cuda::LaunchDecodeXyxy6(srcSlice,
+                                              numRowsPerBatch,
+                                              m_scoreThreshold,
+                                              static_cast<float*>(candidateBuf->Data()),
+                                              static_cast<unsigned int*>(countBuf->Data()),
+                                              rawStream);
             }
 
-            const std::size_t count = std::min<std::size_t>(static_cast<std::size_t>(hostCount), keptRows);
-            result.detections.reserve(count);
-            for (std::size_t r = 0; r < count; ++r) {
-                result.detections.push_back(DetectionFromRow(&hostKept[r * 6u]));
+            if (useGpuNms) {
+                if (err == cudaSuccess) {
+                    err = cuda::LaunchNms(static_cast<const float*>(candidateBuf->Data()),
+                                          static_cast<const unsigned int*>(countBuf->Data()),
+                                          perBatchFloats,
+                                          1,
+                                          numRowsPerBatch,
+                                          m_scoreThreshold,
+                                          m_nmsIouThreshold,
+                                          m_maxDetections,
+                                          static_cast<float*>(keptBuf->Data()),
+                                          static_cast<unsigned int*>(keptCountBuf->Data()),
+                                          workspaceBuf->Data(),
+                                          workspaceBytes,
+                                          rawStream);
+                }
+                if (err == cudaSuccess) {
+                    err = cudaMemcpyAsync(pinnedCountBuf->Data(),
+                                          keptCountBuf->Data(),
+                                          sizeof(unsigned int),
+                                          cudaMemcpyDeviceToHost,
+                                          rawStream);
+                }
+                if (err == cudaSuccess) {
+                    err = cudaMemcpyAsync(pinnedDataBuf->Data(),
+                                          keptBuf->Data(),
+                                          keptBytes,
+                                          cudaMemcpyDeviceToHost,
+                                          rawStream);
+                }
+                err = SynchronizeAndGetError(stream, err);
+                if (err != cudaSuccess) {
+                    throw std::runtime_error("GpuPostprocessModule '" + GetModuleName() +
+                                             "' CUDA xyxy6 decode/NMS failed: " + cudaGetErrorString(err));
+                }
+
+                const unsigned int hostCount = *static_cast<const unsigned int*>(pinnedCountBuf->Data());
+                const float* hostKept = static_cast<const float*>(pinnedDataBuf->Data());
+                const std::size_t count = std::min<std::size_t>(static_cast<std::size_t>(hostCount), keptRows);
+
+                FrameDetections fd;
+                fd.stamp = stamps[b];
+                fd.frameId = stamps[b].key.frameIndex;
+                fd.streamId = stamps[b].key.sourceId;
+                fd.detections.reserve(count);
+                for (std::size_t r = 0; r < count; ++r) {
+                    fd.detections.push_back(DetectionFromRow(hostKept + r * 6u));
+                }
+                results.push_back(std::move(fd));
+            } else {
+                if (err == cudaSuccess) {
+                    err = cudaMemcpyAsync(pinnedCountBuf->Data(),
+                                          countBuf->Data(),
+                                          sizeof(unsigned int),
+                                          cudaMemcpyDeviceToHost,
+                                          rawStream);
+                }
+                if (err == cudaSuccess) {
+                    err = cudaMemcpyAsync(pinnedDataBuf->Data(),
+                                          candidateBuf->Data(),
+                                          perBatchBytes,
+                                          cudaMemcpyDeviceToHost,
+                                          rawStream);
+                }
+                err = SynchronizeAndGetError(stream, err);
+                if (err != cudaSuccess) {
+                    throw std::runtime_error("GpuPostprocessModule '" + GetModuleName() +
+                                             "' CUDA xyxy6 decode failed: " + cudaGetErrorString(err));
+                }
+
+                const unsigned int hostCount = *static_cast<const unsigned int*>(pinnedCountBuf->Data());
+                const float* hostCandidates = static_cast<const float*>(pinnedDataBuf->Data());
+                const std::size_t count =
+                    std::min<std::size_t>(static_cast<std::size_t>(hostCount), numRowsPerBatch);
+                std::vector<Detection> raw;
+                raw.reserve(count);
+                for (std::size_t r = 0; r < count; ++r) {
+                    raw.push_back(DetectionFromRow(hostCandidates + r * 6u));
+                }
+
+                FrameDetections fd;
+                fd.stamp = stamps[b];
+                fd.frameId = stamps[b].key.frameIndex;
+                fd.streamId = stamps[b].key.sourceId;
+                fd.detections = ApplyNms(raw, m_scoreThreshold, m_nmsIouThreshold, m_maxDetections);
+                results.push_back(std::move(fd));
             }
-            return result;
         }
-
-        unsigned int hostCount = 0;
-        std::vector<float> hostCandidates(numRows * 6u, 0.0f);
-        if (err == cudaSuccess) {
-            err = cudaMemcpyAsync(&hostCount,
-                                  countBuf->Data(),
-                                  sizeof(unsigned int),
-                                  cudaMemcpyDeviceToHost,
-                                  rawStream);
-        }
-        if (err == cudaSuccess) {
-            err = cudaMemcpyAsync(hostCandidates.data(),
-                                  candidateBuf->Data(),
-                                  requiredBytes,
-                                  cudaMemcpyDeviceToHost,
-                                  rawStream);
-        }
-        err = SynchronizeAndGetError(stream, err);
-        if (err != cudaSuccess) {
-            throw std::runtime_error("GpuPostprocessModule '" + GetModuleName() +
-                                     "' CUDA xyxy6 decode failed: " + cudaGetErrorString(err));
-        }
-
-        const std::size_t count = std::min<std::size_t>(static_cast<std::size_t>(hostCount), numRows);
-        std::vector<Detection> raw;
-        raw.reserve(count);
-        for (std::size_t r = 0; r < count; ++r) {
-            raw.push_back(DetectionFromRow(&hostCandidates[r * 6u]));
-        }
-        result.detections = ApplyNms(raw, m_scoreThreshold, m_nmsIouThreshold, m_maxDetections);
-        return result;
+        return results;
     }
 #endif
 
-    std::vector<float> host(numRows * 6u, 0.0f);
-    if (!tensor.buffer->CopyToHost(host.data(), requiredBytes, &stream) || !stream.Synchronize()) {
+    auto pinnedHost = AcquirePinnedHost(totalBytes);
+    if (!pinnedHost) {
+        throw std::runtime_error("GpuPostprocessModule '" + GetModuleName() +
+                                 "' failed to acquire pinned host buffer for xyxy6 D2H");
+    }
+    if (!tensor.buffer->CopyToHost(pinnedHost->Data(), totalBytes, &stream) || !stream.Synchronize()) {
         throw std::runtime_error("GpuPostprocessModule '" + GetModuleName() + "' failed to copy tensor to host");
     }
 
-    std::vector<Detection> raw;
-    raw.reserve(numRows);
-    for (std::size_t r = 0; r < numRows; ++r) {
-        raw.push_back(DetectionFromRow(&host[r * 6u]));
+    const float* host = static_cast<const float*>(pinnedHost->Data());
+    for (std::size_t b = 0; b < batchSize; ++b) {
+        const float* base = host + b * perBatchFloats;
+        std::vector<Detection> raw;
+        raw.reserve(numRowsPerBatch);
+        for (std::size_t r = 0; r < numRowsPerBatch; ++r) {
+            raw.push_back(DetectionFromRow(base + r * 6u));
+        }
+
+        FrameDetections fd;
+        fd.stamp = stamps[b];
+        fd.frameId = stamps[b].key.frameIndex;
+        fd.streamId = stamps[b].key.sourceId;
+        fd.detections = ApplyNms(raw, m_scoreThreshold, m_nmsIouThreshold, m_maxDetections);
+        results.push_back(std::move(fd));
     }
 
-    result.detections = ApplyNms(raw, m_scoreThreshold, m_nmsIouThreshold, m_maxDetections);
-    return result;
+    return results;
 }
 
-std::vector<FrameDetections> GpuPostprocessModule::DecodeYoloV8Tensor(const GpuTensor& tensor,
-                                                                     GpuStream& stream,
-                                                                     std::uint64_t frameIdBase) const {
+std::vector<FrameDetections> GpuPostprocessModule::DecodeYoloV8Tensor(
+    const GpuTensor& tensor,
+    GpuStream& stream,
+    const std::vector<FrameStamp>& stamps) const {
     if (!tensor.IsValid() || tensor.dtype != DataType::kFloat32) {
         throw std::runtime_error("GpuPostprocessModule '" + GetModuleName() + "' expects valid FP32 GpuTensor");
+    }
+    if (stamps.empty()) {
+        throw std::runtime_error("GpuPostprocessModule '" + GetModuleName() + "' received empty FrameStamp list");
     }
 
     std::int64_t rawBatch = 1;
@@ -344,6 +451,11 @@ std::vector<FrameDetections> GpuPostprocessModule::DecodeYoloV8Tensor(const GpuT
     }
 
     const std::size_t batchSize = static_cast<std::size_t>(rawBatch);
+    if (batchSize != stamps.size()) {
+        throw std::runtime_error("GpuPostprocessModule '" + GetModuleName() +
+                                 "' yolov8 shape[0] (" + std::to_string(batchSize) +
+                                 ") does not match input item count (" + std::to_string(stamps.size()) + ")");
+    }
     const std::size_t channels = static_cast<std::size_t>(rawChannels);
     const std::size_t numAnchors = static_cast<std::size_t>(rawAnchors);
 
@@ -367,7 +479,8 @@ std::vector<FrameDetections> GpuPostprocessModule::DecodeYoloV8Tensor(const GpuT
         const std::size_t candidatesBytes = batchSize * numAnchors * 6u * sizeof(float);
         auto countsBuf = m_scratchPool->Acquire(countsBytes, MemoryType::kDevice);
         auto candidatesBuf = m_scratchPool->Acquire(candidatesBytes, MemoryType::kDevice);
-        if (!countsBuf || !candidatesBuf ||
+        auto pinnedCountsBuf = AcquirePinnedHost(countsBytes);
+        if (!countsBuf || !candidatesBuf || !pinnedCountsBuf ||
             countsBuf->Type() != MemoryType::kDevice || candidatesBuf->Type() != MemoryType::kDevice) {
             throw std::runtime_error("GpuPostprocessModule '" + GetModuleName() +
                                      "' failed to acquire CUDA decode scratch buffers");
@@ -393,7 +506,8 @@ std::vector<FrameDetections> GpuPostprocessModule::DecodeYoloV8Tensor(const GpuT
             auto keptCountsBuf = m_scratchPool->Acquire(countsBytes, MemoryType::kDevice);
             auto keptBuf = m_scratchPool->Acquire(keptBytes, MemoryType::kDevice);
             auto workspaceBuf = m_scratchPool->Acquire(workspaceBytes, MemoryType::kDevice);
-            if (!keptCountsBuf || !keptBuf || !workspaceBuf ||
+            auto pinnedKeptBuf = AcquirePinnedHost(keptBytes);
+            if (!keptCountsBuf || !keptBuf || !workspaceBuf || !pinnedKeptBuf ||
                 keptCountsBuf->Type() != MemoryType::kDevice || keptBuf->Type() != MemoryType::kDevice ||
                 workspaceBuf->Type() != MemoryType::kDevice) {
                 stream.Synchronize();
@@ -416,17 +530,15 @@ std::vector<FrameDetections> GpuPostprocessModule::DecodeYoloV8Tensor(const GpuT
                                       rawStream);
             }
 
-            std::vector<unsigned int> hostKeptCounts(batchSize, 0u);
-            std::vector<float> hostKept(batchSize * keptStrideFloats, 0.0f);
             if (err == cudaSuccess) {
-                err = cudaMemcpyAsync(hostKeptCounts.data(),
+                err = cudaMemcpyAsync(pinnedCountsBuf->Data(),
                                       keptCountsBuf->Data(),
                                       countsBytes,
                                       cudaMemcpyDeviceToHost,
                                       rawStream);
             }
             if (err == cudaSuccess) {
-                err = cudaMemcpyAsync(hostKept.data(),
+                err = cudaMemcpyAsync(pinnedKeptBuf->Data(),
                                       keptBuf->Data(),
                                       keptBytes,
                                       cudaMemcpyDeviceToHost,
@@ -438,16 +550,19 @@ std::vector<FrameDetections> GpuPostprocessModule::DecodeYoloV8Tensor(const GpuT
                                          "' CUDA yolov8 decode/NMS failed: " + cudaGetErrorString(err));
             }
 
+            const unsigned int* hostKeptCounts = static_cast<const unsigned int*>(pinnedCountsBuf->Data());
+            const float* hostKept = static_cast<const float*>(pinnedKeptBuf->Data());
             std::vector<FrameDetections> results;
             results.reserve(batchSize);
             for (std::size_t b = 0; b < batchSize; ++b) {
                 const std::size_t count =
                     std::min<std::size_t>(static_cast<std::size_t>(hostKeptCounts[b]), m_maxDetections);
                 FrameDetections fd;
-                fd.frameId = frameIdBase + b;
-                fd.streamId = tensor.streamId;
+                fd.stamp = stamps[b];
+                fd.frameId = stamps[b].key.frameIndex;
+                fd.streamId = stamps[b].key.sourceId;
                 fd.detections.reserve(count);
-                const float* base = hostKept.data() + b * keptStrideFloats;
+                const float* base = hostKept + b * keptStrideFloats;
                 for (std::size_t r = 0; r < count; ++r) {
                     fd.detections.push_back(DetectionFromRow(base + r * 6u));
                 }
@@ -456,17 +571,21 @@ std::vector<FrameDetections> GpuPostprocessModule::DecodeYoloV8Tensor(const GpuT
             return results;
         }
 
-        std::vector<unsigned int> hostCounts(batchSize, 0u);
-        std::vector<float> hostCandidates(batchSize * numAnchors * 6u, 0.0f);
+        auto pinnedCandidatesBuf = AcquirePinnedHost(candidatesBytes);
+        if (!pinnedCandidatesBuf) {
+            stream.Synchronize();
+            throw std::runtime_error("GpuPostprocessModule '" + GetModuleName() +
+                                     "' failed to acquire pinned host candidates buffer");
+        }
         if (err == cudaSuccess) {
-            err = cudaMemcpyAsync(hostCounts.data(),
+            err = cudaMemcpyAsync(pinnedCountsBuf->Data(),
                                   countsBuf->Data(),
                                   countsBytes,
                                   cudaMemcpyDeviceToHost,
                                   rawStream);
         }
         if (err == cudaSuccess) {
-            err = cudaMemcpyAsync(hostCandidates.data(),
+            err = cudaMemcpyAsync(pinnedCandidatesBuf->Data(),
                                   candidatesBuf->Data(),
                                   candidatesBytes,
                                   cudaMemcpyDeviceToHost,
@@ -478,20 +597,23 @@ std::vector<FrameDetections> GpuPostprocessModule::DecodeYoloV8Tensor(const GpuT
                                      "' CUDA yolov8 decode failed: " + cudaGetErrorString(err));
         }
 
+        const unsigned int* hostCounts = static_cast<const unsigned int*>(pinnedCountsBuf->Data());
+        const float* hostCandidates = static_cast<const float*>(pinnedCandidatesBuf->Data());
         std::vector<FrameDetections> results;
         results.reserve(batchSize);
         for (std::size_t b = 0; b < batchSize; ++b) {
             const std::size_t count = std::min<std::size_t>(
                 static_cast<std::size_t>(hostCounts[b]), numAnchors);
-            const float* base = hostCandidates.data() + b * numAnchors * 6u;
+            const float* base = hostCandidates + b * numAnchors * 6u;
             std::vector<Detection> raw;
             raw.reserve(count);
             for (std::size_t r = 0; r < count; ++r) {
                 raw.push_back(DetectionFromRow(base + r * 6u));
             }
             FrameDetections fd;
-            fd.frameId = frameIdBase + b;
-            fd.streamId = tensor.streamId;
+            fd.stamp = stamps[b];
+            fd.frameId = stamps[b].key.frameIndex;
+            fd.streamId = stamps[b].key.sourceId;
             fd.detections = ApplyNms(raw, m_scoreThreshold, m_nmsIouThreshold, m_maxDetections);
             results.push_back(std::move(fd));
         }
@@ -499,16 +621,22 @@ std::vector<FrameDetections> GpuPostprocessModule::DecodeYoloV8Tensor(const GpuT
     }
 #endif
 
-    std::vector<float> host(totalFloats, 0.0f);
-    if (!tensor.buffer->CopyToHost(host.data(), totalFloats * sizeof(float), &stream) || !stream.Synchronize()) {
+    const std::size_t totalBytes = totalFloats * sizeof(float);
+    auto pinnedHost = AcquirePinnedHost(totalBytes);
+    if (!pinnedHost) {
+        throw std::runtime_error("GpuPostprocessModule '" + GetModuleName() +
+                                 "' failed to acquire pinned host buffer for yolov8 D2H");
+    }
+    if (!tensor.buffer->CopyToHost(pinnedHost->Data(), totalBytes, &stream) || !stream.Synchronize()) {
         throw std::runtime_error("GpuPostprocessModule '" + GetModuleName() + "' failed to copy yolov8 tensor");
     }
 
+    const float* host = static_cast<const float*>(pinnedHost->Data());
     std::vector<FrameDetections> results;
     results.reserve(batchSize);
 
     for (std::size_t b = 0; b < batchSize; ++b) {
-        const float* base = &host[b * perBatchFloats];
+        const float* base = host + b * perBatchFloats;
         const float* cxRow = base + 0u * numAnchors;
         const float* cyRow = base + 1u * numAnchors;
         const float* wRow = base + 2u * numAnchors;
@@ -544,8 +672,9 @@ std::vector<FrameDetections> GpuPostprocessModule::DecodeYoloV8Tensor(const GpuT
         }
 
         FrameDetections fd;
-        fd.frameId = frameIdBase + b;
-        fd.streamId = tensor.streamId;
+        fd.stamp = stamps[b];
+        fd.frameId = stamps[b].key.frameIndex;
+        fd.streamId = stamps[b].key.sourceId;
         fd.detections = ApplyNms(raw, m_scoreThreshold, m_nmsIouThreshold, m_maxDetections);
         results.push_back(std::move(fd));
     }
@@ -559,89 +688,81 @@ void GpuPostprocessModule::ProcessGpu(Message& inputMessage, GpuStream& stream) 
 
     if (inputMessage.HasType<GpuTensor>()) {
         const auto& tensor = inputMessage.Borrow<GpuTensor>();
-        WaitInputReady(tensor.readyEvent);
+        RequireInputReady(tensor.readyEvent);
 
-        std::uint64_t itemCount = 1;
-        std::uint64_t detCount = 0;
-
-        if (m_format == "yolov8") {
-            auto decoded = DecodeYoloV8Tensor(tensor, stream, tensor.frameId);
-            itemCount = static_cast<std::uint64_t>(decoded.size());
-            for (std::size_t i = 0; i < decoded.size(); ++i) {
-                detCount += static_cast<std::uint64_t>(decoded[i].detections.size());
-            }
-            if (decoded.size() == 1) {
-                Broadcast(MakeMessage(std::move(decoded[0]), GetModuleName()));
-            } else {
-                DetectionBatch outBatch;
-                outBatch.items = std::move(decoded);
-                Broadcast(MakeMessage(std::move(outBatch), GetModuleName()));
-            }
-        } else {
-            FrameDetections dets = DecodeTensor(tensor, stream, tensor.frameId);
-            detCount = static_cast<std::uint64_t>(dets.detections.size());
-            Broadcast(MakeMessage(std::move(dets), GetModuleName()));
-        }
+        const std::vector<FrameStamp> singleStamp(1, tensor.EffectiveStamp());
+        std::vector<FrameDetections> decoded = (m_format == "yolov8")
+                                                   ? DecodeYoloV8Tensor(tensor, stream, singleStamp)
+                                                   : DecodeXyxy6Tensor(tensor, stream, singleStamp);
+        const std::uint64_t detCount =
+            decoded.empty() ? 0u : static_cast<std::uint64_t>(decoded[0].detections.size());
+        Broadcast(MakeMessage(std::move(decoded[0]), GetModuleName()));
 
         if (ctx) {
             auto t1 = std::chrono::steady_clock::now();
             double ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
-            ctx->GetMetrics().IncrementCounter(m_metricItemsTotal, itemCount);
+            ctx->GetMetrics().IncrementCounter(m_metricItemsTotal, 1);
             ctx->GetMetrics().IncrementCounter(m_metricDetectionsTotal, detCount);
-            ctx->GetMetrics().AddSample(m_metricPostprocessMs, ms, itemCount > 0 ? itemCount : 1);
+            ctx->GetMetrics().AddSample(m_metricPostprocessMs, ms, 1);
         }
         return;
     }
 
     if (inputMessage.HasType<GpuBatch>()) {
         const auto& batch = inputMessage.Borrow<GpuBatch>();
-        WaitInputReady(batch.readyEvent);
+        RequireInputReady(batch.readyEvent);
 
         DetectionBatch outBatch;
         outBatch.batchId = batch.batchId;
-
-        // A batched engine reports only the first input's frameId on its output
-        // tensors, so per-item identity comes from GpuBatch::frameIds when the
-        // batcher filled it. routeIds are propagated in parallel so downstream
-        // stages can split results back per stream.
-        //
-        // Two layouts reach this point:
-        //  - packed: the engine consumed N inputs as one batch and produced one
-        //    output tensor, so tensors.size()==1 while frameIds/routeIds hold N
-        //    entries; the decoded items are indexed by batch slot k.
-        //  - one-to-one: tensors.size()==N and entry i belongs to route i.
-        const bool hasRouteIds = !batch.routeIds.empty();
-        const bool hasFrameIds = !batch.frameIds.empty();
-        const bool packedBatch =
-            batch.tensors.size() == 1 && (batch.frameIds.size() > 1 || batch.routeIds.size() > 1);
+        outBatch.items.reserve(batch.items.size());
+        if (batch.hasRouteIds) {
+            outBatch.routeIds.reserve(batch.items.size());
+        }
 
         std::uint64_t totalDetCount = 0;
-        for (std::size_t i = 0; i < batch.tensors.size(); ++i) {
-            WaitInputReady(batch.tensors[i].readyEvent);
-            const std::uint64_t frameIdBase =
-                (hasFrameIds && !packedBatch && i < batch.frameIds.size()) ? batch.frameIds[i]
-                                                                          : batch.tensors[i].frameId;
-            if (m_format == "yolov8") {
-                auto decoded = DecodeYoloV8Tensor(batch.tensors[i], stream, frameIdBase);
-                for (std::size_t k = 0; k < decoded.size(); ++k) {
-                    if (hasFrameIds && packedBatch && k < batch.frameIds.size()) {
-                        decoded[k].frameId = batch.frameIds[k];
-                    }
-                    if (hasRouteIds) {
-                        const std::size_t routeIndex = packedBatch ? k : i;
-                        if (routeIndex < batch.routeIds.size()) {
-                            decoded[k].streamId = batch.routeIds[routeIndex];
-                            outBatch.routeIds.push_back(batch.routeIds[routeIndex]);
-                        }
-                    }
-                    totalDetCount += static_cast<std::uint64_t>(decoded[k].detections.size());
-                    outBatch.items.push_back(std::move(decoded[k]));
+
+        if (batch.HasPackedOutputs()) {
+            if (batch.packedOutputs.size() != 1) {
+                throw std::runtime_error("GpuPostprocessModule '" + GetModuleName() +
+                                         "' expects exactly 1 packed output tensor in GpuBatch, got " +
+                                         std::to_string(batch.packedOutputs.size()));
+            }
+            const auto& packed = batch.packedOutputs[0];
+            RequireInputReady(packed.readyEvent);
+
+            std::vector<FrameStamp> stamps;
+            stamps.reserve(batch.items.size());
+            for (std::size_t i = 0; i < batch.items.size(); ++i) {
+                stamps.push_back(batch.items[i].stamp);
+            }
+
+            std::vector<FrameDetections> decoded = (m_format == "yolov8")
+                                                       ? DecodeYoloV8Tensor(packed, stream, stamps)
+                                                       : DecodeXyxy6Tensor(packed, stream, stamps);
+            for (std::size_t b = 0; b < decoded.size(); ++b) {
+                if (batch.hasRouteIds) {
+                    decoded[b].streamId = batch.items[b].routeId;
+                    outBatch.routeIds.push_back(batch.items[b].routeId);
                 }
-            } else {
-                FrameDetections dets = DecodeTensor(batch.tensors[i], stream, frameIdBase);
-                if (hasRouteIds && i < batch.routeIds.size()) {
-                    dets.streamId = batch.routeIds[i];
-                    outBatch.routeIds.push_back(batch.routeIds[i]);
+                totalDetCount += static_cast<std::uint64_t>(decoded[b].detections.size());
+                outBatch.items.push_back(std::move(decoded[b]));
+            }
+        } else {
+            for (std::size_t i = 0; i < batch.items.size(); ++i) {
+                const auto& item = batch.items[i];
+                if (!item.IsTensor()) {
+                    throw std::runtime_error("GpuPostprocessModule '" + GetModuleName() +
+                                             "' received non-tensor GpuBatchItem at index " + std::to_string(i));
+                }
+                RequireInputReady(item.tensor.readyEvent);
+                const std::vector<FrameStamp> singleStamp(1, item.stamp);
+                std::vector<FrameDetections> decoded = (m_format == "yolov8")
+                                                           ? DecodeYoloV8Tensor(item.tensor, stream, singleStamp)
+                                                           : DecodeXyxy6Tensor(item.tensor, stream, singleStamp);
+                FrameDetections dets = std::move(decoded[0]);
+                if (batch.hasRouteIds) {
+                    dets.streamId = item.routeId;
+                    outBatch.routeIds.push_back(item.routeId);
                 }
                 totalDetCount += static_cast<std::uint64_t>(dets.detections.size());
                 outBatch.items.push_back(std::move(dets));

@@ -1,6 +1,7 @@
 #ifndef NEXUSFLOW_GPU_CORE_GPU_EVENT_HPP
 #define NEXUSFLOW_GPU_CORE_GPU_EVENT_HPP
 
+#include <atomic>
 #include <cstdint>
 #include <memory>
 
@@ -8,6 +9,12 @@ namespace nexusflow {
 namespace gpu {
 
 class GpuStream;
+
+enum class GpuEventStatus {
+    kReady = 0,
+    kPending,
+    kError,
+};
 
 /// RAII wrapper around a GPU synchronization event (cudaEvent_t in CUDA mode,
 /// deterministic host-side state in mock mode).
@@ -28,8 +35,22 @@ public:
     /// Blocks the host thread until all work captured by this event completes.
     bool Synchronize() const;
 
-    /// Non-blocking check: returns true if the event has completed (or was never recorded).
+    /// Tri-state non-blocking status query: ready, still pending, or GPU error.
+    GpuEventStatus QueryStatus() const;
+
+    /// Non-blocking check: returns true iff QueryStatus() == GpuEventStatus::kReady.
     bool Query() const;
+
+    /// Test-only hook to deterministically simulate kPending / kError on both
+    /// mock and CUDA builds without inducing real GPU faults.
+    void SetTestStatusOverride(bool enabled, GpuEventStatus status = GpuEventStatus::kReady);
+
+    /// Returns true iff a test-only kError override is active (zero CUDA cost).
+    bool HasTestErrorOverride() const {
+        return m_hasTestStatusOverride.load(std::memory_order_acquire) &&
+               static_cast<GpuEventStatus>(m_testStatusOverride.load(std::memory_order_acquire)) ==
+                   GpuEventStatus::kError;
+    }
 
     /// Elapsed time in milliseconds between @p start and @p end.
     /// Both events must have been created with enableTiming=true and recorded/synchronized.
@@ -54,6 +75,10 @@ private:
     // Mock-mode state (unused when NF_GPU_HAS_CUDA=1).
     bool m_mockRecorded = false;
     std::int64_t m_mockTimestampNs = 0;
+
+    // Optional test-only status override (thread-safe).
+    std::atomic<bool> m_hasTestStatusOverride{false};
+    std::atomic<int> m_testStatusOverride{static_cast<int>(GpuEventStatus::kReady)};
 };
 
 } // namespace gpu

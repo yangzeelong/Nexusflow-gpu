@@ -46,13 +46,14 @@ gpu::GpuFrame CloneAble<gpu::GpuFrame>::Clone(const gpu::GpuFrame& src) {
     copy.frameId = src.frameId;
     copy.ptsUs = src.ptsUs;
     copy.streamId = src.streamId;
+    copy.stamp = src.stamp;
     copy.width = src.width;
     copy.height = src.height;
     copy.pitch = src.pitch;
     copy.format = src.format;
 
-    if (src.readyEvent) {
-        src.readyEvent->Synchronize();
+    if (src.readyEvent && !src.readyEvent->Synchronize()) {
+        throw std::runtime_error("CloneAble<GpuFrame>::Clone: failed to synchronize readyEvent");
     }
     if (src.buffer) {
         copy.buffer = src.buffer->Clone();
@@ -70,9 +71,10 @@ gpu::GpuTensor CloneAble<gpu::GpuTensor>::Clone(const gpu::GpuTensor& src) {
     copy.name = src.name;
     copy.frameId = src.frameId;
     copy.streamId = src.streamId;
+    copy.stamp = src.stamp;
 
-    if (src.readyEvent) {
-        src.readyEvent->Synchronize();
+    if (src.readyEvent && !src.readyEvent->Synchronize()) {
+        throw std::runtime_error("CloneAble<GpuTensor>::Clone: failed to synchronize readyEvent");
     }
     if (src.buffer) {
         copy.buffer = src.buffer->Clone();
@@ -86,25 +88,46 @@ gpu::GpuTensor CloneAble<gpu::GpuTensor>::Clone(const gpu::GpuTensor& src) {
 gpu::GpuBatch CloneAble<gpu::GpuBatch>::Clone(const gpu::GpuBatch& src) {
     gpu::GpuBatch copy;
     copy.batchId = src.batchId;
-    // Per-item identity must survive a deep clone: a fan-out that clones a
-    // multi-route batch would otherwise lose which stream each item came from.
-    copy.routeIds = src.routeIds;
-    copy.frameIds = src.frameIds;
+    copy.hasRouteIds = src.hasRouteIds;
 
-    if (src.readyEvent) {
-        src.readyEvent->Synchronize();
+    if (src.readyEvent && !src.readyEvent->Synchronize()) {
+        throw std::runtime_error("CloneAble<GpuBatch>::Clone: failed to synchronize readyEvent");
     }
 
-    copy.frames.reserve(src.frames.size());
-    for (std::size_t i = 0; i < src.frames.size(); ++i) {
-        copy.frames.push_back(CloneAble<gpu::GpuFrame>::Clone(src.frames[i]));
+    copy.items.reserve(src.items.size());
+    for (std::size_t i = 0; i < src.items.size(); ++i) {
+        gpu::GpuBatchItem itemCopy;
+        itemCopy.kind = src.items[i].kind;
+        itemCopy.stamp = src.items[i].stamp;
+        itemCopy.routeId = src.items[i].routeId;
+        if (itemCopy.IsFrame()) {
+            itemCopy.frame = CloneAble<gpu::GpuFrame>::Clone(src.items[i].frame);
+        } else {
+            itemCopy.tensor = CloneAble<gpu::GpuTensor>::Clone(src.items[i].tensor);
+        }
+        copy.items.push_back(std::move(itemCopy));
     }
 
-    copy.tensors.reserve(src.tensors.size());
-    for (std::size_t i = 0; i < src.tensors.size(); ++i) {
-        copy.tensors.push_back(CloneAble<gpu::GpuTensor>::Clone(src.tensors[i]));
+    copy.packedOutputs.reserve(src.packedOutputs.size());
+    for (std::size_t i = 0; i < src.packedOutputs.size(); ++i) {
+        copy.packedOutputs.push_back(CloneAble<gpu::GpuTensor>::Clone(src.packedOutputs[i]));
     }
 
+    return copy;
+}
+
+gpu::GpuMultiOutput CloneAble<gpu::GpuMultiOutput>::Clone(const gpu::GpuMultiOutput& src) {
+    gpu::GpuMultiOutput copy;
+    copy.stamp = src.stamp;
+
+    if (src.readyEvent && !src.readyEvent->Synchronize()) {
+        throw std::runtime_error("CloneAble<GpuMultiOutput>::Clone: failed to synchronize readyEvent");
+    }
+
+    copy.outputs.reserve(src.outputs.size());
+    for (std::size_t i = 0; i < src.outputs.size(); ++i) {
+        copy.outputs.push_back(CloneAble<gpu::GpuTensor>::Clone(src.outputs[i]));
+    }
     return copy;
 }
 
