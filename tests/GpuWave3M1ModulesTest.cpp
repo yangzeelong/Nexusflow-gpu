@@ -663,3 +663,112 @@ TEST(GpuWave3M1ModulesTest, GpuTilingOsdMissingFrameRefDoesNotOverlayNewBoxesOnS
     ASSERT_TRUE(ctx->GetMetrics().GetCounter("tiler_hold.missingFrameRefTotal", missingCounter));
     EXPECT_EQ(1u, missingCounter.total);
 }
+
+// -----------------------------------------------------------------------------
+// 9. GpuTilingOsdModule page-switch consistency: after switching away and back
+//    to a page (clearing m_cleanCanvas), a visible route without a newly
+//    blitted frame MUST NOT have its stale cached detections drawn onto the
+//    blank tile when another visible route on the same page blits.
+// -----------------------------------------------------------------------------
+TEST(GpuWave3M1ModulesTest, GpuTilingOsdPageSwitchDoesNotDrawStaleBoxesOnClearedBlankTile) {
+    if (GpuDevice::GetDeviceCount() == 0) {
+        GTEST_SKIP() << "No GPU device available on this host";
+    }
+
+    auto src = std::make_shared<M1PassiveSource>("src");
+    auto tiler = std::make_shared<GpuTilingOsdModule>("tiler_pageswitch");
+    auto sink = std::make_shared<GpuFrameCollectorSink>("sink");
+    Config cfg;
+    cfg.Add("routeCount", 4);
+    cfg.Add("gridCols", 2);
+    cfg.Add("gridRows", 1);
+    cfg.Add("pageSize", 2);
+    cfg.Add("tileWidth", 64);
+    cfg.Add("tileHeight", 48);
+    cfg.Add("modelWidth", 64);
+    cfg.Add("modelHeight", 48);
+    ASSERT_EQ(ErrorCode::SUCCESS, tiler->Configure(cfg));
+
+    PipelineBuilder builder;
+    builder.AddModules(src, tiler, sink).Connect(src, tiler).Connect(tiler, sink);
+    auto pipeline = builder.Build(8);
+    ASSERT_NE(nullptr, pipeline);
+    ASSERT_EQ(ErrorCode::SUCCESS, pipeline->Init());
+    ASSERT_EQ(ErrorCode::SUCCESS, pipeline->Start());
+
+    // Switch to page 1 (routes 2 & 3) and populate route 3 with a valid frame + detection.
+    tiler->SetPage(1);
+    DetectionBatch b1;
+    b1.batchId = 1;
+    b1.routeIds = {3u};
+    FrameDetections fd3;
+    fd3.streamId = 3;
+    fd3.frameId = 1;
+    fd3.stamp.key = {3u, 1u, 1u};
+    fd3.frameRef = MakeTestFrameRef(3u, 1u, 1u, 64, 48, 0x40);
+    Detection det3;
+    det3.box = {8.0f, 8.0f, 56.0f, 40.0f};
+    det3.classId = 0;
+    det3.score = 0.95f;
+    fd3.detections.push_back(det3);
+    b1.items.push_back(std::move(fd3));
+    ASSERT_EQ(PushResult::kOk, pipeline->Push("src", MakeMessage(std::move(b1))));
+    ASSERT_TRUE(sink->WaitFrames(1u, std::chrono::milliseconds(1500)));
+
+    // Switch away to page 0 and render one frame on route 0 (clears canvas).
+    tiler->SetPage(0);
+    DetectionBatch b2;
+    b2.batchId = 2;
+    b2.routeIds = {0u};
+    FrameDetections fd0;
+    fd0.streamId = 0;
+    fd0.frameId = 2;
+    fd0.stamp.key = {0u, 1u, 2u};
+    fd0.frameRef = MakeTestFrameRef(0u, 1u, 2u, 64, 48, 0x20);
+    b2.items.push_back(std::move(fd0));
+    ASSERT_EQ(PushResult::kOk, pipeline->Push("src", MakeMessage(std::move(b2))));
+    ASSERT_TRUE(sink->WaitFrames(2u, std::chrono::milliseconds(1500)));
+
+    // Switch back to page 1 (routes 2 & 3): push valid route 2 ONLY (route 3
+    // has no frame in this batch, so slot 1 [x in 64..127] must remain pure 0x00).
+    tiler->SetPage(1);
+    DetectionBatch b3;
+    b3.batchId = 3;
+    b3.routeIds = {2u};
+    FrameDetections fd2;
+    fd2.streamId = 2;
+    fd2.frameId = 3;
+    fd2.stamp.key = {2u, 1u, 3u};
+    fd2.frameRef = MakeTestFrameRef(2u, 1u, 3u, 64, 48, 0x55);
+    b3.items.push_back(std::move(fd2));
+    ASSERT_EQ(PushResult::kOk, pipeline->Push("src", MakeMessage(std::move(b3))));
+    ASSERT_TRUE(sink->WaitFrames(3u, std::chrono::milliseconds(1500)));
+
+    ASSERT_EQ(ErrorCode::SUCCESS, pipeline->Stop());
+    const auto frames = sink->Frames();
+    ASSERT_EQ(3u, frames.size());
+    const GpuFrame& last = frames[2];
+    ASSERT_TRUE(last.IsValid());
+    ASSERT_EQ(128, last.width);
+    ASSERT_EQ(48, last.height);
+    if (last.readyEvent) {
+        ASSERT_TRUE(last.readyEvent->Synchronize());
+    }
+    const std::size_t pitch = last.pitch > 0 ? static_cast<std::size_t>(last.pitch) : 128u * 3u;
+    std::vector<std::uint8_t> host(pitch * 48u, 0xFF);
+    ASSERT_TRUE(last.buffer->CopyToHost(host.data(), host.size()));
+
+    // Verify right half (route 3 tile, x in [64, 128)) is 100% black (zero stale OSD pixels).
+    std::size_t nonZeroInBlankTile = 0;
+    for (int y = 0; y < 48; ++y) {
+        const std::uint8_t* row = host.data() + static_cast<std::size_t>(y) * pitch;
+        for (int x = 64; x < 128; ++x) {
+            if (row[x * 3 + 0] != 0 || row[x * 3 + 1] != 0 || row[x * 3 + 2] != 0) {
+                ++nonZeroInBlankTile;
+            }
+        }
+    }
+    EXPECT_EQ(0u, nonZeroInBlankTile);
+
+    ASSERT_EQ(ErrorCode::SUCCESS, pipeline->DeInit());
+}

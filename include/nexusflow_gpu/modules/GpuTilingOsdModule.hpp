@@ -98,6 +98,7 @@ private:
     std::vector<ByteTracker> m_trackers;
     std::vector<std::vector<Detection>> m_routeModelDetections;
     std::vector<std::vector<int>> m_routeTrackIds;
+    std::vector<bool> m_routeHasCanvasTile;
 
     std::uint64_t m_compositeFrameId = 0;
     std::atomic<std::uint64_t> m_totalRenderedFrames{0};

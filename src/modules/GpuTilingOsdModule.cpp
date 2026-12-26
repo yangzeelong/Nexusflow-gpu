@@ -256,6 +256,7 @@ ErrorCode GpuTilingOsdModule::OnGpuInit() {
     m_trackers.assign(m_routeCount, ByteTracker());
     m_routeModelDetections.assign(m_routeCount, std::vector<Detection>());
     m_routeTrackIds.assign(m_routeCount, std::vector<int>());
+    m_routeHasCanvasTile.assign(m_routeCount, false);
     m_compositeFrameId = 0;
     m_totalRenderedFrames.store(0, std::memory_order_relaxed);
     m_hasRenderedLayout = false;
@@ -309,6 +310,9 @@ void GpuTilingOsdModule::RenderBatch(const DetectionBatch& batch, GpuStream& str
         if (!ClearBufferZero(*m_cleanCanvas, stream)) {
             throw std::runtime_error("GpuTilingOsdModule '" + GetModuleName() + "' failed to clear canvas");
         }
+        // Reset per-route canvas tile presence so stale detections from before
+        // the layout/page switch are NEVER drawn onto cleared blank tiles.
+        m_routeHasCanvasTile.assign(m_routeCount, false);
         m_hasRenderedLayout = true;
         m_lastRenderedPage = currentPage;
         m_lastRenderedFocusedRoute = focusedRoute;
@@ -419,6 +423,7 @@ void GpuTilingOsdModule::RenderBatch(const DetectionBatch& batch, GpuStream& str
                              stream)) {
             throw std::runtime_error("GpuTilingOsdModule '" + GetModuleName() + "' ResizeBlitBgr24 failed");
         }
+        m_routeHasCanvasTile[routeId] = true;
         blittedAny = true;
     }
 
@@ -444,6 +449,9 @@ void GpuTilingOsdModule::RenderBatch(const DetectionBatch& batch, GpuStream& str
     const std::size_t visEnd = focusMode ? (static_cast<std::size_t>(focusedRoute) + 1u) : pageEnd;
 
     for (std::size_t r = visBegin; r < visEnd; ++r) {
+        if (r >= m_routeHasCanvasTile.size() || !m_routeHasCanvasTile[r]) {
+            continue;
+        }
         int offX = 0;
         int offY = 0;
         int regionW = m_canvasWidth;

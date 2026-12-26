@@ -239,10 +239,18 @@ void TensorRtInferenceEngine::Unload() {
     ScopedDeviceGuard guard(m_impl->deviceId);
     // Wait for any in-flight async work (both staged and 1-to-1) referencing
     // this engine's execution context / stagingInput before releasing GPU resources.
+    bool syncOk = true;
     if (m_impl->lastInferEvent) {
-        (void)m_impl->lastInferEvent->Synchronize();
+        syncOk = m_impl->lastInferEvent->Synchronize();
     } else if (m_impl->lastInferStream != nullptr && guard.IsValid()) {
-        (void)cudaStreamSynchronize(m_impl->lastInferStream);
+        syncOk = (cudaStreamSynchronize(m_impl->lastInferStream) == cudaSuccess);
+    }
+    if (!syncOk && guard.IsValid()) {
+        const cudaError_t devErr = cudaDeviceSynchronize();
+        if (devErr != cudaSuccess) {
+            LOG_ERROR("TensorRtInferenceEngine::Unload: stream/event sync and cudaDeviceSynchronize() both failed: {}",
+                      cudaGetErrorString(devErr));
+        }
     }
     m_impl->context.reset();
     m_impl->engine.reset();
@@ -329,7 +337,16 @@ ErrorCode TensorRtInferenceEngine::InferAsync(const std::vector<GpuTensor>& inpu
                 impl->lastInferEvent = GpuEvent::Create(impl->deviceId, false);
             }
             if (!impl->lastInferEvent || !impl->lastInferEvent->Record(*stream)) {
-                (void)cudaStreamSynchronize(rawStream);
+                const cudaError_t syncErr = cudaStreamSynchronize(rawStream);
+                if (syncErr != cudaSuccess) {
+                    LOG_ERROR("TensorRtInferenceEngine::InferCompletionGuard: cudaStreamSynchronize failed ({}); falling back to cudaDeviceSynchronize",
+                              cudaGetErrorString(syncErr));
+                    const cudaError_t devErr = cudaDeviceSynchronize();
+                    if (devErr != cudaSuccess) {
+                        LOG_ERROR("TensorRtInferenceEngine::InferCompletionGuard: cudaDeviceSynchronize failed: {}",
+                                  cudaGetErrorString(devErr));
+                    }
+                }
                 impl->lastInferEvent.reset();
                 impl->lastInferStream = nullptr;
                 return;
@@ -577,7 +594,16 @@ ErrorCode TensorRtInferenceEngine::InferAsync(const std::vector<GpuTensor>& inpu
     }
     if (!m_impl->lastInferEvent || !m_impl->lastInferEvent->Record(stream)) {
         LOG_ERROR("TensorRtInferenceEngine failed to record inference completion event; synchronizing stream");
-        (void)cudaStreamSynchronize(rawStream);
+        const cudaError_t syncErr = cudaStreamSynchronize(rawStream);
+        if (syncErr != cudaSuccess) {
+            LOG_ERROR("TensorRtInferenceEngine: cudaStreamSynchronize fallback failed ({}); trying cudaDeviceSynchronize",
+                      cudaGetErrorString(syncErr));
+            const cudaError_t devErr = cudaDeviceSynchronize();
+            if (devErr != cudaSuccess) {
+                LOG_ERROR("TensorRtInferenceEngine: cudaDeviceSynchronize failed: {}",
+                          cudaGetErrorString(devErr));
+            }
+        }
         m_impl->lastInferEvent.reset();
         m_impl->lastInferStream = nullptr;
         inferGuard.active = false;
