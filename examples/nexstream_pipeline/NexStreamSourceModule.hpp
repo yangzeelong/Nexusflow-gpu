@@ -3,8 +3,6 @@
 
 #include <nexusflow_gpu/modules/GpuModuleBase.hpp>
 
-#include "FrameCache.hpp"
-
 #include <nexstream/Nexstream.hpp>
 
 #include <atomic>
@@ -75,7 +73,6 @@ class NexStreamSourceModule : public GpuModuleBase {
 public:
     NexStreamSourceModule(std::string name,
                           std::string uri,
-                          std::shared_ptr<FrameCache> cache,
                           int defaultDeviceId = 0);
     ~NexStreamSourceModule() override;
 
@@ -88,6 +85,8 @@ public:
     void RequestStop();
 
     const std::string& GetUri() const { return m_uri; }
+    std::size_t GetMaxInFlightFrames() const { return m_maxInFlightFrames; }
+    std::size_t GetInFlightFrames() const;
 
 protected:
     ErrorCode OnGpuInit() override;
@@ -95,6 +94,12 @@ protected:
     void ProcessGpu(Message& inputMessage, GpuStream& stream) override;
 
 private:
+    struct InFlightGate {
+        std::mutex mutex;
+        std::condition_variable cv;
+        std::size_t inFlight = 0;
+    };
+
     void ReaderLoop();
     bool OpenReader();
     void InterruptReader();
@@ -103,7 +108,6 @@ private:
     void EmitPlaceholderFrame();
 
     std::string m_uri;
-    std::shared_ptr<FrameCache> m_cache;
     int m_streamId = 0;
     int m_outputWidth = 0;
     int m_outputHeight = 0;
@@ -112,6 +116,8 @@ private:
     int m_startDelayMs = 0;
     bool m_fallbackPlaceholderOnFailure = false;
     int m_skipInterval = 1;
+    std::size_t m_maxInFlightFrames = 4;
+    std::shared_ptr<InFlightGate> m_inFlightGate;
 
     std::mutex m_readerMutex;
     std::shared_ptr<nexstream::VideoReader> m_reader;
@@ -125,7 +131,7 @@ private:
     std::mutex m_queueMutex;
     std::condition_variable m_queueCv;
     std::deque<nexstream::VideoFrame> m_queue;
-    std::size_t m_maxQueueDepth = 4;
+    std::size_t m_maxQueueDepth = 2;
 
     std::uint64_t m_nextFrameId = 0;
     std::uint32_t m_lastEpoch = 0;

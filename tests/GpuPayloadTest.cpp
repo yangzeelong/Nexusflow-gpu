@@ -79,23 +79,30 @@ TEST(GpuPayloadTest, GpuTensorShapeAndBatchClone) {
 
     GpuBatch batch;
     batch.batchId = 7;
-    batch.tensors.push_back(tensor);
-    // Per-item identity must survive a deep clone: a fan-out that clones a
-    // multi-route batch would otherwise lose which stream each item came from.
-    batch.routeIds = {0u, 1u};
-    batch.frameIds = {10ull, 11ull};
-    EXPECT_EQ(1u, batch.Size());
+    batch.hasRouteIds = true;
+    GpuTensor t1 = tensor;
+    t1.frameId = 10ull;
+    t1.streamId = 0u;
+    batch.items.push_back(GpuBatchItem::FromTensor(t1, 0u));
+    GpuTensor t2 = tensor;
+    t2.frameId = 11ull;
+    t2.streamId = 1u;
+    batch.items.push_back(GpuBatchItem::FromTensor(t2, 1u));
+    EXPECT_EQ(2u, batch.Size());
     EXPECT_FALSE(batch.Empty());
 
     Message batchMsg = MakeMessage(std::move(batch));
     Message clonedBatch = batchMsg.Clone();
     ASSERT_TRUE(clonedBatch.HasType<GpuBatch>());
     EXPECT_EQ(7u, clonedBatch.Borrow<GpuBatch>().batchId);
-    ASSERT_EQ(1u, clonedBatch.Borrow<GpuBatch>().tensors.size());
-    EXPECT_EQ((std::vector<std::uint32_t>{0u, 1u}), clonedBatch.Borrow<GpuBatch>().routeIds);
-    EXPECT_EQ((std::vector<std::uint64_t>{10ull, 11ull}), clonedBatch.Borrow<GpuBatch>().frameIds);
-    EXPECT_NE(batchMsg.Borrow<GpuBatch>().tensors[0].buffer->Id(),
-              clonedBatch.Borrow<GpuBatch>().tensors[0].buffer->Id());
+    EXPECT_TRUE(clonedBatch.Borrow<GpuBatch>().hasRouteIds);
+    ASSERT_EQ(2u, clonedBatch.Borrow<GpuBatch>().items.size());
+    EXPECT_EQ(0u, clonedBatch.Borrow<GpuBatch>().items[0].routeId);
+    EXPECT_EQ(1u, clonedBatch.Borrow<GpuBatch>().items[1].routeId);
+    EXPECT_EQ(10ull, clonedBatch.Borrow<GpuBatch>().items[0].stamp.key.frameIndex);
+    EXPECT_EQ(11ull, clonedBatch.Borrow<GpuBatch>().items[1].stamp.key.frameIndex);
+    EXPECT_NE(batchMsg.Borrow<GpuBatch>().items[0].tensor.buffer->Id(),
+              clonedBatch.Borrow<GpuBatch>().items[0].tensor.buffer->Id());
 }
 
 } // namespace

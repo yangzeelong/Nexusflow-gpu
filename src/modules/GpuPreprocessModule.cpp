@@ -96,7 +96,7 @@ void GpuPreprocessModule::ProcessGpu(Message& inputMessage, GpuStream& stream) {
 
     auto t0 = std::chrono::steady_clock::now();
 
-    WaitInputReady(frame.readyEvent);
+    RequireInputReady(frame.readyEvent);
 
     const std::size_t rowStride = (frame.pitch > 0)
                                       ? static_cast<std::size_t>(frame.pitch)
@@ -186,14 +186,20 @@ void GpuPreprocessModule::ProcessGpu(Message& inputMessage, GpuStream& stream) {
         }
     }
 
+    const FrameStamp stamp = frame.EffectiveStamp();
+    auto readyEvent = RecordOutputReady();
+    RetainInputUntil(frame.buffer, readyEvent);
+
     GpuTensor tensor;
     tensor.name = m_outputName;
     tensor.shape = {1, 3, m_targetHeight, m_targetWidth};
     tensor.dtype = DataType::kFloat32;
-    tensor.frameId = frame.frameId;
-    tensor.streamId = frame.streamId;
+    tensor.stamp = stamp;
+    tensor.frameRef = frame.frameRef;
+    tensor.frameId = stamp.key.frameIndex;
+    tensor.streamId = stamp.key.sourceId;
     tensor.buffer = std::move(outBuf);
-    tensor.readyEvent = RecordOutputReady();
+    tensor.readyEvent = std::move(readyEvent);
 
     Broadcast(MakeMessage(std::move(tensor), GetModuleName()));
 

@@ -285,7 +285,23 @@ void RunYoloV8Postprocess(const std::vector<float>& data,
     ASSERT_NE(nullptr, tensor.buffer);
     ASSERT_TRUE(tensor.buffer->CopyFromHost(data.data(), data.size() * sizeof(float)));
 
-    ASSERT_EQ(PushResult::kOk, pipeline->Push("src", MakeMessage(std::move(tensor))));
+    if (shape.size() == 3 && shape[0] > 1) {
+        GpuBatch batch;
+        batch.batchId = 1;
+        batch.hasRouteIds = false;
+        const std::size_t batchSize = static_cast<std::size_t>(shape[0]);
+        for (std::size_t b = 0; b < batchSize; ++b) {
+            GpuBatchItem item;
+            item.kind = GpuBatchItemKind::kTensor;
+            item.stamp.key.sourceId = 7;
+            item.stamp.key.frameIndex = 100u + static_cast<std::uint64_t>(b);
+            batch.items.push_back(std::move(item));
+        }
+        batch.packedOutputs.push_back(std::move(tensor));
+        ASSERT_EQ(PushResult::kOk, pipeline->Push("src", MakeMessage(std::move(batch))));
+    } else {
+        ASSERT_EQ(PushResult::kOk, pipeline->Push("src", MakeMessage(std::move(tensor))));
+    }
     ASSERT_EQ(std::future_status::ready, future.wait_for(std::chrono::seconds(5)));
 
     outBatch = future.get();
@@ -341,9 +357,29 @@ void RunYoloV8BatchPostprocess(const std::vector<GpuTensor>& tensors,
 
     GpuBatch batch;
     batch.batchId = 77;
-    batch.tensors = tensors;
-    batch.routeIds = routeIds;
-    batch.frameIds = frameIds;
+    batch.hasRouteIds = !routeIds.empty();
+    const bool packed = tensors.size() == 1 && (frameIds.size() > 1 || routeIds.size() > 1);
+    if (packed) {
+        const std::size_t count = std::max(frameIds.size(), routeIds.size());
+        batch.packedOutputs = tensors;
+        for (std::size_t k = 0; k < count; ++k) {
+            GpuBatchItem item;
+            item.kind = GpuBatchItemKind::kTensor;
+            item.routeId = (k < routeIds.size()) ? routeIds[k] : 0u;
+            item.stamp.key.sourceId = item.routeId;
+            item.stamp.key.frameIndex = (k < frameIds.size()) ? frameIds[k] : tensors[0].frameId;
+            batch.items.push_back(std::move(item));
+        }
+    } else {
+        for (std::size_t i = 0; i < tensors.size(); ++i) {
+            GpuTensor t = tensors[i];
+            if (i < frameIds.size()) {
+                t.frameId = frameIds[i];
+            }
+            const std::uint32_t route = (i < routeIds.size()) ? routeIds[i] : t.streamId;
+            batch.items.push_back(GpuBatchItem::FromTensor(std::move(t), route));
+        }
+    }
 
     ASSERT_EQ(PushResult::kOk, pipeline->Push("src", MakeMessage(std::move(batch))));
     ASSERT_EQ(std::future_status::ready, future.wait_for(std::chrono::seconds(5)));
@@ -802,8 +838,16 @@ TEST(GpuVisionModulesTest, SupportsMaxBatchSizeAliasAndMixedBatchSize) {
     EXPECT_EQ(ErrorCode::FAILURE, badInfer.Configure(badInferCfg));
 
     GpuBatch mixed;
-    mixed.frames.resize(2);
-    mixed.tensors.resize(3);
+    for (int i = 0; i < 2; ++i) {
+        GpuBatchItem fi;
+        fi.kind = GpuBatchItemKind::kFrame;
+        mixed.items.push_back(std::move(fi));
+    }
+    for (int i = 0; i < 3; ++i) {
+        GpuBatchItem ti;
+        ti.kind = GpuBatchItemKind::kTensor;
+        mixed.items.push_back(std::move(ti));
+    }
     EXPECT_EQ(5u, mixed.Size());
     EXPECT_FALSE(mixed.Empty());
 }
@@ -848,33 +892,6 @@ TEST(GpuVisionModulesTest, PostprocessPropagatesRouteIdsFromBatch) {
     EXPECT_EQ(1u, batch.items[1].streamId);
     ASSERT_EQ(1u, batch.items[0].detections.size());
     ASSERT_EQ(1u, batch.items[1].detections.size());
-
-    // A tensor with batch > 1 emits several items that all share its route id.
-    std::vector<float> twoFrameData(2u * channels * numAnchors, 0.0f);
-    for (std::size_t b = 0; b < 2u; ++b) {
-        for (std::size_t f = 0; f < data.size(); ++f) {
-            twoFrameData[b * data.size() + f] = data[f];
-        }
-    }
-    const std::vector<std::int64_t> twoFrameShape = {2, 5, 2};
-
-    std::vector<GpuTensor> multiTensors;
-    multiTensors.push_back(MakeYoloV8Tensor(twoFrameData, twoFrameShape, 300, 0));
-    multiTensors.push_back(MakeYoloV8Tensor(twoFrameData, twoFrameShape, 400, 1));
-
-    DetectionBatch multiBatch;
-    RunYoloV8BatchPostprocess(multiTensors, {0u, 1u}, multiBatch);
-
-    ASSERT_EQ(4u, multiBatch.items.size());
-    ASSERT_EQ(4u, multiBatch.routeIds.size());
-    EXPECT_EQ(0u, multiBatch.routeIds[0]);
-    EXPECT_EQ(0u, multiBatch.routeIds[1]);
-    EXPECT_EQ(1u, multiBatch.routeIds[2]);
-    EXPECT_EQ(1u, multiBatch.routeIds[3]);
-    EXPECT_EQ(300u, multiBatch.items[0].frameId);
-    EXPECT_EQ(301u, multiBatch.items[1].frameId);
-    EXPECT_EQ(400u, multiBatch.items[2].frameId);
-    EXPECT_EQ(401u, multiBatch.items[3].frameId);
 
     // Single-route compatibility: a batch without route ids keeps them empty.
     DetectionBatch singleRouteBatch;

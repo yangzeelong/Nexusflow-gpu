@@ -1,10 +1,12 @@
 #include <nexusflow_gpu/core/GpuMemoryPool.hpp>
 
 #include <nexusflow_gpu/core/GpuDevice.hpp>
+#include <nexusflow_gpu/core/GpuEvent.hpp>
 #include <nexusflow/Logging.hpp>
 
 #include <cstdlib>
 #include <cstring>
+#include <deque>
 #include <map>
 #include <mutex>
 #include <utility>
@@ -88,31 +90,126 @@ void FreeRaw(void* ptr, int deviceId, MemoryType type) {
 #endif
 }
 
+GpuEventStatus EvaluateCompletionEvents(const std::vector<std::shared_ptr<GpuEvent>>& events) {
+    bool hasPending = false;
+    for (std::size_t i = 0; i < events.size(); ++i) {
+        if (!events[i]) {
+            continue;
+        }
+        const GpuEventStatus status = events[i]->QueryStatus();
+        if (status == GpuEventStatus::kError) {
+            return GpuEventStatus::kError;
+        }
+        if (status == GpuEventStatus::kPending) {
+            hasPending = true;
+        }
+    }
+    return hasPending ? GpuEventStatus::kPending : GpuEventStatus::kReady;
+}
+
+void SynchronizePendingEvents(const std::vector<std::shared_ptr<GpuEvent>>& events) {
+    for (std::size_t i = 0; i < events.size(); ++i) {
+        if (!events[i]) {
+            continue;
+        }
+        if (events[i]->QueryStatus() == GpuEventStatus::kPending) {
+            events[i]->Synchronize();
+        }
+    }
+}
+
 } // namespace
 
 struct GpuMemoryPool::State {
     using BucketKey = std::pair<int, std::size_t>; // (static_cast<int>(MemoryType), bucketBytes)
+
+    struct RetiringEntry {
+        void* ptr = nullptr;
+        std::size_t bucketBytes = 0;
+        MemoryType type = MemoryType::kDevice;
+        std::vector<std::shared_ptr<GpuEvent>> events;
+    };
 
     int deviceId = 0;
     std::size_t maxCachedBytes = 0;
 
     mutable std::mutex mutex;
     std::map<BucketKey, std::vector<void*>> freeLists;
+    std::deque<RetiringEntry> retiringQueue;
     GpuMemoryPoolStats stats;
 
     State(int devId, std::size_t maxCached) : deviceId(devId), maxCachedBytes(maxCached) {}
 
     ~State() {
-        TrimAllLocked();
+        std::vector<std::pair<void*, MemoryType>> toFree;
+        std::deque<RetiringEntry> remainingRetiring;
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            remainingRetiring.swap(retiringQueue);
+            stats.retiringBuffers = 0;
+            stats.retiringBytes = 0;
+            CollectAllFreeLocked(toFree);
+        }
+        for (std::size_t i = 0; i < remainingRetiring.size(); ++i) {
+            SynchronizePendingEvents(remainingRetiring[i].events);
+            FreeRaw(remainingRetiring[i].ptr, deviceId, remainingRetiring[i].type);
+        }
+        for (std::size_t i = 0; i < toFree.size(); ++i) {
+            FreeRaw(toFree[i].first, deviceId, toFree[i].second);
+        }
     }
 
-    void TrimAllLocked() {
+    void ReapRetiringLocked(std::vector<std::pair<void*, MemoryType>>& toFree) {
+        if (retiringQueue.empty()) {
+            return;
+        }
+        std::deque<RetiringEntry> stillPending;
+        while (!retiringQueue.empty()) {
+            RetiringEntry entry = std::move(retiringQueue.front());
+            retiringQueue.pop_front();
+
+            const GpuEventStatus status = EvaluateCompletionEvents(entry.events);
+            if (status == GpuEventStatus::kPending) {
+                stillPending.push_back(std::move(entry));
+                continue;
+            }
+
+            if (stats.retiringBuffers > 0) {
+                stats.retiringBuffers -= 1;
+            }
+            if (stats.retiringBytes >= entry.bucketBytes) {
+                stats.retiringBytes -= entry.bucketBytes;
+            } else {
+                stats.retiringBytes = 0;
+            }
+
+            if (status == GpuEventStatus::kError) {
+                LOG_ERROR("GpuMemoryPool(device={}): poisoning retiring buffer ({} bytes) due to GPU event error",
+                          deviceId, entry.bucketBytes);
+                stats.poisonedBuffersTotal += 1;
+                stats.freedTotal += 1;
+                toFree.emplace_back(entry.ptr, entry.type);
+            } else if (maxCachedBytes > 0 && (stats.cachedBytes + entry.bucketBytes) > maxCachedBytes) {
+                stats.freedTotal += 1;
+                toFree.emplace_back(entry.ptr, entry.type);
+            } else {
+                BucketKey key(static_cast<int>(entry.type), entry.bucketBytes);
+                freeLists[key].push_back(entry.ptr);
+                stats.recycledTotal += 1;
+                stats.cachedBuffers += 1;
+                stats.cachedBytes += entry.bucketBytes;
+            }
+        }
+        retiringQueue.swap(stillPending);
+    }
+
+    void CollectAllFreeLocked(std::vector<std::pair<void*, MemoryType>>& toFree) {
         for (auto it = freeLists.begin(); it != freeLists.end(); ++it) {
             MemoryType type = static_cast<MemoryType>(it->first.first);
             std::size_t bucketBytes = it->first.second;
             auto& vec = it->second;
             for (std::size_t i = 0; i < vec.size(); ++i) {
-                FreeRaw(vec[i], deviceId, type);
+                toFree.emplace_back(vec[i], type);
                 stats.freedTotal += 1;
                 if (stats.cachedBuffers > 0) {
                     stats.cachedBuffers -= 1;
@@ -128,10 +225,14 @@ struct GpuMemoryPool::State {
         freeLists.clear();
     }
 
-    void Recycle(void* ptr, std::size_t bucketBytes, MemoryType type) {
+    void Retire(void* ptr,
+                std::size_t bucketBytes,
+                MemoryType type,
+                std::vector<std::shared_ptr<GpuEvent>>&& events) {
         if (ptr == nullptr) {
             return;
         }
+        const GpuEventStatus status = EvaluateCompletionEvents(events);
         bool shouldFree = false;
         {
             std::lock_guard<std::mutex> lock(mutex);
@@ -144,7 +245,22 @@ struct GpuMemoryPool::State {
                 stats.inUseBytes = 0;
             }
 
-            if (maxCachedBytes > 0 && (stats.cachedBytes + bucketBytes) > maxCachedBytes) {
+            if (status == GpuEventStatus::kError) {
+                LOG_ERROR("GpuMemoryPool(device={}): poisoning buffer ({} bytes) on retire due to GPU event error",
+                          deviceId, bucketBytes);
+                stats.poisonedBuffersTotal += 1;
+                stats.freedTotal += 1;
+                shouldFree = true;
+            } else if (status == GpuEventStatus::kPending) {
+                RetiringEntry entry;
+                entry.ptr = ptr;
+                entry.bucketBytes = bucketBytes;
+                entry.type = type;
+                entry.events = std::move(events);
+                retiringQueue.push_back(std::move(entry));
+                stats.retiringBuffers += 1;
+                stats.retiringBytes += bucketBytes;
+            } else if (maxCachedBytes > 0 && (stats.cachedBytes + bucketBytes) > maxCachedBytes) {
                 shouldFree = true;
                 stats.freedTotal += 1;
             } else {
@@ -178,8 +294,10 @@ std::shared_ptr<GpuBuffer> GpuMemoryPool::Acquire(std::size_t bytes, MemoryType 
     const State::BucketKey key(static_cast<int>(type), bucketBytes);
 
     void* ptr = nullptr;
+    std::vector<std::pair<void*, MemoryType>> toFree;
     {
         std::lock_guard<std::mutex> lock(m_state->mutex);
+        m_state->ReapRetiringLocked(toFree);
         auto it = m_state->freeLists.find(key);
         if (it != m_state->freeLists.end() && !it->second.empty()) {
             ptr = it->second.back();
@@ -201,6 +319,10 @@ std::shared_ptr<GpuBuffer> GpuMemoryPool::Acquire(std::size_t bytes, MemoryType 
         }
     }
 
+    for (std::size_t i = 0; i < toFree.size(); ++i) {
+        FreeRaw(toFree[i].first, m_state->deviceId, toFree[i].second);
+    }
+
     if (ptr == nullptr) {
         ptr = AllocateRaw(bucketBytes, m_state->deviceId, type);
         if (ptr == nullptr) {
@@ -218,11 +340,13 @@ std::shared_ptr<GpuBuffer> GpuMemoryPool::Acquire(std::size_t bytes, MemoryType 
 
     std::weak_ptr<State> weakState = m_state;
     const int deviceId = m_state->deviceId;
-    GpuBuffer::Deleter deleter = [weakState, bucketBytes, deviceId, type](void* p) {
+    GpuBuffer::CompletionDeleter deleter = [weakState, bucketBytes, deviceId, type](
+                                               void* p, std::vector<std::shared_ptr<GpuEvent>>&& events) {
         auto state = weakState.lock();
         if (state) {
-            state->Recycle(p, bucketBytes, type);
+            state->Retire(p, bucketBytes, type, std::move(events));
         } else {
+            SynchronizePendingEvents(events);
             FreeRaw(p, deviceId, type);
         }
     };
@@ -231,8 +355,15 @@ std::shared_ptr<GpuBuffer> GpuMemoryPool::Acquire(std::size_t bytes, MemoryType 
 }
 
 void GpuMemoryPool::Trim() {
-    std::lock_guard<std::mutex> lock(m_state->mutex);
-    m_state->TrimAllLocked();
+    std::vector<std::pair<void*, MemoryType>> toFree;
+    {
+        std::lock_guard<std::mutex> lock(m_state->mutex);
+        m_state->ReapRetiringLocked(toFree);
+        m_state->CollectAllFreeLocked(toFree);
+    }
+    for (std::size_t i = 0; i < toFree.size(); ++i) {
+        FreeRaw(toFree[i].first, m_state->deviceId, toFree[i].second);
+    }
 }
 
 GpuMemoryPoolStats GpuMemoryPool::GetStats() const {

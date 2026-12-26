@@ -2,7 +2,6 @@
 #define NEXUSFLOW_GPU_EXAMPLES_NEXSTREAM_PIPELINE_MULTI_DISPLAY_SINK_HPP
 
 #include "ByteTracker.hpp"
-#include "FrameCache.hpp"
 #include "FrameSlot.hpp"
 
 #include <nexusflow_gpu/core/GpuOsd.hpp>
@@ -37,7 +36,6 @@ public:
     /// Per-route mode: publishes one DisplayFrame per route to `slots[route]`.
     MultiDisplaySink(std::string name,
                      std::vector<std::shared_ptr<FrameSlot>> slots,
-                     std::vector<std::shared_ptr<FrameCache>> caches,
                      int defaultDeviceId = 0);
 
     /// GPU Tiling composite mode: blits every ready route onto a single
@@ -45,7 +43,7 @@ public:
     /// publishes the composite BGR24 frame + canvas-space boxes to `compositeSlot`.
     MultiDisplaySink(std::string name,
                      std::shared_ptr<FrameSlot> compositeSlot,
-                     std::vector<std::shared_ptr<FrameCache>> caches,
+                     std::size_t routeCount,
                      int gridCols,
                      int gridRows,
                      int tileWidth,
@@ -54,7 +52,7 @@ public:
 
     ErrorCode Configure(const Config& config) override;
 
-    std::size_t RouteCount() const { return m_caches.size(); }
+    std::size_t RouteCount() const { return m_routeCount; }
     int GetCanvasWidth() const { return m_canvasWidth; }
     int GetCanvasHeight() const { return m_canvasHeight; }
 
@@ -114,8 +112,8 @@ private:
     std::vector<std::shared_ptr<FrameSlot>> m_slots;
     /// Single composite slot (non-null enables GPU Tiling mode).
     std::shared_ptr<FrameSlot> m_compositeSlot;
-    /// One frame cache per route.
-    std::vector<std::shared_ptr<FrameCache>> m_caches;
+    /// Number of routes managed by this sink.
+    std::size_t m_routeCount = 0;
     /// Reusable pinned host staging buffers (per-route mode).
     std::vector<std::shared_ptr<GpuBuffer>> m_pinnedBuffers;
     /// One tracker per route: track ids must not mix between streams.
@@ -164,7 +162,6 @@ private:
     std::string m_metricDisplayedTotal;
     std::string m_metricCacheMissTotal;
 
-    bool m_consumeCache = true;
     int m_modelWidth = 640;
     int m_modelHeight = 640;
 };

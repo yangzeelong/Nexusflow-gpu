@@ -83,6 +83,11 @@ bool GpuEvent::Synchronize() const {
     if (!m_valid) {
         return false;
     }
+    if (m_hasTestStatusOverride.load(std::memory_order_acquire) &&
+        static_cast<GpuEventStatus>(m_testStatusOverride.load(std::memory_order_acquire)) ==
+            GpuEventStatus::kError) {
+        return false;
+    }
 #if NF_GPU_HAS_CUDA
     cudaEvent_t rawEvent = static_cast<cudaEvent_t>(m_handle);
     cudaError_t err = cudaEventSynchronize(rawEvent);
@@ -96,17 +101,36 @@ bool GpuEvent::Synchronize() const {
 #endif
 }
 
-bool GpuEvent::Query() const {
+GpuEventStatus GpuEvent::QueryStatus() const {
     if (!m_valid) {
-        return false;
+        return GpuEventStatus::kError;
+    }
+    if (m_hasTestStatusOverride.load(std::memory_order_acquire)) {
+        return static_cast<GpuEventStatus>(m_testStatusOverride.load(std::memory_order_acquire));
     }
 #if NF_GPU_HAS_CUDA
     cudaEvent_t rawEvent = static_cast<cudaEvent_t>(m_handle);
     cudaError_t err = cudaEventQuery(rawEvent);
-    return err == cudaSuccess;
+    if (err == cudaSuccess) {
+        return GpuEventStatus::kReady;
+    }
+    if (err == cudaErrorNotReady) {
+        return GpuEventStatus::kPending;
+    }
+    LOG_ERROR("cudaEventQuery failed on device {}: {}", m_deviceId, cudaGetErrorString(err));
+    return GpuEventStatus::kError;
 #else
-    return true;
+    return GpuEventStatus::kReady;
 #endif
+}
+
+bool GpuEvent::Query() const {
+    return QueryStatus() == GpuEventStatus::kReady;
+}
+
+void GpuEvent::SetTestStatusOverride(bool enabled, GpuEventStatus status) {
+    m_testStatusOverride.store(static_cast<int>(status), std::memory_order_release);
+    m_hasTestStatusOverride.store(enabled, std::memory_order_release);
 }
 
 float GpuEvent::ElapsedMs(const GpuEvent& start, const GpuEvent& end) {

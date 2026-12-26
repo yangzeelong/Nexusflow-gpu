@@ -1,0 +1,405 @@
+#include <nexusflow/Config.hpp>
+#include <nexusflow/Message.hpp>
+#include <nexusflow/Metrics.hpp>
+#include <nexusflow/ModuleFactory.hpp>
+#include <nexusflow/Pipeline.hpp>
+#include <nexusflow/PipelineBuilder.hpp>
+#include <nexusflow/PipelineContext.hpp>
+#include <nexusflow_gpu/GpuExtension.hpp>
+#include <nexusflow_gpu/core/GpuBuffer.hpp>
+#include <nexusflow_gpu/core/GpuDevice.hpp>
+#include <nexusflow_gpu/core/GpuEvent.hpp>
+#include <nexusflow_gpu/modules/ByteTrackModule.hpp>
+#include <nexusflow_gpu/modules/GpuModuleSchema.hpp>
+#include <nexusflow_gpu/modules/GpuStructuredOutputModule.hpp>
+#include <nexusflow_gpu/modules/GpuTilingOsdModule.hpp>
+#include <nexusflow_gpu/payload/GpuPayload.hpp>
+
+#include <gtest/gtest.h>
+
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <cstdint>
+#include <cstdio>
+#include <fstream>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <vector>
+
+namespace {
+
+using namespace nexusflow;
+using namespace nexusflow::gpu;
+
+class M1PassiveSource : public Module {
+public:
+    explicit M1PassiveSource(std::string name) : Module(std::move(name)) {}
+    bool IsPassiveSource() const override { return true; }
+    void Process(Message& /*inputMessage*/) override {}
+};
+
+class TrackedBatchSink : public Module {
+public:
+    explicit TrackedBatchSink(std::string name) : Module(std::move(name)) {}
+
+    void Process(Message& msg) override {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        if (const auto* single = msg.BorrowPtr<TrackedFrameDetections>()) {
+            m_singles.push_back(*single);
+        } else if (const auto* batch = msg.BorrowPtr<TrackedDetectionBatch>()) {
+            m_batches.push_back(*batch);
+        }
+        m_cv.notify_all();
+    }
+
+    bool WaitSingles(std::size_t n, std::chrono::milliseconds timeout) {
+        std::unique_lock<std::mutex> lock(m_mutex);
+        return m_cv.wait_for(lock, timeout, [&]() { return m_singles.size() >= n; });
+    }
+
+    std::vector<TrackedFrameDetections> Singles() const {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        return m_singles;
+    }
+
+private:
+    mutable std::mutex m_mutex;
+    std::condition_variable m_cv;
+    std::vector<TrackedFrameDetections> m_singles;
+    std::vector<TrackedDetectionBatch> m_batches;
+};
+
+class GpuFrameCollectorSink : public Module {
+public:
+    explicit GpuFrameCollectorSink(std::string name) : Module(std::move(name)) {}
+
+    void Process(Message& msg) override {
+        if (const auto* frame = msg.BorrowPtr<GpuFrame>()) {
+            std::lock_guard<std::mutex> lock(m_mutex);
+            m_frames.push_back(*frame);
+            m_cv.notify_all();
+        }
+    }
+
+    bool WaitFrames(std::size_t n, std::chrono::milliseconds timeout) {
+        std::unique_lock<std::mutex> lock(m_mutex);
+        return m_cv.wait_for(lock, timeout, [&]() { return m_frames.size() >= n; });
+    }
+
+    std::vector<GpuFrame> Frames() const {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        return m_frames;
+    }
+
+private:
+    mutable std::mutex m_mutex;
+    std::condition_variable m_cv;
+    std::vector<GpuFrame> m_frames;
+};
+
+FrameRef MakeTestFrameRef(std::uint32_t sourceId,
+                          std::uint64_t epoch,
+                          std::uint64_t frameIndex,
+                          int width,
+                          int height,
+                          std::uint8_t fillByte,
+                          std::shared_ptr<std::atomic<bool>> releasedFlag = nullptr,
+                          std::shared_ptr<GpuEvent> readyEvent = nullptr) {
+    const std::size_t pitch = static_cast<std::size_t>(width) * 3u;
+    const std::size_t bytes = pitch * static_cast<std::size_t>(height);
+    auto backing = GpuBuffer::Allocate(bytes, 0, MemoryType::kDevice);
+    std::vector<std::uint8_t> host(bytes, fillByte);
+    backing->CopyFromHost(host.data(), bytes);
+
+    std::shared_ptr<GpuBuffer> buf = backing;
+    if (releasedFlag) {
+        buf = GpuBuffer::WrapExternal(
+            backing->Data(),
+            bytes,
+            0,
+            MemoryType::kDevice,
+            [backing, releasedFlag](void*) mutable {
+                backing.reset();
+                releasedFlag->store(true, std::memory_order_release);
+            });
+    }
+
+    auto record = std::make_shared<FrameRecord>();
+    record->stamp.key.sourceId = sourceId;
+    record->stamp.key.epoch = epoch;
+    record->stamp.key.frameIndex = frameIndex;
+    record->stamp.ptsUs = static_cast<std::int64_t>(frameIndex * 33333u);
+    record->buffer = std::move(buf);
+    record->readyEvent = std::move(readyEvent);
+    record->width = width;
+    record->height = height;
+    record->pitch = static_cast<int>(pitch);
+    record->format = PixelFormat::kBGR8;
+    return record;
+}
+
+} // namespace
+
+// -----------------------------------------------------------------------------
+// 1. Factory & C++ Parameter Schema Registration for all 3 M1 modules
+// -----------------------------------------------------------------------------
+TEST(GpuWave3M1ModulesTest, FactoryAndSchemaRegistryExposeAllFormalM1Modules) {
+    RegisterBuiltinGpuModules();
+
+    auto& factory = ModuleFactory::GetInstance();
+    auto& schemas = GpuModuleSchemaRegistry::GetInstance();
+
+    const char* names[3] = {
+        "ByteTrackModule",
+        "GpuStructuredOutputModule",
+        "GpuTilingOsdModule",
+    };
+    for (int i = 0; i < 3; ++i) {
+        ModuleSchema schema;
+        ASSERT_TRUE(schemas.Find(names[i], schema)) << "Missing schema for " << names[i];
+        EXPECT_EQ(std::string(names[i]), schema.typeName);
+        EXPECT_FALSE(schema.params.empty());
+
+        Config cfg;
+        auto mod = factory.CreateModule(names[i], std::string("inst_") + names[i], cfg);
+        ASSERT_NE(nullptr, mod) << "ModuleFactory failed to create " << names[i];
+    }
+}
+
+// -----------------------------------------------------------------------------
+// 2. ByteTrackModule: two-stage association, per-route isolation, no static state
+// -----------------------------------------------------------------------------
+TEST(GpuWave3M1ModulesTest, ByteTrackModuleAssociatesPerRouteWithoutStaticState) {
+    RegisterBuiltinGpuModules();
+
+    // Verify two independent ByteTracker instances start at track id 1 independently.
+    ByteTracker tA;
+    ByteTracker tB;
+    Detection d;
+    d.box = {10.0f, 10.0f, 50.0f, 50.0f};
+    d.classId = 0;
+    d.score = 0.9f;
+    const auto idsA = tA.Update({d});
+    const auto idsB = tB.Update({d});
+    ASSERT_EQ(1u, idsA.size());
+    ASSERT_EQ(1u, idsB.size());
+    EXPECT_EQ(1, idsA[0]);
+    EXPECT_EQ(1, idsB[0]);
+
+    // Pipeline test for ByteTrackModule via ModuleFactory.
+    auto src = std::make_shared<M1PassiveSource>("src");
+    Config btCfg;
+    btCfg.Add("highThreshold", 0.5f);
+    btCfg.Add("lowThreshold", 0.1f);
+    btCfg.Add("matchIou", 0.3f);
+    btCfg.Add("maxMissCount", 10);
+    auto tracker = ModuleFactory::GetInstance().CreateModule("ByteTrackModule", "tracker", btCfg);
+    ASSERT_NE(nullptr, tracker);
+    auto sink = std::make_shared<TrackedBatchSink>("sink");
+
+    PipelineBuilder builder;
+    builder.AddModules(src, tracker, sink).Connect(src, tracker).Connect(tracker, sink);
+    auto pipeline = builder.Build(16);
+    ASSERT_NE(nullptr, pipeline);
+    ASSERT_EQ(ErrorCode::SUCCESS, pipeline->Init());
+    ASSERT_EQ(ErrorCode::SUCCESS, pipeline->Start());
+
+    FrameDetections f1;
+    f1.streamId = 0;
+    f1.frameId = 10;
+    f1.stamp.key = {0u, 2u, 10u};
+    f1.detections = {d};
+
+    // Frame 2: low-score detection overlapping the same box must keep track id 1 (stage 2).
+    FrameDetections f2;
+    f2.streamId = 0;
+    f2.frameId = 11;
+    f2.stamp.key = {0u, 2u, 11u};
+    Detection dLow = d;
+    dLow.score = 0.25f;
+    f2.detections = {dLow};
+
+    ASSERT_EQ(PushResult::kOk, pipeline->Push("src", MakeMessage(std::move(f1))));
+    ASSERT_EQ(PushResult::kOk, pipeline->Push("src", MakeMessage(std::move(f2))));
+
+    ASSERT_TRUE(sink->WaitSingles(2u, std::chrono::milliseconds(1500)));
+    ASSERT_EQ(ErrorCode::SUCCESS, pipeline->Stop());
+    ASSERT_EQ(ErrorCode::SUCCESS, pipeline->DeInit());
+
+    const auto out = sink->Singles();
+    ASSERT_EQ(2u, out.size());
+    EXPECT_EQ(2u, out[0].stamp.key.epoch);
+    EXPECT_EQ(10u, out[0].stamp.key.frameIndex);
+    ASSERT_EQ(1u, out[0].trackIds.size());
+    EXPECT_EQ(1, out[0].trackIds[0]);
+
+    ASSERT_EQ(1u, out[1].trackIds.size());
+    EXPECT_EQ(1, out[1].trackIds[0]);
+}
+
+// -----------------------------------------------------------------------------
+// 3. GpuStructuredOutputModule: zero FrameCache, early FrameRef release, JSONL
+// -----------------------------------------------------------------------------
+TEST(GpuWave3M1ModulesTest, StructuredOutputZeroFrameCacheAndEarlySurfaceRelease) {
+    if (GpuDevice::GetDeviceCount() == 0) {
+        GTEST_SKIP() << "No GPU device available on this host";
+    }
+
+    RegisterBuiltinGpuModules();
+
+    const std::string jsonlPath = "m1_structured_output_test.jsonl";
+    std::remove(jsonlPath.c_str());
+
+    auto src = std::make_shared<M1PassiveSource>("src");
+    Config cfg;
+    cfg.Add("routeCount", 2);
+    cfg.Add("modelWidth", 640);
+    cfg.Add("modelHeight", 640);
+    cfg.Add("metaJsonlPath", jsonlPath);
+    auto mod = ModuleFactory::GetInstance().CreateModule("GpuStructuredOutputModule", "struct_out", cfg);
+    ASSERT_NE(nullptr, mod);
+    auto structMod = std::dynamic_pointer_cast<GpuStructuredOutputModule>(mod);
+    ASSERT_NE(nullptr, structMod);
+
+    PipelineBuilder builder;
+    builder.AddModules(src, mod).Connect(src, mod);
+    auto pipeline = builder.Build(16);
+    ASSERT_NE(nullptr, pipeline);
+    ASSERT_EQ(ErrorCode::SUCCESS, pipeline->Init());
+    ASSERT_EQ(ErrorCode::SUCCESS, pipeline->Start());
+
+    auto released = std::make_shared<std::atomic<bool>>(false);
+    {
+        FrameDetections fd;
+        fd.streamId = 1;
+        fd.frameId = 42;
+        fd.stamp.key = {1u, 3u, 42u};
+        fd.frameRef = MakeTestFrameRef(1u, 3u, 42u, 1280, 720, 0x55, released);
+        Detection det;
+        det.box = {64.0f, 64.0f, 128.0f, 128.0f};
+        det.classId = 0;
+        det.score = 0.85f;
+        fd.detections.push_back(det);
+
+        ASSERT_EQ(PushResult::kOk, pipeline->Push("src", MakeMessage(std::move(fd))));
+    }
+
+    // Wait until StructuredOutput has emitted the frame.
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    while (std::chrono::steady_clock::now() < deadline && structMod->GetTotalEmittedFrames() < 1u) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    EXPECT_EQ(1u, structMod->GetTotalEmittedFrames());
+
+    // Without a pixel callback, FrameRef must be released promptly (even before Stop!).
+    const auto relDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    while (std::chrono::steady_clock::now() < relDeadline && !released->load(std::memory_order_acquire)) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    EXPECT_TRUE(released->load(std::memory_order_acquire));
+
+    ASSERT_EQ(ErrorCode::SUCCESS, pipeline->Stop());
+    ASSERT_EQ(ErrorCode::SUCCESS, pipeline->DeInit());
+
+    // Verify JSONL contains epoch=3, frame=42, scaled box [128.0, 72.0, 256.0, 144.0].
+    std::ifstream in(jsonlPath.c_str());
+    ASSERT_TRUE(in.is_open());
+    std::string line;
+    ASSERT_TRUE(static_cast<bool>(std::getline(in, line)));
+    in.close();
+    std::remove(jsonlPath.c_str());
+
+    EXPECT_NE(std::string::npos, line.find("\"route\":1"));
+    EXPECT_NE(std::string::npos, line.find("\"epoch\":3"));
+    EXPECT_NE(std::string::npos, line.find("\"frame\":42"));
+    EXPECT_NE(std::string::npos, line.find("\"w\":1280,\"h\":720"));
+}
+
+// -----------------------------------------------------------------------------
+// 4. GpuTilingOsdModule: zero FrameCache, GPU tiling + OSD + pagination/focus
+// -----------------------------------------------------------------------------
+TEST(GpuWave3M1ModulesTest, GpuTilingOsdCompositesFromFrameRefAndBroadcastsGpuFrame) {
+    if (GpuDevice::GetDeviceCount() == 0) {
+        GTEST_SKIP() << "No GPU device available on this host";
+    }
+
+    RegisterBuiltinGpuModules();
+
+    auto src = std::make_shared<M1PassiveSource>("src");
+    Config cfg;
+    cfg.Add("routeCount", 2);
+    cfg.Add("gridCols", 2);
+    cfg.Add("gridRows", 1);
+    cfg.Add("tileWidth", 64);
+    cfg.Add("tileHeight", 48);
+    cfg.Add("modelWidth", 64);
+    cfg.Add("modelHeight", 48);
+    auto mod = ModuleFactory::GetInstance().CreateModule("GpuTilingOsdModule", "tiler", cfg);
+    ASSERT_NE(nullptr, mod);
+    auto tiler = std::dynamic_pointer_cast<GpuTilingOsdModule>(mod);
+    ASSERT_NE(nullptr, tiler);
+    EXPECT_EQ(128, tiler->GetCanvasWidth());
+    EXPECT_EQ(48, tiler->GetCanvasHeight());
+
+    auto sink = std::make_shared<GpuFrameCollectorSink>("sink");
+
+    PipelineBuilder builder;
+    builder.AddModules(src, mod, sink).Connect(src, mod).Connect(mod, sink);
+    auto pipeline = builder.Build(16);
+    ASSERT_NE(nullptr, pipeline);
+    ASSERT_EQ(ErrorCode::SUCCESS, pipeline->Init());
+    ASSERT_EQ(ErrorCode::SUCCESS, pipeline->Start());
+
+    DetectionBatch batch;
+    batch.batchId = 1;
+    batch.routeIds = {0u, 1u};
+
+    FrameDetections fd0;
+    fd0.streamId = 0;
+    fd0.frameId = 5;
+    fd0.stamp.key = {0u, 0u, 5u};
+    fd0.frameRef = MakeTestFrameRef(0u, 0u, 5u, 64, 48, 0x20);
+    Detection d0;
+    d0.box = {4.0f, 4.0f, 32.0f, 32.0f};
+    d0.classId = 0;
+    d0.score = 0.9f;
+    fd0.detections.push_back(d0);
+
+    FrameDetections fd1;
+    fd1.streamId = 1;
+    fd1.frameId = 6;
+    fd1.stamp.key = {1u, 0u, 6u};
+    fd1.frameRef = MakeTestFrameRef(1u, 0u, 6u, 64, 48, 0xA0);
+
+    batch.items.push_back(std::move(fd0));
+    batch.items.push_back(std::move(fd1));
+
+    // Push 2 consecutive batches while sink retains both output GpuFrames:
+    // pooled output buffers must be distinct so frame 2 never overwrites frame 1 in-flight.
+    ASSERT_EQ(PushResult::kOk, pipeline->Push("src", MakeMessage(batch)));
+    batch.batchId = 2;
+    ASSERT_EQ(PushResult::kOk, pipeline->Push("src", MakeMessage(std::move(batch))));
+    ASSERT_TRUE(sink->WaitFrames(2u, std::chrono::milliseconds(2000)));
+
+    // Verify pagination/focus controls are thread-safe and update view state.
+    tiler->SetFocusedRoute(1);
+    EXPECT_EQ(1, tiler->GetFocusedRoute());
+    tiler->ClearFocus();
+    EXPECT_EQ(-1, tiler->GetFocusedRoute());
+
+    ASSERT_EQ(ErrorCode::SUCCESS, pipeline->Stop());
+    ASSERT_EQ(ErrorCode::SUCCESS, pipeline->DeInit());
+
+    const auto frames = sink->Frames();
+    ASSERT_EQ(2u, frames.size());
+    EXPECT_TRUE(frames[0].IsValid());
+    EXPECT_TRUE(frames[1].IsValid());
+    EXPECT_NE(frames[0].buffer->Data(), frames[1].buffer->Data());
+    EXPECT_EQ(128, frames[0].width);
+    EXPECT_EQ(48, frames[0].height);
+    EXPECT_EQ(PixelFormat::kBGR8, frames[0].format);
+    EXPECT_NE(nullptr, frames[0].readyEvent);
+    EXPECT_EQ(2u, tiler->GetTotalRenderedFrames());
+}

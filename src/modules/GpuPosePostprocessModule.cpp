@@ -36,7 +36,8 @@ GpuPosePostprocessModule::GpuPosePostprocessModule(std::string name, int default
     : GpuModuleBase(std::move(name), defaultDeviceId),
       m_metricPoseItemsTotal(GetModuleName() + ".poseItemsTotal"),
       m_metricPosesTotal(GetModuleName() + ".posesTotal"),
-      m_metricPostprocessMs(GetModuleName() + ".posePostprocessMs") {}
+      m_metricPostprocessMs(GetModuleName() + ".posePostprocessMs"),
+      m_metricUnsupportedBatchTotal(GetModuleName() + ".unsupportedBatchTotal") {}
 
 ErrorCode GpuPosePostprocessModule::Configure(const Config& config) {
     ErrorCode baseCode = GpuModuleBase::Configure(config);
@@ -59,10 +60,11 @@ ErrorCode GpuPosePostprocessModule::Configure(const Config& config) {
 
 FramePoses GpuPosePostprocessModule::DecodeTensor(const GpuTensor& tensor,
                                                   GpuStream& stream,
-                                                  std::uint64_t frameIdBase) const {
+                                                  const FrameStamp& stamp) const {
     FramePoses result;
-    result.frameId = frameIdBase;
-    result.streamId = tensor.streamId;
+    result.stamp = stamp;
+    result.frameId = stamp.key.frameIndex;
+    result.streamId = stamp.key.sourceId;
 
     if (!tensor.IsValid() || tensor.dtype != DataType::kFloat32) {
         throw std::runtime_error("GpuPosePostprocessModule '" + GetModuleName() + "' expects valid FP32 GpuTensor");
@@ -184,11 +186,23 @@ void GpuPosePostprocessModule::ProcessGpu(Message& inputMessage, GpuStream& stre
     auto ctx = GetContext();
     const auto t0 = std::chrono::steady_clock::now();
 
+    if (inputMessage.HasType<GpuBatch>()) {
+        if (ctx) {
+            ctx->GetMetrics().IncrementCounter(m_metricUnsupportedBatchTotal, 1);
+        }
+        LOG_ERROR("GpuPosePostprocessModule '{}': GpuBatch input is not supported (single-frame GpuTensor only)",
+                  GetModuleName());
+        throw std::runtime_error("GpuPosePostprocessModule '" + GetModuleName() +
+                                 "' does not support GpuBatch input");
+    }
+
     if (inputMessage.HasType<GpuTensor>()) {
         const auto& tensor = inputMessage.Borrow<GpuTensor>();
-        WaitInputReady(tensor.readyEvent);
+        RequireInputReady(tensor.readyEvent);
+        const FrameStamp stamp = tensor.EffectiveStamp();
 
-        FramePoses poses = DecodeTensor(tensor, stream, tensor.frameId);
+        FramePoses poses = DecodeTensor(tensor, stream, stamp);
+        poses.frameRef = tensor.frameRef;
         const std::uint64_t poseCount = static_cast<std::uint64_t>(poses.poses.size());
         Broadcast(MakeMessage(std::move(poses), GetModuleName()));
 

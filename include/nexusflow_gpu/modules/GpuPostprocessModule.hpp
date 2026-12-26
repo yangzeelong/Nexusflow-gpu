@@ -21,13 +21,13 @@ namespace gpu {
 /// `nmsBackend`; host/mock builds always use the CPU decode and NMS path.
 ///
 /// Supported decode formats (`format` config key):
-/// - `"xyxy6"` (default): `[N, 6]` rows of `(x1, y1, x2, y2, score, classId)`
+/// - `"xyxy6"` (default): `[R, 6]` or `[B, R, 6]` rows of `(x1, y1, x2, y2, score, classId)`
 /// - `"yolov8"`: `[B, 4 + numClasses, numAnchors]` (e.g. `[1, 84, 8400]`),
 ///   where channels 0..3 are `(cx, cy, w, h)` and channels 4.. are class scores.
 ///
 /// Supported inputs:
-/// - `GpuTensor` -> emits `FrameDetections` (or `DetectionBatch` if `yolov8` batch > 1)
-/// - `GpuBatch`  -> emits `DetectionBatch`
+/// - `GpuTensor` -> emits `FrameDetections` (requires batch dim == 1)
+/// - `GpuBatch`  -> emits `DetectionBatch` (validates output `shape[0]` == item count)
 ///
 /// Config keys:
 /// - `format` (string, default "xyxy6")
@@ -61,10 +61,13 @@ protected:
     void ProcessGpu(Message& inputMessage, GpuStream& stream) override;
 
 private:
-    FrameDetections DecodeTensor(const GpuTensor& tensor, GpuStream& stream, std::uint64_t frameIdBase) const;
+    std::vector<FrameDetections> DecodeXyxy6Tensor(const GpuTensor& tensor,
+                                                   GpuStream& stream,
+                                                   const std::vector<FrameStamp>& stamps) const;
     std::vector<FrameDetections> DecodeYoloV8Tensor(const GpuTensor& tensor,
                                                     GpuStream& stream,
-                                                    std::uint64_t frameIdBase) const;
+                                                    const std::vector<FrameStamp>& stamps) const;
+    std::shared_ptr<GpuBuffer> AcquirePinnedHost(std::size_t bytes) const;
     bool ShouldUseGpuNms() const;
 
     std::string m_format = "xyxy6";

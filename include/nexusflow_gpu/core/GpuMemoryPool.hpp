@@ -17,11 +17,14 @@ struct GpuMemoryPoolStats {
     std::uint64_t allocationsTotal = 0;
     std::uint64_t recycledTotal = 0;
     std::uint64_t freedTotal = 0;
+    std::uint64_t poisonedBuffersTotal = 0;
 
     std::size_t inUseBuffers = 0;
     std::size_t cachedBuffers = 0;
+    std::size_t retiringBuffers = 0;
     std::size_t inUseBytes = 0;
     std::size_t cachedBytes = 0;
+    std::size_t retiringBytes = 0;
     std::size_t peakInUseBytes = 0;
 };
 

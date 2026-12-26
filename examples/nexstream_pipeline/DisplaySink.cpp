@@ -40,11 +40,9 @@ ByteTracker::Params PoseTrackerParams() {
 
 DisplaySink::DisplaySink(std::string name,
                          std::shared_ptr<FrameSlot> slot,
-                         std::shared_ptr<FrameCache> cache,
                          int defaultDeviceId)
     : GpuModuleBase(std::move(name), defaultDeviceId),
       m_slot(std::move(slot)),
-      m_cache(std::move(cache)),
       m_metricDisplayedTotal(GetModuleName() + ".displayedTotal"),
       m_poseTracker(PoseTrackerParams()) {}
 
@@ -55,7 +53,6 @@ ErrorCode DisplaySink::Configure(const Config& config) {
     }
     m_modelWidth = config.GetValueOrDefault<int>("modelWidth", m_modelWidth);
     m_modelHeight = config.GetValueOrDefault<int>("modelHeight", m_modelHeight);
-    m_consumeCache = config.GetValueOrDefault<bool>("consumeCache", m_consumeCache);
     if (m_modelWidth <= 0 || m_modelHeight <= 0) {
         LOG_ERROR("DisplaySink '{}': invalid model size {}x{}",
                   GetModuleName(), m_modelWidth, m_modelHeight);
@@ -92,16 +89,22 @@ void DisplaySink::ProcessGpu(Message& inputMessage, GpuStream& stream) {
              GetModuleName(), inputMessage.ToString());
 }
 
-bool DisplaySink::FetchFrame(std::uint64_t frameId, GpuFrame& outFrame) {
-    const bool found = m_consumeCache ? m_cache->Take(frameId, outFrame)
-                                      : m_cache->Peek(frameId, outFrame);
-    if (!found) {
+bool DisplaySink::ResolveFrame(const FrameRef& ref, GpuFrame& outFrame) {
+    if (!ref || !ref->IsValid() || ref->width <= 0 || ref->height <= 0 || ref->pitch < 0) {
+        LOG_WARN("DisplaySink '{}': missing or invalid FrameRef", GetModuleName());
         return false;
     }
-    if (!outFrame.IsValid() || outFrame.width <= 0 || outFrame.height <= 0 || outFrame.pitch < 0) {
-        LOG_WARN("DisplaySink '{}': invalid frame {} from cache", GetModuleName(), frameId);
-        return false;
-    }
+    outFrame.buffer = ref->buffer;
+    outFrame.readyEvent = ref->readyEvent;
+    outFrame.stamp = ref->stamp;
+    outFrame.frameRef = ref;
+    outFrame.frameId = ref->stamp.key.frameIndex;
+    outFrame.ptsUs = ref->stamp.ptsUs;
+    outFrame.streamId = ref->stamp.key.sourceId;
+    outFrame.width = ref->width;
+    outFrame.height = ref->height;
+    outFrame.pitch = ref->pitch;
+    outFrame.format = ref->format;
     return true;
 }
 
@@ -223,7 +226,7 @@ bool DisplaySink::RenderAndDownload(const GpuFrame& frame,
 
 void DisplaySink::ProcessDetections(const FrameDetections& detections, GpuStream& stream) {
     GpuFrame frame;
-    if (!FetchFrame(detections.frameId, frame)) {
+    if (!ResolveFrame(detections.frameRef, frame)) {
         return;
     }
 
@@ -264,7 +267,7 @@ void DisplaySink::ProcessDetections(const FrameDetections& detections, GpuStream
 
 void DisplaySink::ProcessPoses(const FramePoses& poses, GpuStream& stream) {
     GpuFrame frame;
-    if (!FetchFrame(poses.frameId, frame)) {
+    if (!ResolveFrame(poses.frameRef, frame)) {
         return;
     }
 

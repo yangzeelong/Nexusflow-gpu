@@ -43,7 +43,7 @@ protected:
     void ProcessGpu(Message& inputMessage, GpuStream& stream) override;
 
 private:
-    FramePoses DecodeTensor(const GpuTensor& tensor, GpuStream& stream, std::uint64_t frameIdBase) const;
+    FramePoses DecodeTensor(const GpuTensor& tensor, GpuStream& stream, const FrameStamp& stamp) const;
 
     float m_scoreThreshold = 0.25f;
     float m_nmsIouThreshold = 0.45f;
@@ -52,6 +52,7 @@ private:
     std::string m_metricPoseItemsTotal;
     std::string m_metricPosesTotal;
     std::string m_metricPostprocessMs;
+    std::string m_metricUnsupportedBatchTotal;
 };
 
 } // namespace gpu

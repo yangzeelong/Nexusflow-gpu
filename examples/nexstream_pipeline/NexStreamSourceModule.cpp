@@ -52,11 +52,18 @@ bool IsRetryable(nexstream::ErrorCode code) {
 
 NexStreamSourceModule::NexStreamSourceModule(std::string name,
                                              std::string uri,
-                                             std::shared_ptr<FrameCache> cache,
                                              int defaultDeviceId)
     : GpuModuleBase(std::move(name), defaultDeviceId),
       m_uri(std::move(uri)),
-      m_cache(std::move(cache)) {}
+      m_inFlightGate(std::make_shared<InFlightGate>()) {}
+
+std::size_t NexStreamSourceModule::GetInFlightFrames() const {
+    if (!m_inFlightGate) {
+        return 0;
+    }
+    std::lock_guard<std::mutex> lock(m_inFlightGate->mutex);
+    return m_inFlightGate->inFlight;
+}
 
 NexStreamSourceModule::~NexStreamSourceModule() {
     // DeInit() normally stops the reader; this covers a module destroyed without
@@ -80,6 +87,14 @@ ErrorCode NexStreamSourceModule::Configure(const Config& config) {
     m_fallbackPlaceholderOnFailure =
         config.GetValueOrDefault<bool>("fallbackPlaceholderOnFailure", m_fallbackPlaceholderOnFailure);
     m_skipInterval = config.GetValueOrDefault<int>("skipInterval", m_skipInterval);
+    const int maxInFlight = config.GetValueOrDefault<int>("maxInFlightFrames",
+                                                          static_cast<int>(m_maxInFlightFrames));
+    if (maxInFlight < 1) {
+        LOG_ERROR("NexStreamSourceModule '{}': invalid maxInFlightFrames {} (must be >= 1)",
+                  GetModuleName(), maxInFlight);
+        return ErrorCode::FAILURE;
+    }
+    m_maxInFlightFrames = static_cast<std::size_t>(maxInFlight);
 
     if (m_uri.empty()) {
         LOG_ERROR("NexStreamSourceModule '{}': empty uri", GetModuleName());
@@ -187,12 +202,22 @@ void NexStreamSourceModule::RequestStop() {
     m_stopping.store(true, std::memory_order_release);
     {
         std::lock_guard<std::mutex> lock(m_queueMutex);
+        // Release queued VideoFrames immediately so NVDEC decoder surfaces
+        // return to the hardware pool before ReaderLoop() finishes its current
+        // ReadFrame() call during Stop()/DeInit().
+        m_queue.clear();
     }
     m_queueCv.notify_all();
     {
         std::lock_guard<std::mutex> lock(m_stopMutex);
     }
     m_stopCv.notify_all();
+    if (m_inFlightGate) {
+        {
+            std::lock_guard<std::mutex> lock(m_inFlightGate->mutex);
+        }
+        m_inFlightGate->cv.notify_all();
+    }
 }
 
 void NexStreamSourceModule::StopAndJoinReader() {
@@ -218,9 +243,6 @@ void NexStreamSourceModule::StopAndJoinReader() {
     {
         std::lock_guard<std::mutex> lock(m_queueMutex);
         m_queue.clear();
-    }
-    if (m_cache) {
-        m_cache->Clear();
     }
 }
 
@@ -281,12 +303,29 @@ void NexStreamSourceModule::EmitPlaceholderFrame() {
         return;
     }
 
+    auto readyEvent = RecordOutputReady();
+    // ADR-001: offline placeholder frames never consume real stream frameIndex.
+    FrameStamp stamp;
+    stamp.key.sourceId = static_cast<std::uint32_t>(m_streamId);
+    stamp.key.epoch = 0;
+    stamp.key.frameIndex = 0;
+    stamp.ptsUs = 0;
+
+    auto record = std::make_shared<FrameRecord>();
+    record->stamp = stamp;
+    record->buffer = m_placeholderBuffer;
+    record->readyEvent = readyEvent;
+    record->width = m_placeholderWidth;
+    record->height = m_placeholderHeight;
+    record->pitch = m_placeholderWidth * 3;
+    record->format = PixelFormat::kBGR8;
+
     GpuFrame out;
-    // Shared, not copied: the buffer is read-only after Init().
     out.buffer = m_placeholderBuffer;
-    out.readyEvent = RecordOutputReady();
-    // Same counter as real frames, so FrameCache lookups stay contiguous.
-    out.frameId = ++m_nextFrameId;
+    out.readyEvent = std::move(readyEvent);
+    out.stamp = stamp;
+    out.frameRef = std::move(record);
+    out.frameId = 0;
     out.ptsUs = 0;
     out.streamId = static_cast<std::uint32_t>(m_streamId);
     out.width = m_placeholderWidth;
@@ -295,9 +334,6 @@ void NexStreamSourceModule::EmitPlaceholderFrame() {
     out.format = PixelFormat::kBGR8;
     ++m_placeholderFrames;
 
-    if (m_cache) {
-        m_cache->Put(out);
-    }
     Broadcast(MakeMessage(std::move(out), GetModuleName()));
 }
 
@@ -516,7 +552,7 @@ void NexStreamSourceModule::ReaderLoop() {
     }
 }
 
-void NexStreamSourceModule::ProcessGpu(Message& /*inputMessage*/, GpuStream& /*stream*/) {
+void NexStreamSourceModule::ProcessGpu(Message& /*inputMessage*/, GpuStream& stream) {
     if (m_delayActive) {
         const auto now = std::chrono::steady_clock::now();
         if (!m_delayClockStarted) {
@@ -612,31 +648,88 @@ void NexStreamSourceModule::ProcessGpu(Message& /*inputMessage*/, GpuStream& /*s
 
     const std::size_t bytes = static_cast<std::size_t>(pitch) * static_cast<std::size_t>(height);
 
+    // Enforce per-route maxInFlightFrames cap to protect the NVDEC surface pool
+    // (ADR-001). Wait briefly for downstream FrameRef release; never block Stop().
+    if (m_inFlightGate && m_maxInFlightFrames > 0) {
+        std::unique_lock<std::mutex> gateLock(m_inFlightGate->mutex);
+        const bool slotAvailable = m_inFlightGate->cv.wait_for(
+            gateLock, std::chrono::milliseconds(5), [this]() {
+                return m_inFlightGate->inFlight < m_maxInFlightFrames ||
+                       m_stopping.load(std::memory_order_acquire);
+            });
+        if (m_stopping.load(std::memory_order_acquire)) {
+            return;
+        }
+        if (!slotAvailable) {
+            ReportBlockedWaitEnded();
+            return;
+        }
+        ++m_inFlightGate->inFlight;
+    }
+
+    // Cross-library GPU readiness sync (ADR-001): prefer non-blocking GPU-side
+    // EnqueueWaitOnStream() on our module's stream, falling back to Synchronize().
+    nexstream::VideoFrame held = std::move(frame);
+    const nexstream::Status waitStatus = held.EnqueueWaitOnStream(stream.NativeHandle());
+    if (waitStatus.isErr()) {
+        if (waitStatus.error().code == nexstream::ErrorCode::NOT_SUPPORTED) {
+            const nexstream::Status syncStatus = held.Synchronize();
+            if (syncStatus.isErr() && syncStatus.error().code != nexstream::ErrorCode::NOT_SUPPORTED) {
+                if (m_inFlightGate) {
+                    std::lock_guard<std::mutex> gateLock(m_inFlightGate->mutex);
+                    if (m_inFlightGate->inFlight > 0) {
+                        --m_inFlightGate->inFlight;
+                    }
+                    m_inFlightGate->cv.notify_one();
+                }
+                LOG_ERROR("NexStreamSourceModule '{}': VideoFrame::Synchronize() failed: {}",
+                          GetModuleName(), syncStatus.error().ToString());
+                return;
+            }
+        } else {
+            if (m_inFlightGate) {
+                std::lock_guard<std::mutex> gateLock(m_inFlightGate->mutex);
+                if (m_inFlightGate->inFlight > 0) {
+                    --m_inFlightGate->inFlight;
+                }
+                m_inFlightGate->cv.notify_one();
+            }
+            LOG_ERROR("NexStreamSourceModule '{}': EnqueueWaitOnStream() failed: {}",
+                      GetModuleName(), waitStatus.error().ToString());
+            return;
+        }
+    }
+
     // The deleter keeps a VideoFrame copy alive for as long as the GpuBuffer
     // exists: a device frame pins the decoder surface, so releasing it early
     // would let the decoder overwrite pixels still in flight downstream.
-    nexstream::VideoFrame held = std::move(frame);
+    auto gate = m_inFlightGate;
     std::shared_ptr<GpuBuffer> buffer = GpuBuffer::WrapExternal(
         held.PlaneData(0),
         bytes,
         held.DeviceId(),
         MemoryType::kDevice,
-        [held](void*) mutable { held = nexstream::VideoFrame(); });
+        [held, gate](void*) mutable {
+            held = nexstream::VideoFrame();
+            if (gate) {
+                std::lock_guard<std::mutex> gateLock(gate->mutex);
+                if (gate->inFlight > 0) {
+                    --gate->inFlight;
+                }
+                gate->cv.notify_one();
+            }
+        });
     if (!buffer) {
+        if (gate) {
+            std::lock_guard<std::mutex> gateLock(gate->mutex);
+            if (gate->inFlight > 0) {
+                --gate->inFlight;
+            }
+            gate->cv.notify_one();
+        }
         LOG_ERROR("NexStreamSourceModule '{}': failed to wrap device frame", GetModuleName());
         return;
     }
-
-    GpuFrame out;
-    out.buffer = std::move(buffer);
-    out.readyEvent = RecordOutputReady();
-    out.frameId = ++m_nextFrameId;
-    out.ptsUs = PtsToMicroseconds(held);
-    out.streamId = static_cast<std::uint32_t>(m_streamId);
-    out.width = width;
-    out.height = height;
-    out.pitch = pitch;
-    out.format = PixelFormat::kBGR8;
 
     const std::uint32_t epoch = held.StreamEpoch();
     if (m_hasEpoch && epoch != m_lastEpoch) {
@@ -646,11 +739,41 @@ void NexStreamSourceModule::ProcessGpu(Message& /*inputMessage*/, GpuStream& /*s
     m_lastEpoch = epoch;
     m_hasEpoch = true;
 
-    // Park a reference for the display sink: detections arrive on a different
-    // message, so the two are correlated by frameId rather than by a join.
-    if (m_cache) {
-        m_cache->Put(out);
+    FrameStamp stamp;
+    stamp.key.sourceId = static_cast<std::uint32_t>(m_streamId);
+    stamp.key.epoch = static_cast<std::uint64_t>(epoch);
+    stamp.key.frameIndex = held.FrameIndex();
+    stamp.ptsUs = PtsToMicroseconds(held);
+    const nexstream::Rational tb = held.TimeBase();
+    if (tb.IsValid()) {
+        stamp.timeBaseNum = tb.num;
+        stamp.timeBaseDen = tb.den;
     }
+
+    auto readyEvent = RecordOutputReady();
+    buffer->AttachCompletionEvent(readyEvent);
+
+    auto record = std::make_shared<FrameRecord>();
+    record->stamp = stamp;
+    record->buffer = buffer;
+    record->readyEvent = readyEvent;
+    record->width = width;
+    record->height = height;
+    record->pitch = pitch;
+    record->format = PixelFormat::kBGR8;
+
+    GpuFrame out;
+    out.buffer = std::move(buffer);
+    out.readyEvent = std::move(readyEvent);
+    out.stamp = stamp;
+    out.frameRef = std::move(record);
+    out.frameId = stamp.key.frameIndex;
+    out.ptsUs = stamp.ptsUs;
+    out.streamId = stamp.key.sourceId;
+    out.width = width;
+    out.height = height;
+    out.pitch = pitch;
+    out.format = PixelFormat::kBGR8;
 
     Broadcast(MakeMessage(std::move(out), GetModuleName()));
 }
