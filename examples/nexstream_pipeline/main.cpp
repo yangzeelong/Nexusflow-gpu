@@ -419,7 +419,7 @@ std::unique_ptr<Pipeline> BuildMultiRoutePipeline(const std::vector<std::string>
     const GridLayout grid = ComputeGrid(visibleCells);
     const std::size_t preprocessGroupCount =
         (routeCount + kRoutesPerPreprocessGroup - 1u) / kRoutesPerPreprocessGroup;
-    const std::size_t cacheDepth = (routes > 16) ? 16u : 48u;
+    const int maxInFlightFrames = (routes > 16) ? 4 : 8;
 
     auto batcher = std::make_shared<GpuBatcherModule>("Batcher", static_cast<std::size_t>(effectiveBatch));
     auto infer = std::make_shared<GpuInferModule>("Infer");
@@ -478,9 +478,9 @@ std::unique_ptr<Pipeline> BuildMultiRoutePipeline(const std::vector<std::string>
     int srcOutHeight = 360;
     ComputeMultiRouteSourceSize(width, height, srcOutWidth, srcOutHeight);
     LOG_INFO("Multi-route config: routes={} maxBatch={} skipInterval={} pageSize={} ({}x{} grid) "
-             "preprocessGroups={} cacheDepth={} srcDecode={}x{} (ref {}x{})",
+             "preprocessGroups={} maxInFlight={} srcDecode={}x{} (ref {}x{})",
              routes, effectiveBatch, skipInterval, visibleCells, grid.cols, grid.rows,
-             preprocessGroupCount, cacheDepth, srcOutWidth, srcOutHeight, width, height);
+             preprocessGroupCount, maxInFlightFrames, srcOutWidth, srcOutHeight, width, height);
 
     PipelineBuilder builder;
     builder.AddModules(batcher, infer, postprocess);
@@ -503,6 +503,7 @@ std::unique_ptr<Pipeline> BuildMultiRoutePipeline(const std::vector<std::string>
         sourceCfg.Add("fallbackPlaceholderOnFailure", true);
         sourceCfg.Add("startDelayMs", static_cast<int>(route) * staggerMs);
         sourceCfg.Add("skipInterval", skipInterval);
+        sourceCfg.Add("maxInFlightFrames", maxInFlightFrames);
         if (source->Configure(sourceCfg) != ErrorCode::SUCCESS) {
             LOG_ERROR("Failed to configure Source{}", route);
             return nullptr;

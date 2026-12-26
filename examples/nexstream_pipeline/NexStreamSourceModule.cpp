@@ -202,6 +202,10 @@ void NexStreamSourceModule::RequestStop() {
     m_stopping.store(true, std::memory_order_release);
     {
         std::lock_guard<std::mutex> lock(m_queueMutex);
+        // Release queued VideoFrames immediately so NVDEC decoder surfaces
+        // return to the hardware pool before ReaderLoop() finishes its current
+        // ReadFrame() call during Stop()/DeInit().
+        m_queue.clear();
     }
     m_queueCv.notify_all();
     {

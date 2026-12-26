@@ -131,7 +131,7 @@ private:
     std::mutex m_queueMutex;
     std::condition_variable m_queueCv;
     std::deque<nexstream::VideoFrame> m_queue;
-    std::size_t m_maxQueueDepth = 4;
+    std::size_t m_maxQueueDepth = 2;
 
     std::uint64_t m_nextFrameId = 0;
     std::uint32_t m_lastEpoch = 0;
