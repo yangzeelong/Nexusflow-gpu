@@ -303,14 +303,19 @@ void PrintRunSummary(const std::shared_ptr<PipelineContext>& ctx,
                  handles.structuredModule->GetTotalEmittedFrames());
     }
     std::uint64_t totalPlaceholders = 0;
+    std::uint64_t totalReconnects = 0;
     for (const auto& source : handles.sources) {
         if (source) {
             totalPlaceholders += source->GetPlaceholderFrameCount();
+            totalReconnects += source->GetReconnectSuccessCount();
         }
     }
     if (totalPlaceholders > 0) {
         LOG_WARN("Summary: {} placeholder frame(s) were emitted across {} source(s)",
                  totalPlaceholders, handles.sources.size());
+    }
+    if (totalReconnects > 0) {
+        LOG_INFO("Summary: totalLiveReconnects={}", totalReconnects);
     }
 
     if (!ctx) {
@@ -547,9 +552,17 @@ std::unique_ptr<Pipeline> BuildMultiRoutePipeline(const std::vector<std::string>
         builder.AddModule(prep);
     }
 
+    auto isLiveNetworkUri = [](const std::string& u) -> bool {
+        return u.rfind("rtsp://", 0) == 0 || u.rfind("rtsps://", 0) == 0 ||
+               u.rfind("rtmp://", 0) == 0 || u.rfind("http://", 0) == 0 ||
+               u.rfind("https://", 0) == 0 || u.rfind("srt://", 0) == 0 ||
+               u.rfind("udp://", 0) == 0;
+    };
+
     for (std::size_t route = 0; route < routeCount; ++route) {
         const std::string suffix = std::to_string(route);
         const std::string& routeUri = uris[route < uris.size() ? route : 0];
+        const bool isLive = isLiveNetworkUri(routeUri);
 
         auto source = std::make_shared<NexStreamSourceModule>("Source" + suffix, routeUri);
 
@@ -557,7 +570,7 @@ std::unique_ptr<Pipeline> BuildMultiRoutePipeline(const std::vector<std::string>
         sourceCfg.Add("streamId", static_cast<int>(route));
         sourceCfg.Add("outputWidth", srcOutWidth);
         sourceCfg.Add("outputHeight", srcOutHeight);
-        sourceCfg.Add("liveDropOldFrames", false);
+        sourceCfg.Add("liveDropOldFrames", isLive);
         sourceCfg.Add("loopFile", true);
         sourceCfg.Add("fallbackPlaceholderOnFailure", true);
         sourceCfg.Add("startDelayMs", static_cast<int>(route) * staggerMs);

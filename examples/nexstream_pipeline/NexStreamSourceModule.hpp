@@ -90,6 +90,9 @@ public:
     std::uint64_t GetPlaceholderFrameCount() const {
         return m_placeholderFrames.load(std::memory_order_relaxed);
     }
+    std::uint64_t GetReconnectSuccessCount() const {
+        return m_reconnectSuccesses.load(std::memory_order_relaxed);
+    }
 
 protected:
     ErrorCode OnGpuInit() override;
@@ -158,6 +161,7 @@ private:
     int m_placeholderWidth = 0;
     int m_placeholderHeight = 0;
     std::atomic<std::uint64_t> m_placeholderFrames{0};
+    std::atomic<std::uint64_t> m_reconnectSuccesses{0};
 };
 
 } // namespace demo

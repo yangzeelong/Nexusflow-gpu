@@ -308,6 +308,7 @@ ErrorCode NexStreamSourceModule::OnGpuInit() {
         std::chrono::steady_clock::now() - std::chrono::milliseconds(kPlaceholderIntervalMs);
     m_delayActive = m_startDelayMs > 0;
     m_placeholderFrames.store(0, std::memory_order_relaxed);
+    m_reconnectSuccesses.store(0, std::memory_order_relaxed);
     m_readerStarted = false;
     if (m_delayActive || m_fallbackPlaceholderOnFailure) {
         if (!AllocatePlaceholderFrame()) {
@@ -417,13 +418,50 @@ void NexStreamSourceModule::ReaderLoop() {
         }
     };
 
+    auto waitBackoffMs = [this](int ms) -> bool {
+        std::unique_lock<std::mutex> stopLock(m_stopMutex);
+        m_stopCv.wait_for(stopLock, std::chrono::milliseconds(ms), [this]() {
+            return m_stopping.load(std::memory_order_acquire);
+        });
+        return !m_stopping.load(std::memory_order_acquire);
+    };
+
+    auto closeCurrentReader = [this]() {
+        std::shared_ptr<nexstream::VideoReader> oldReader;
+        {
+            std::lock_guard<std::mutex> lock(m_readerMutex);
+            oldReader = std::move(m_reader);
+        }
+        if (oldReader) {
+            oldReader->Close();
+        }
+    };
+
     // Open here rather than in OnGpuInit(): N routes opening decoders serially
     // inside Init() would stall the pipeline for ten seconds or more.
-    if (!OpenReader()) {
-        if (!m_stopping.load(std::memory_order_acquire)) {
-            LOG_ERROR("NexStreamSourceModule '{}': failed to open '{}'", GetModuleName(), m_uri);
-            markReaderFailed();
+    // In live network mode (`m_liveDropOldFrames`), retry initial open with
+    // interruptible backoff instead of giving up permanently on transient startup
+    // unavailability.
+    int openBackoffMs = 500;
+    while (!m_stopping.load(std::memory_order_acquire)) {
+        if (OpenReader()) {
+            break;
         }
+        if (!m_liveDropOldFrames) {
+            if (!m_stopping.load(std::memory_order_acquire)) {
+                LOG_ERROR("NexStreamSourceModule '{}': failed to open '{}'", GetModuleName(), m_uri);
+                markReaderFailed();
+            }
+            return;
+        }
+        LOG_WARN("NexStreamSourceModule '{}': live open '{}' failed, retrying in {} ms",
+                 GetModuleName(), m_uri, openBackoffMs);
+        if (!waitBackoffMs(openBackoffMs)) {
+            return;
+        }
+        openBackoffMs = std::min(openBackoffMs * 2, 3000);
+    }
+    if (m_stopping.load(std::memory_order_acquire)) {
         return;
     }
 
@@ -437,6 +475,29 @@ void NexStreamSourceModule::ReaderLoop() {
     int consecutiveEmptyEofs = 0;
     bool hasReaderEpoch = false;
     std::uint32_t lastReaderEpoch = 0;
+
+    auto reconnectLiveStream = [&](const char* reason) -> bool {
+        closeCurrentReader();
+        hasReaderEpoch = false;
+        decodedSinceReset = false;
+        int backoffMs = 500;
+        while (!m_stopping.load(std::memory_order_acquire)) {
+            LOG_WARN("NexStreamSourceModule '{}': live stream '{}' disconnected ({}), reconnecting in {} ms",
+                     GetModuleName(), m_uri, reason, backoffMs);
+            if (!waitBackoffMs(backoffMs)) {
+                return false;
+            }
+            if (OpenReader()) {
+                const std::uint64_t count = m_reconnectSuccesses.fetch_add(1, std::memory_order_relaxed) + 1;
+                m_readerFailed.store(false, std::memory_order_release);
+                LOG_INFO("NexStreamSourceModule '{}': live stream '{}' reconnected (count={}, epoch={})",
+                         GetModuleName(), m_uri, count, m_monotonicEpoch);
+                return true;
+            }
+            backoffMs = std::min(backoffMs * 2, 3000);
+        }
+        return false;
+    };
 
     while (!m_stopping.load(std::memory_order_acquire)) {
         std::shared_ptr<nexstream::VideoReader> reader;
@@ -453,6 +514,22 @@ void NexStreamSourceModule::ReaderLoop() {
             const nexstream::ErrorCode code = frameRes.error().code;
             if (m_stopping.load(std::memory_order_acquire)) {
                 break;
+            }
+            if (m_liveDropOldFrames) {
+                // Only pure read TIMEOUT can recover on the same open socket;
+                // STREAM_DISCONNECTED / IO_ERROR / END_OF_STREAM mean the live
+                // RTSP/TCP session is dead and require closing & reopening.
+                if (code == nexstream::ErrorCode::TIMEOUT) {
+                    LOG_WARN("NexStreamSourceModule '{}': live read timeout, retrying", GetModuleName());
+                    if (!waitBackoffMs(20)) {
+                        break;
+                    }
+                    continue;
+                }
+                if (!reconnectLiveStream(frameRes.error().ToString().c_str())) {
+                    break;
+                }
+                continue;
             }
             if (code == nexstream::ErrorCode::END_OF_STREAM) {
                 if (!m_loopFile) {
@@ -559,8 +636,10 @@ void NexStreamSourceModule::ReaderLoop() {
         lastReaderEpoch = readerEpoch;
         hasReaderEpoch = true;
         const std::uint64_t frameSourceEpoch = m_monotonicEpoch;
+        // Wall-clock playback pacing applies only to offline file playback;
+        // live network streams are already paced by the remote sender.
         const std::int64_t ptsUs = PtsToMicroseconds(frame);
-        if (ptsUs > 0) {
+        if (!m_liveDropOldFrames && ptsUs > 0) {
             if (!pacing) {
                 pacing = true;
                 wallStart = std::chrono::steady_clock::now();
