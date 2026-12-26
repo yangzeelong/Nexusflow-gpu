@@ -175,11 +175,12 @@ bool NexStreamSourceModule::OpenReader() {
         return false;
     }
 
-    // Advance source-owned monotonic epoch base on every successful OpenReader()
-    // so reopening a fresh VideoReader (whose internal epoch starts at 0) never
-    // collides with earlier real frames, and real frames always occupy epoch >= 1
-    // (reserving epoch == 0 exclusively for placeholder frames).
-    m_openEpochBase.fetch_add(1, std::memory_order_acq_rel);
+    // Advance source-owned strictly monotonic epoch on every successful
+    // OpenReader() (called exclusively on ReaderLoop()). Real decoded frames
+    // always occupy epoch >= 1 (reserving epoch == 0 exclusively for
+    // placeholder frames). Any internal VideoReader StreamEpoch() change
+    // (Seek / reconnect) also increments `m_monotonicEpoch` inside ReaderLoop().
+    ++m_monotonicEpoch;
 
     const auto infoRes = reader->GetStreamInfo();
     if (infoRes.isOk()) {
@@ -390,6 +391,8 @@ void NexStreamSourceModule::ReaderLoop() {
     bool pacing = false;
     bool decodedSinceReset = false;
     int consecutiveEmptyEofs = 0;
+    bool hasReaderEpoch = false;
+    std::uint32_t lastReaderEpoch = 0;
 
     while (!m_stopping.load(std::memory_order_acquire)) {
         std::shared_ptr<nexstream::VideoReader> reader;
@@ -483,6 +486,7 @@ void NexStreamSourceModule::ReaderLoop() {
                     markReaderFailed();
                     break;
                 }
+                hasReaderEpoch = false;
                 continue;
             }
             if (IsRetryable(code)) {
@@ -504,6 +508,13 @@ void NexStreamSourceModule::ReaderLoop() {
         consecutiveEmptyEofs = 0;
 
         nexstream::VideoFrame frame = std::move(frameRes.value());
+        const std::uint32_t readerEpoch = frame.StreamEpoch();
+        if (hasReaderEpoch && readerEpoch != lastReaderEpoch) {
+            ++m_monotonicEpoch;
+        }
+        lastReaderEpoch = readerEpoch;
+        hasReaderEpoch = true;
+        const std::uint64_t frameSourceEpoch = m_monotonicEpoch;
         const std::int64_t ptsUs = PtsToMicroseconds(frame);
         if (ptsUs > 0) {
             if (!pacing) {
@@ -542,7 +553,7 @@ void NexStreamSourceModule::ReaderLoop() {
             if (m_queue.size() >= m_maxQueueDepth) {
                 m_queue.pop_front();
             }
-            m_queue.push_back(std::move(frame));
+            m_queue.push_back(QueuedFrame{std::move(frame), frameSourceEpoch});
         }
         m_queueCv.notify_one();
     }
@@ -588,7 +599,7 @@ void NexStreamSourceModule::ProcessGpu(Message& /*inputMessage*/, GpuStream& str
                  GetModuleName(), m_startDelayMs, m_placeholderFrames);
     }
 
-    nexstream::VideoFrame frame;
+    QueuedFrame queued;
     bool hasFrame = false;
     {
         std::unique_lock<std::mutex> lock(m_queueMutex);
@@ -598,11 +609,13 @@ void NexStreamSourceModule::ProcessGpu(Message& /*inputMessage*/, GpuStream& str
                    m_readerFailed.load(std::memory_order_relaxed);
         });
         if (!m_queue.empty()) {
-            frame = std::move(m_queue.front());
+            queued = std::move(m_queue.front());
             m_queue.pop_front();
             hasFrame = true;
         }
     }
+    nexstream::VideoFrame frame = std::move(queued.frame);
+    const std::uint64_t frameSourceEpoch = queued.sourceEpoch;
 
     if (!hasFrame) {
         const bool stopping = m_stopping.load(std::memory_order_acquire);
@@ -740,8 +753,7 @@ void NexStreamSourceModule::ProcessGpu(Message& /*inputMessage*/, GpuStream& str
         return;
     }
 
-    const std::uint64_t epochBase = m_openEpochBase.load(std::memory_order_acquire);
-    const std::uint64_t epoch = (epochBase > 0 ? epochBase : 1ull) + static_cast<std::uint64_t>(held.StreamEpoch());
+    const std::uint64_t epoch = (frameSourceEpoch > 0) ? frameSourceEpoch : 1ull;
     if (m_hasEpoch && epoch != m_lastEpoch) {
         LOG_INFO("NexStreamSourceModule '{}': stream epoch changed {} -> {}",
                  GetModuleName(), m_lastEpoch, epoch);

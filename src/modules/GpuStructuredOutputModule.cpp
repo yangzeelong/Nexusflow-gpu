@@ -310,12 +310,20 @@ void GpuStructuredOutputModule::EmitRouteDetections(std::uint32_t routeId,
     // happens-before barrier before invoking the user callback: RequireInputReady()
     // validates event status and orders GPU work on our stream, while
     // Synchronize() guarantees upstream async GPU writes are visible to CPU
-    // reads performed inside `cb(result)`.
-    if (cb && ref->readyEvent) {
-        RequireInputReady(ref->readyEvent);
-        if (!ref->readyEvent->Synchronize()) {
-            throw std::runtime_error("GpuStructuredOutputModule '" + GetModuleName() +
-                                     "' failed to synchronize input readyEvent before CPU callback");
+    // reads performed inside `cb(result)`. When a producer omitted `readyEvent`
+    // on a device buffer, synchronize this module's stream as a safe fallback.
+    if (cb) {
+        if (ref->readyEvent) {
+            RequireInputReady(ref->readyEvent);
+            if (!ref->readyEvent->Synchronize()) {
+                throw std::runtime_error("GpuStructuredOutputModule '" + GetModuleName() +
+                                         "' failed to synchronize input readyEvent before CPU callback");
+            }
+        } else if (ref->buffer && ref->buffer->Type() == MemoryType::kDevice) {
+            if (!GetStream().Synchronize()) {
+                throw std::runtime_error("GpuStructuredOutputModule '" + GetModuleName() +
+                                         "' failed to synchronize stream before CPU callback");
+            }
         }
     }
 

@@ -1,9 +1,7 @@
 #include "DisplaySink.hpp"
 #include "FrameSlot.hpp"
-#include "MultiDisplaySink.hpp"
 #include "NexStreamSourceModule.hpp"
 #include "SdlDisplayWindow.hpp"
-#include "StructuredOutputSink.hpp"
 
 #include <nexusflow/Logging.hpp>
 #include <nexusflow/Metrics.hpp>
@@ -16,6 +14,8 @@
 #include <nexusflow_gpu/modules/GpuPosePostprocessModule.hpp>
 #include <nexusflow_gpu/modules/GpuPostprocessModule.hpp>
 #include <nexusflow_gpu/modules/GpuPreprocessModule.hpp>
+#include <nexusflow_gpu/modules/GpuStructuredOutputModule.hpp>
+#include <nexusflow_gpu/modules/GpuTilingOsdModule.hpp>
 
 #if NF_GPU_HAS_CUDA
 #include <cuda_runtime.h>
@@ -30,6 +30,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <fstream>
 #include <limits>
 #include <memory>
@@ -98,11 +99,54 @@ GridLayout ComputeGrid(int routes) {
     return layout;
 }
 
+/// Lightweight SDL window bridge sink for windowed mode: consumes composited
+/// `GpuFrame` emitted by the formal `GpuTilingOsdModule` and publishes to `FrameSlot`.
+class GpuFrameToSlotSink final : public GpuModuleBase {
+public:
+    GpuFrameToSlotSink(std::string name, std::shared_ptr<FrameSlot> slot)
+        : GpuModuleBase(std::move(name)), m_slot(std::move(slot)) {}
+
+protected:
+    void ProcessGpu(Message& inputMessage, GpuStream& stream) override {
+        const auto* frame = inputMessage.BorrowPtr<GpuFrame>();
+        if (!frame || !frame->IsValid() || !m_slot) {
+            return;
+        }
+        RequireInputReady(frame->readyEvent);
+        const std::size_t rowBytes = static_cast<std::size_t>(frame->width) * 3u;
+        const std::size_t srcPitch = frame->pitch > 0 ? static_cast<std::size_t>(frame->pitch) : rowBytes;
+        const std::size_t totalBytes = srcPitch * static_cast<std::size_t>(frame->height);
+        std::vector<std::uint8_t> hostBuf(totalBytes);
+        if (!frame->buffer->CopyToHost(hostBuf.data(), totalBytes, &stream) || !stream.Synchronize()) {
+            return;
+        }
+        DisplayFrame disp;
+        disp.width = frame->width;
+        disp.height = frame->height;
+        disp.frameId = frame->frameId;
+        disp.rgb.resize(rowBytes * static_cast<std::size_t>(frame->height));
+        for (int y = 0; y < frame->height; ++y) {
+            std::memcpy(disp.rgb.data() + static_cast<std::size_t>(y) * rowBytes,
+                        hostBuf.data() + static_cast<std::size_t>(y) * srcPitch,
+                        rowBytes);
+        }
+        m_slot->Publish(std::move(disp));
+    }
+
+private:
+    std::shared_ptr<FrameSlot> m_slot;
+};
+
 struct PipelineHandles {
     std::shared_ptr<FrameSlot> displaySlot;
-    std::shared_ptr<MultiDisplaySink> multiDisplaySink;
-    std::shared_ptr<StructuredOutputSink> structuredSink;
+    std::shared_ptr<GpuTilingOsdModule> tilingOsd;
+    std::shared_ptr<GpuStructuredOutputModule> structuredModule;
     std::vector<std::shared_ptr<NexStreamSourceModule>> sources;
+    int gridCols = 1;
+    int gridRows = 1;
+    int tileWidth = 640;
+    int tileHeight = 360;
+    int pageSize = 1;
     bool compositeMode = false;
 };
 
@@ -216,10 +260,10 @@ void PrintRunSummary(const std::shared_ptr<PipelineContext>& ctx,
     std::uint64_t minRouteFrames = 0;
     std::uint64_t maxRouteFrames = 0;
 
-    if (outputMode == OutputMode::kRaw && handles.structuredSink) {
-        const std::vector<std::uint64_t> counts = handles.structuredSink->GetRouteFrameCounts();
+    if (outputMode == OutputMode::kRaw && handles.structuredModule) {
+        const std::vector<std::uint64_t> counts = handles.structuredModule->GetRouteFrameCounts();
         routeCount = counts.size();
-        totalFrames = handles.structuredSink->GetTotalEmittedFrames();
+        totalFrames = handles.structuredModule->GetTotalEmittedFrames();
         if (!counts.empty()) {
             minRouteFrames = std::numeric_limits<std::uint64_t>::max();
             for (std::uint64_t c : counts) {
@@ -227,15 +271,17 @@ void PrintRunSummary(const std::shared_ptr<PipelineContext>& ctx,
                 maxRouteFrames = std::max(maxRouteFrames, c);
             }
         }
-    } else if (handles.compositeMode && handles.multiDisplaySink) {
-        const std::vector<std::uint64_t> counts = handles.multiDisplaySink->GetRouteFrameCounts();
-        routeCount = counts.size();
-        totalFrames = handles.multiDisplaySink->GetTotalDisplayedFrames();
-        if (!counts.empty()) {
-            minRouteFrames = std::numeric_limits<std::uint64_t>::max();
-            for (std::uint64_t c : counts) {
-                minRouteFrames = std::min(minRouteFrames, c);
-                maxRouteFrames = std::max(maxRouteFrames, c);
+    } else if (handles.compositeMode && handles.tilingOsd) {
+        totalFrames = handles.tilingOsd->GetTotalRenderedFrames();
+        if (handles.structuredModule) {
+            const std::vector<std::uint64_t> counts = handles.structuredModule->GetRouteFrameCounts();
+            routeCount = counts.size();
+            if (!counts.empty()) {
+                minRouteFrames = std::numeric_limits<std::uint64_t>::max();
+                for (std::uint64_t c : counts) {
+                    minRouteFrames = std::min(minRouteFrames, c);
+                    maxRouteFrames = std::max(maxRouteFrames, c);
+                }
             }
         }
     } else {
@@ -251,9 +297,9 @@ void PrintRunSummary(const std::shared_ptr<PipelineContext>& ctx,
              OutputModeName(outputMode), elapsedSec, routeCount, totalFrames, avgAggregateFps,
              minRouteFrames, maxRouteFrames);
 
-    if (outputMode == OutputMode::kBoth && handles.structuredSink) {
-        LOG_INFO("Summary (StructuredOutput): emittedFrames={}",
-                 handles.structuredSink->GetTotalEmittedFrames());
+    if (outputMode == OutputMode::kBoth && handles.structuredModule) {
+        LOG_INFO("Summary (GpuStructuredOutputModule): emittedFrames={}",
+                 handles.structuredModule->GetTotalEmittedFrames());
     }
 
     if (!ctx) {
@@ -370,8 +416,9 @@ std::unique_ptr<Pipeline> BuildSingleRoutePipeline(const std::string& uri,
     }
 
     if (outputMode == OutputMode::kRaw || outputMode == OutputMode::kBoth) {
-        auto structured = std::make_shared<StructuredOutputSink>("StructuredOutput", 1u);
+        auto structured = std::make_shared<GpuStructuredOutputModule>("StructuredOutput");
         Config structCfg;
+        structCfg.Add("routeCount", 1);
         structCfg.Add("modelWidth", 640);
         structCfg.Add("modelHeight", 640);
         if (!metaJsonlPath.empty()) {
@@ -385,7 +432,7 @@ std::unique_ptr<Pipeline> BuildSingleRoutePipeline(const std::string& uri,
             return nullptr;
         }
         builder.AddModule(structured).Connect(postprocess, structured);
-        handles.structuredSink = structured;
+        handles.structuredModule = structured;
     }
 
     auto pipeline = builder.Build(8);
@@ -410,6 +457,7 @@ std::unique_ptr<Pipeline> BuildMultiRoutePipeline(const std::vector<std::string>
                                                   int tileHeight,
                                                   int staggerMs,
                                                   OutputMode outputMode,
+                                                  bool needWindow,
                                                   const std::string& metaJsonlPath,
                                                   const std::string& metaUdpEndpoint,
                                                   PipelineHandles& handles) {
@@ -522,10 +570,9 @@ std::unique_ptr<Pipeline> BuildMultiRoutePipeline(const std::vector<std::string>
         .Connect(infer, postprocess);
 
     if (outputMode == OutputMode::kOsd || outputMode == OutputMode::kBoth) {
-        auto compositeSlot = std::make_shared<FrameSlot>();
-        auto display = std::make_shared<MultiDisplaySink>(
-            "Display", compositeSlot, routeCount, grid.cols, grid.rows, tileWidth, tileHeight);
+        auto tiler = std::make_shared<GpuTilingOsdModule>("Display");
         Config displayCfg;
+        displayCfg.Add("routeCount", routes);
         displayCfg.Add("modelWidth", 640);
         displayCfg.Add("modelHeight", 640);
         displayCfg.Add("gridCols", grid.cols);
@@ -533,18 +580,29 @@ std::unique_ptr<Pipeline> BuildMultiRoutePipeline(const std::vector<std::string>
         displayCfg.Add("pageSize", visibleCells);
         displayCfg.Add("tileWidth", tileWidth);
         displayCfg.Add("tileHeight", tileHeight);
-        if (display->Configure(displayCfg) != ErrorCode::SUCCESS) {
-            LOG_ERROR("Failed to configure Display");
+        if (tiler->Configure(displayCfg) != ErrorCode::SUCCESS) {
+            LOG_ERROR("Failed to configure Display (GpuTilingOsdModule)");
             return nullptr;
         }
-        builder.AddModule(display).Connect(postprocess, display);
-        handles.displaySlot = compositeSlot;
-        handles.multiDisplaySink = display;
+        builder.AddModule(tiler).Connect(postprocess, tiler);
+        handles.tilingOsd = tiler;
+        handles.gridCols = grid.cols;
+        handles.gridRows = grid.rows;
+        handles.tileWidth = tileWidth;
+        handles.tileHeight = tileHeight;
+        handles.pageSize = visibleCells;
+        if (needWindow) {
+            auto compositeSlot = std::make_shared<FrameSlot>();
+            auto slotSink = std::make_shared<GpuFrameToSlotSink>("DisplayWindowBridge", compositeSlot);
+            builder.AddModule(slotSink).Connect(tiler, slotSink);
+            handles.displaySlot = compositeSlot;
+        }
     }
 
     if (outputMode == OutputMode::kRaw || outputMode == OutputMode::kBoth) {
-        auto structured = std::make_shared<StructuredOutputSink>("StructuredOutput", routeCount);
+        auto structured = std::make_shared<GpuStructuredOutputModule>("StructuredOutput");
         Config structCfg;
+        structCfg.Add("routeCount", routes);
         structCfg.Add("modelWidth", 640);
         structCfg.Add("modelHeight", 640);
         if (!metaJsonlPath.empty()) {
@@ -554,11 +612,11 @@ std::unique_ptr<Pipeline> BuildMultiRoutePipeline(const std::vector<std::string>
             structCfg.Add("metaUdpEndpoint", metaUdpEndpoint);
         }
         if (structured->Configure(structCfg) != ErrorCode::SUCCESS) {
-            LOG_ERROR("Failed to configure StructuredOutput");
+            LOG_ERROR("Failed to configure StructuredOutput (GpuStructuredOutputModule)");
             return nullptr;
         }
         builder.AddModule(structured).Connect(postprocess, structured);
-        handles.structuredSink = structured;
+        handles.structuredModule = structured;
     }
 
     builder.SetModuleConfig("Batcher", batcherCfg);
@@ -570,7 +628,7 @@ std::unique_ptr<Pipeline> BuildMultiRoutePipeline(const std::vector<std::string>
         return nullptr;
     }
 
-    handles.compositeMode = (handles.multiDisplaySink != nullptr);
+    handles.compositeMode = (handles.tilingOsd != nullptr);
     return pipeline;
 }
 
@@ -732,7 +790,7 @@ int main(int argc, char** argv) {
             metaUdpEndpoint = argv[++i];
             std::string parsedHost;
             std::uint16_t parsedPort = 0;
-            if (!StructuredOutputSink::ParseHostPort(metaUdpEndpoint, parsedHost, parsedPort)) {
+            if (!GpuStructuredOutputModule::ParseHostPort(metaUdpEndpoint, parsedHost, parsedPort)) {
                 LOG_ERROR("--meta-udp invalid endpoint '{}' (expected host:port or [ipv6]:port "
                           "with port in 1..65535)",
                           metaUdpEndpoint);
@@ -859,6 +917,7 @@ int main(int argc, char** argv) {
                                            tileHeight,
                                            staggerMs,
                                            outputMode,
+                                           needWindow,
                                            metaJsonlPath,
                                            metaUdpEndpoint,
                                            handles);
@@ -887,10 +946,10 @@ int main(int argc, char** argv) {
         char title[192];
         if (routes == 1) {
             std::snprintf(title, sizeof(title), "Nexusflow-gpu + NexStream demo (SDL3)");
-        } else if (handles.multiDisplaySink && handles.multiDisplaySink->GetTotalPages() > 1) {
+        } else if (handles.tilingOsd && handles.tilingOsd->GetTotalPages() > 1) {
             std::snprintf(title, sizeof(title),
                           "Nexusflow-gpu + NexStream demo (SDL3)  |  %d routes  |  Page 1/%d",
-                          routes, handles.multiDisplaySink->GetTotalPages());
+                          routes, handles.tilingOsd->GetTotalPages());
         } else {
             std::snprintf(title, sizeof(title),
                           "Nexusflow-gpu + NexStream demo (SDL3)  |  %d routes", routes);
@@ -921,21 +980,21 @@ int main(int argc, char** argv) {
             if (action.quit) {
                 break;
             }
-            if (handles.multiDisplaySink) {
+            if (handles.tilingOsd) {
                 if (action.pageDelta < 0) {
                     for (int step = 0; step < -action.pageDelta; ++step) {
-                        handles.multiDisplaySink->PrevPage();
+                        handles.tilingOsd->PrevPage();
                     }
                 } else if (action.pageDelta > 0) {
                     for (int step = 0; step < action.pageDelta; ++step) {
-                        handles.multiDisplaySink->NextPage();
+                        handles.tilingOsd->NextPage();
                     }
                 }
                 if (action.rightClick) {
-                    handles.multiDisplaySink->ClearFocus();
+                    handles.tilingOsd->ClearFocus();
                 } else if (action.leftClick && action.windowWidth > 0 && action.windowHeight > 0) {
-                    const int canvasW = handles.multiDisplaySink->GetCanvasWidth();
-                    const int canvasH = handles.multiDisplaySink->GetCanvasHeight();
+                    const int canvasW = handles.tilingOsd->GetCanvasWidth();
+                    const int canvasH = handles.tilingOsd->GetCanvasHeight();
                     if (canvasW > 0 && canvasH > 0) {
                         const double scale = std::min(
                             static_cast<double>(action.windowWidth) / static_cast<double>(canvasW),
@@ -950,7 +1009,17 @@ int main(int argc, char** argv) {
                             relY >= 0.0 && relY < drawH) {
                             const int cx = static_cast<int>(relX / scale);
                             const int cy = static_cast<int>(relY / scale);
-                            handles.multiDisplaySink->HandleCanvasClick(cx, cy);
+                            if (handles.tilingOsd->GetFocusedRoute() >= 0) {
+                                handles.tilingOsd->ClearFocus();
+                            } else if (handles.tileWidth > 0 && handles.tileHeight > 0) {
+                                const int col = cx / handles.tileWidth;
+                                const int row = cy / handles.tileHeight;
+                                const int slot = row * handles.gridCols + col;
+                                const int routeId = handles.tilingOsd->GetCurrentPage() * handles.pageSize + slot;
+                                if (routeId >= 0 && routeId < routes) {
+                                    handles.tilingOsd->SetFocusedRoute(routeId);
+                                }
+                            }
                         }
                     }
                 }
@@ -978,13 +1047,13 @@ int main(int argc, char** argv) {
             std::size_t detections = 0;
             std::size_t poses = 0;
 
-            if (outputMode == OutputMode::kRaw && handles.structuredSink) {
-                currentFrames = handles.structuredSink->GetTotalEmittedFrames();
-                detections = handles.structuredSink->GetLastDetectionCount();
-            } else if (handles.compositeMode && handles.multiDisplaySink) {
-                currentFrames = handles.multiDisplaySink->GetTotalDisplayedFrames();
-                if (hasLatestFrame) {
-                    detections = latestFrame.detections.size();
+            if (outputMode == OutputMode::kRaw && handles.structuredModule) {
+                currentFrames = handles.structuredModule->GetTotalEmittedFrames();
+                detections = handles.structuredModule->GetLastDetectionCount();
+            } else if (handles.compositeMode && handles.tilingOsd) {
+                currentFrames = handles.tilingOsd->GetTotalRenderedFrames();
+                if (handles.structuredModule) {
+                    detections = handles.structuredModule->GetLastDetectionCount();
                 }
             } else {
                 currentFrames = singleRouteDisplayed;
@@ -1012,11 +1081,11 @@ int main(int argc, char** argv) {
                     }
                 } else {
                     const int focused =
-                        handles.multiDisplaySink ? handles.multiDisplaySink->GetFocusedRoute() : -1;
+                        handles.tilingOsd ? handles.tilingOsd->GetFocusedRoute() : -1;
                     const int curPage =
-                        handles.multiDisplaySink ? handles.multiDisplaySink->GetCurrentPage() : 0;
+                        handles.tilingOsd ? handles.tilingOsd->GetCurrentPage() : 0;
                     const int totalPages =
-                        handles.multiDisplaySink ? handles.multiDisplaySink->GetTotalPages() : 1;
+                        handles.tilingOsd ? handles.tilingOsd->GetTotalPages() : 1;
                     if (focused >= 0) {
                         std::snprintf(title, sizeof(title),
                                       "Nexusflow-gpu + NexStream (SDL3)  |  %d routes  |  %.1f FPS  |  %zu detections  |  Focus CH %02d",

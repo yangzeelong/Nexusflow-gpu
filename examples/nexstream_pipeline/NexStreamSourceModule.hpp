@@ -128,13 +128,18 @@ private:
     std::mutex m_stopMutex;
     std::condition_variable m_stopCv;
 
+    struct QueuedFrame {
+        nexstream::VideoFrame frame;
+        std::uint64_t sourceEpoch = 0;
+    };
+
     std::mutex m_queueMutex;
     std::condition_variable m_queueCv;
-    std::deque<nexstream::VideoFrame> m_queue;
+    std::deque<QueuedFrame> m_queue;
     std::size_t m_maxQueueDepth = 2;
 
     std::uint64_t m_nextFrameId = 0;
-    std::atomic<std::uint64_t> m_openEpochBase{0};
+    std::uint64_t m_monotonicEpoch = 0;
     std::uint64_t m_lastEpoch = 0;
     bool m_hasEpoch = false;
 

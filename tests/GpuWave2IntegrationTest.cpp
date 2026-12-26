@@ -641,3 +641,50 @@ TEST(GpuWave2IntegrationTest, GpuBatcherMaxWaitZeroDrainsMixedAndUnevenQueuesOnF
     EXPECT_EQ(5u, totalTensors);
     EXPECT_EQ(1u, totalFrames);
 }
+
+// -----------------------------------------------------------------------------
+// 6. GpuBatcherModule with maxWaitMs==0 drains pre-flush items even when new
+//    inputs arrive continuously right after GpuFlushSignal (no idle starvation).
+// -----------------------------------------------------------------------------
+TEST(GpuWave2IntegrationTest, GpuBatcherMaxWaitZeroDrainsFlushUnderContinuousArrivals) {
+    if (GpuDevice::GetDeviceCount() == 0) {
+        GTEST_SKIP() << "No GPU device available on this host";
+    }
+
+    auto src = std::make_shared<Wave2PassiveSource>("src");
+    auto batcher = std::make_shared<GpuBatcherModule>("batcher", 2);
+    Config cfg;
+    cfg.Add("maxBatchSize", 2);
+    cfg.Add("routeCount", 3);
+    cfg.Add("maxWaitMs", 0);
+    ASSERT_EQ(ErrorCode::SUCCESS, batcher->Configure(cfg));
+    auto sink = std::make_shared<Wave2BatchCollectorSink>("sink");
+
+    PipelineBuilder builder;
+    builder.AddModules(src, batcher, sink).Connect(src, batcher).Connect(batcher, sink);
+    auto pipeline = builder.Build(32);
+    ASSERT_NE(nullptr, pipeline);
+    ASSERT_EQ(ErrorCode::SUCCESS, pipeline->Init());
+    ASSERT_EQ(ErrorCode::SUCCESS, pipeline->Start());
+
+    // Enqueue 3 items on route 0 (all pre-flush), then immediately send Flush
+    // followed back-to-back (zero delay) by continuous new items on route 0.
+    ASSERT_EQ(PushResult::kOk, pipeline->Push("src", MakeMessage(MakeDummyTensor(0u, 10u))));
+    ASSERT_EQ(PushResult::kOk, pipeline->Push("src", MakeMessage(MakeDummyTensor(0u, 11u))));
+    ASSERT_EQ(PushResult::kOk, pipeline->Push("src", MakeMessage(MakeDummyTensor(0u, 12u))));
+    ASSERT_EQ(PushResult::kOk, pipeline->Push("src", MakeMessage(GpuFlushSignal{1u})));
+    ASSERT_EQ(PushResult::kOk, pipeline->Push("src", MakeMessage(MakeDummyTensor(0u, 20u))));
+    ASSERT_EQ(PushResult::kOk, pipeline->Push("src", MakeMessage(MakeDummyTensor(0u, 21u))));
+
+    // All 3 pre-flush items (10, 11, 12) must be emitted promptly despite continuous arrivals.
+    ASSERT_TRUE(sink->WaitForCount(3u, std::chrono::milliseconds(1500)));
+
+    ASSERT_EQ(ErrorCode::SUCCESS, pipeline->Stop());
+    ASSERT_EQ(ErrorCode::SUCCESS, pipeline->DeInit());
+
+    const auto batches = sink->Batches();
+    ASSERT_GE(batches.size(), 3u);
+    EXPECT_EQ(10u, batches[0].items[0].stamp.key.frameIndex);
+    EXPECT_EQ(11u, batches[1].items[0].stamp.key.frameIndex);
+    EXPECT_EQ(12u, batches[2].items[0].stamp.key.frameIndex);
+}

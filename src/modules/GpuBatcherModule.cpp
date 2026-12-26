@@ -79,6 +79,7 @@ ErrorCode GpuBatcherModule::Configure(const Config& config) {
     m_maxWaitMs = maxWaitMs;
     m_hasPartialWaitStart = false;
     m_flushPending = false;
+    m_flushRemainingItems = 0;
     m_roundRobinCursor = 0;
     m_routeCount = static_cast<std::size_t>(routeCount);
     m_activeRouteCount = m_routeCount;
@@ -117,20 +118,35 @@ void GpuBatcherModule::OnIdleTimeout() {
     }
     if (m_routeCount > 0) {
         TryEmitMultiRouteBatch(/*forcePartial=*/true);
-        if (m_flushPending && !HasAnyPendingMultiRoute()) {
+        if (m_flushPending && (m_flushRemainingItems == 0 || !HasAnyPendingMultiRoute())) {
             m_flushPending = false;
+            m_flushRemainingItems = 0;
         }
         return;
     }
     if (!m_pendingFrames.empty() || !m_pendingTensors.empty()) {
         EmitPendingBatch(/*countPartial=*/true);
-        if (m_flushPending && m_pendingFrames.empty() && m_pendingTensors.empty()) {
+        if (m_flushPending &&
+            (m_flushRemainingItems == 0 || (m_pendingFrames.empty() && m_pendingTensors.empty()))) {
             m_flushPending = false;
+            m_flushRemainingItems = 0;
         }
     } else {
         m_hasPartialWaitStart = false;
         m_flushPending = false;
+        m_flushRemainingItems = 0;
     }
+}
+
+std::size_t GpuBatcherModule::CountTotalPendingItems() const {
+    std::size_t total = m_pendingFrames.size() + m_pendingTensors.size();
+    for (const auto& queue : m_routeFrames) {
+        total += queue.size();
+    }
+    for (const auto& queue : m_routeTensors) {
+        total += queue.size();
+    }
+    return total;
 }
 
 ErrorCode GpuBatcherModule::OnGpuDeInit() {
@@ -158,6 +174,7 @@ ErrorCode GpuBatcherModule::OnGpuDeInit() {
     m_activeRouteCount = m_routeCount;
     m_hasPartialWaitStart = false;
     m_flushPending = false;
+    m_flushRemainingItems = 0;
     m_roundRobinCursor = 0;
     return ErrorCode::SUCCESS;
 }
@@ -176,7 +193,9 @@ void GpuBatcherModule::ProcessGpu(Message& inputMessage, GpuStream& /*stream*/) 
             m_partialWaitStart = std::chrono::steady_clock::now();
         }
         m_pendingFrames.push_back(frame);
-        if (m_pendingFrames.size() >= m_maxBatchSize) {
+        if (m_flushPending) {
+            EmitPendingBatch(/*countPartial=*/true);
+        } else if (m_pendingFrames.size() >= m_maxBatchSize) {
             EmitPendingBatch(false);
         }
         return;
@@ -190,18 +209,20 @@ void GpuBatcherModule::ProcessGpu(Message& inputMessage, GpuStream& /*stream*/) 
             m_partialWaitStart = std::chrono::steady_clock::now();
         }
         m_pendingTensors.push_back(tensor);
-        if (m_pendingTensors.size() >= m_maxBatchSize) {
+        if (m_flushPending) {
+            EmitPendingBatch(/*countPartial=*/true);
+        } else if (m_pendingTensors.size() >= m_maxBatchSize) {
             EmitPendingBatch(false);
         }
         return;
     }
 
     if (inputMessage.HasType<GpuFlushSignal>() || inputMessage.HasType<GpuEosSignal>()) {
-        if (!m_pendingFrames.empty() || !m_pendingTensors.empty()) {
+        const std::size_t pendingBefore = CountTotalPendingItems();
+        if (pendingBefore > 0) {
+            m_flushPending = true;
+            m_flushRemainingItems = pendingBefore;
             EmitPendingBatch(true);
-            // If both frames and tensors were buffered (or > maxBatchSize items),
-            // keep draining via immediate OnIdleTimeout() (ADR-0004: 1 Broadcast/call).
-            m_flushPending = (!m_pendingFrames.empty() || !m_pendingTensors.empty());
         }
         return;
     }
@@ -230,8 +251,13 @@ void GpuBatcherModule::ProcessMultiRoute(Message& inputMessage) {
             LOG_WARN("GpuBatcherModule '{}': route {} queue overflow (capacity {}), dropping oldest GpuFrame",
                      GetModuleName(), frame.streamId, RouteQueueCapacity());
             ReportDroppedItems(1);
+            if (m_flushPending && m_flushRemainingItems > 0) {
+                --m_flushRemainingItems;
+            }
         }
-        TryEmitMultiRouteBatch();
+        // If a prior Flush/EOS is still draining pre-flush items, force emission
+        // on arrival too so continuous inputs never starve OnIdleTimeout() drain.
+        TryEmitMultiRouteBatch(/*forcePartial=*/m_flushPending);
         return;
     }
 
@@ -254,17 +280,25 @@ void GpuBatcherModule::ProcessMultiRoute(Message& inputMessage) {
             LOG_WARN("GpuBatcherModule '{}': route {} queue overflow (capacity {}), dropping oldest GpuTensor",
                      GetModuleName(), tensor.streamId, RouteQueueCapacity());
             ReportDroppedItems(1);
+            if (m_flushPending && m_flushRemainingItems > 0) {
+                --m_flushRemainingItems;
+            }
         }
-        TryEmitMultiRouteBatch();
+        TryEmitMultiRouteBatch(/*forcePartial=*/m_flushPending);
         return;
     }
 
     if (inputMessage.HasType<GpuFlushSignal>()) {
         // ADR-001: GpuFlushSignal unconditionally flushes all buffered subsets
-        // regardless of maxWaitMs. Emit one batch now (ADR-0004) and schedule
-        // immediate idle-drain turns until every buffered tensor & frame is empty.
-        TryEmitMultiRouteBatch(/*forcePartial=*/true);
-        m_flushPending = HasAnyPendingMultiRoute();
+        // regardless of maxWaitMs. Record the pre-flush item count so both
+        // immediate OnIdleTimeout() turns and continuous arrivals drain every
+        // pre-flush item without stranding.
+        const std::size_t pendingBefore = CountTotalPendingItems();
+        if (pendingBefore > 0) {
+            m_flushPending = true;
+            m_flushRemainingItems = pendingBefore;
+            TryEmitMultiRouteBatch(/*forcePartial=*/true);
+        }
         return;
     }
 
@@ -277,10 +311,14 @@ void GpuBatcherModule::ProcessMultiRoute(Message& inputMessage) {
             }
         }
         const bool allRoutesEnded = (m_activeRouteCount == 0);
-        TryEmitMultiRouteBatch(/*forcePartial=*/allRoutesEnded);
         if (allRoutesEnded) {
-            m_flushPending = HasAnyPendingMultiRoute();
+            const std::size_t pendingBefore = CountTotalPendingItems();
+            if (pendingBefore > 0) {
+                m_flushPending = true;
+                m_flushRemainingItems = pendingBefore;
+            }
         }
+        TryEmitMultiRouteBatch(/*forcePartial=*/allRoutesEnded || m_flushPending);
         return;
     }
 
@@ -414,6 +452,13 @@ void GpuBatcherModule::EmitMultiRouteTensorBatch(std::size_t maxItems) {
     batch.readyEvent = RecordOutputReady();
 
     Broadcast(MakeMessage(std::move(batch), GetModuleName()));
+    if (m_flushPending) {
+        m_flushRemainingItems = (itemCount >= m_flushRemainingItems) ? 0u : (m_flushRemainingItems - itemCount);
+        if (m_flushRemainingItems == 0u || !HasAnyPendingMultiRoute()) {
+            m_flushPending = false;
+            m_flushRemainingItems = 0u;
+        }
+    }
 
     auto ctx = GetContext();
     if (ctx) {
@@ -459,6 +504,13 @@ void GpuBatcherModule::EmitMultiRouteFrameBatch(std::size_t maxItems) {
     batch.readyEvent = RecordOutputReady();
 
     Broadcast(MakeMessage(std::move(batch), GetModuleName()));
+    if (m_flushPending) {
+        m_flushRemainingItems = (itemCount >= m_flushRemainingItems) ? 0u : (m_flushRemainingItems - itemCount);
+        if (m_flushRemainingItems == 0u || !HasAnyPendingMultiRoute()) {
+            m_flushPending = false;
+            m_flushRemainingItems = 0u;
+        }
+    }
 
     auto ctx = GetContext();
     if (ctx) {
@@ -508,6 +560,13 @@ void GpuBatcherModule::EmitPendingBatch(bool countPartial) {
 
     const std::size_t itemCount = batch.Size();
     Broadcast(MakeMessage(std::move(batch), GetModuleName()));
+    if (m_flushPending) {
+        m_flushRemainingItems = (itemCount >= m_flushRemainingItems) ? 0u : (m_flushRemainingItems - itemCount);
+        if (m_flushRemainingItems == 0u || (m_pendingFrames.empty() && m_pendingTensors.empty())) {
+            m_flushPending = false;
+            m_flushRemainingItems = 0u;
+        }
+    }
 
     auto ctx = GetContext();
     if (ctx) {

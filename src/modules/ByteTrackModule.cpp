@@ -173,7 +173,8 @@ ErrorCode ByteTrackModule::Configure(const Config& config) {
     const float matchIou = config.GetValueOrDefault<float>("matchIou", m_params.matchIou);
     const int maxMiss = config.GetValueOrDefault<int>("maxMissCount", m_params.maxMissCount);
 
-    if (highThresh < 0.0f || highThresh > 1.0f ||
+    if (!std::isfinite(highThresh) || !std::isfinite(lowThresh) || !std::isfinite(matchIou) ||
+        highThresh < 0.0f || highThresh > 1.0f ||
         lowThresh < 0.0f || lowThresh > highThresh ||
         matchIou <= 0.0f || matchIou > 1.0f ||
         maxMiss < 0) {
