@@ -104,16 +104,16 @@ bool StructuredOutputSink::ParseHostPort(const std::string& endpoint,
 }
 
 StructuredOutputSink::StructuredOutputSink(std::string name,
-                                           std::vector<std::shared_ptr<FrameCache>> caches,
+                                           std::size_t routeCount,
                                            int defaultDeviceId)
     : GpuModuleBase(std::move(name), defaultDeviceId),
-      m_caches(std::move(caches)),
-      m_trackers(m_caches.size()),
-      m_missingFrameReported(m_caches.size(), false),
+      m_routeCount(routeCount),
+      m_trackers(routeCount),
+      m_missingFrameReported(routeCount, false),
       m_metricEmittedTotal(GetModuleName() + ".emittedTotal"),
       m_metricCacheMissTotal(GetModuleName() + ".cacheMissTotal") {
-    m_routeFrameCounts.reserve(m_caches.size());
-    for (std::size_t i = 0; i < m_caches.size(); ++i) {
+    m_routeFrameCounts.reserve(routeCount);
+    for (std::size_t i = 0; i < routeCount; ++i) {
         m_routeFrameCounts.emplace_back(new std::atomic<std::uint64_t>(0));
     }
 }
@@ -133,12 +133,11 @@ ErrorCode StructuredOutputSink::Configure(const Config& config) {
     }
     m_modelWidth = config.GetValueOrDefault<int>("modelWidth", m_modelWidth);
     m_modelHeight = config.GetValueOrDefault<int>("modelHeight", m_modelHeight);
-    m_consumeCache = config.GetValueOrDefault<bool>("consumeCache", m_consumeCache);
     m_metaJsonlPath = config.GetValueOrDefault<std::string>("metaJsonlPath", m_metaJsonlPath);
     m_metaUdpEndpoint = config.GetValueOrDefault<std::string>("metaUdpEndpoint", m_metaUdpEndpoint);
 
-    if (m_caches.empty()) {
-        LOG_ERROR("StructuredOutputSink '{}': no FrameCache configured", GetModuleName());
+    if (m_routeCount == 0) {
+        LOG_ERROR("StructuredOutputSink '{}': routeCount must be >= 1", GetModuleName());
         return ErrorCode::FAILURE;
     }
     if (m_modelWidth <= 0 || m_modelHeight <= 0) {
@@ -226,7 +225,7 @@ ErrorCode StructuredOutputSink::OnGpuDeInit() {
 
 void StructuredOutputSink::ProcessGpu(Message& inputMessage, GpuStream& /*stream*/) {
     if (const auto* batch = inputMessage.BorrowPtr<DetectionBatch>()) {
-        const std::size_t routeCount = m_caches.size();
+        const std::size_t routeCount = m_routeCount;
         const bool hasRouteIds = batch->routeIds.size() == batch->items.size();
         std::size_t batchDetCount = 0;
         for (std::size_t i = 0; i < batch->items.size(); ++i) {
@@ -252,7 +251,7 @@ void StructuredOutputSink::ProcessGpu(Message& inputMessage, GpuStream& /*stream
 
     if (const auto* single = inputMessage.BorrowPtr<FrameDetections>()) {
         const std::uint32_t routeId =
-            single->streamId < m_caches.size() ? single->streamId : 0u;
+            single->streamId < m_routeCount ? single->streamId : 0u;
         m_lastDetectionCount.store(single->detections.size(), std::memory_order_relaxed);
         EmitRouteDetections(routeId, *single);
         return;
@@ -265,35 +264,55 @@ void StructuredOutputSink::ProcessGpu(Message& inputMessage, GpuStream& /*stream
 void StructuredOutputSink::EmitRouteDetections(std::uint32_t routeId,
                                                const FrameDetections& dets) {
     auto ctx = GetContext();
-    GpuFrame frame;
-    const bool found = m_consumeCache
-                           ? m_caches[routeId]->Take(dets.frameId, frame)
-                           : m_caches[routeId]->Peek(dets.frameId, frame);
-    if (!found) {
+    FrameRef ref = dets.frameRef;
+    if (!ref || !ref->IsValid() || ref->width <= 0 || ref->height <= 0) {
         if (ctx) {
             ctx->GetMetrics().IncrementCounter(m_metricCacheMissTotal, 1);
         }
         if (!m_missingFrameReported[routeId]) {
             m_missingFrameReported[routeId] = true;
-            LOG_WARN("StructuredOutputSink '{}': frame {} not in route {}'s cache",
+            LOG_WARN("StructuredOutputSink '{}': missing FrameRef for frame {} on route {}",
                      GetModuleName(), dets.frameId, routeId);
         }
         return;
     }
-    if (!frame.IsValid() || frame.width <= 0 || frame.height <= 0) {
-        return;
+
+    const int srcWidth = ref->width;
+    const int srcHeight = ref->height;
+    const FrameStamp stamp = ref->stamp;
+
+    ResultCallback cb;
+    {
+        std::lock_guard<std::mutex> lock(m_callbackMutex);
+        cb = m_callback;
     }
 
     const std::vector<int> trackIds = m_trackers[routeId].Update(dets.detections);
 
-    const double scaleX = static_cast<double>(frame.width) / static_cast<double>(m_modelWidth);
-    const double scaleY = static_cast<double>(frame.height) / static_cast<double>(m_modelHeight);
+    const double scaleX = static_cast<double>(srcWidth) / static_cast<double>(m_modelWidth);
+    const double scaleY = static_cast<double>(srcHeight) / static_cast<double>(m_modelHeight);
 
     RouteFrameResult result;
     result.routeId = routeId;
-    result.frameId = frame.frameId;
-    result.ptsUs = frame.ptsUs;
-    result.rawFrame = std::move(frame);
+    result.frameId = stamp.key.frameIndex;
+    result.ptsUs = stamp.ptsUs;
+    result.rawFrame.width = srcWidth;
+    result.rawFrame.height = srcHeight;
+    result.rawFrame.stamp = stamp;
+    result.rawFrame.frameId = stamp.key.frameIndex;
+    result.rawFrame.ptsUs = stamp.ptsUs;
+    result.rawFrame.streamId = stamp.key.sourceId;
+    if (cb) {
+        result.rawFrame.buffer = ref->buffer;
+        result.rawFrame.readyEvent = ref->readyEvent;
+        result.rawFrame.pitch = ref->pitch;
+        result.rawFrame.format = ref->format;
+        result.rawFrame.frameRef = ref;
+    }
+    // Non-visual exit: drop our local FrameRef immediately when no pixel
+    // callback needs it so NVDEC surfaces return to the decoder pool early.
+    ref.reset();
+
     result.detections.reserve(dets.detections.size());
     result.trackIds.reserve(dets.detections.size());
     for (std::size_t i = 0; i < dets.detections.size(); ++i) {
@@ -310,13 +329,12 @@ void StructuredOutputSink::EmitRouteDetections(std::uint32_t routeId,
         result.trackIds.push_back(trackId);
     }
 
-    ResultCallback cb;
-    {
-        std::lock_guard<std::mutex> lock(m_callbackMutex);
-        cb = m_callback;
-    }
     if (cb) {
         cb(result);
+        // Release GPU buffer reference right after callback returns.
+        result.rawFrame.buffer.reset();
+        result.rawFrame.readyEvent.reset();
+        result.rawFrame.ReleaseImageRef();
     }
 
     const bool needJson = m_jsonlFile.is_open() || (m_udpSocket != -1);

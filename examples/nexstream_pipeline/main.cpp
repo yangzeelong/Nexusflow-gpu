@@ -297,10 +297,7 @@ std::unique_ptr<Pipeline> BuildSingleRoutePipeline(const std::string& uri,
                                                    const std::string& metaJsonlPath,
                                                    const std::string& metaUdpEndpoint,
                                                    PipelineHandles& handles) {
-    const std::size_t cacheDepth = (outputMode == OutputMode::kBoth) ? 16u : 8u;
-    auto frameCache = std::make_shared<FrameCache>(cacheDepth);
-
-    auto source = std::make_shared<NexStreamSourceModule>("Source", uri, frameCache);
+    auto source = std::make_shared<NexStreamSourceModule>("Source", uri);
     auto preprocess = std::make_shared<GpuPreprocessModule>("Preprocess");
     auto infer = std::make_shared<GpuInferModule>("Infer");
     std::shared_ptr<Module> postprocess;
@@ -358,15 +355,12 @@ std::unique_ptr<Pipeline> BuildSingleRoutePipeline(const std::string& uri,
         .Connect(preprocess, infer)
         .Connect(infer, postprocess);
 
-    const bool dualSink = (outputMode == OutputMode::kBoth);
-
     if (outputMode == OutputMode::kOsd || outputMode == OutputMode::kBoth) {
         auto slot = std::make_shared<FrameSlot>();
-        auto display = std::make_shared<DisplaySink>("Display", slot, frameCache);
+        auto display = std::make_shared<DisplaySink>("Display", slot);
         Config displayCfg;
         displayCfg.Add("modelWidth", 640);
         displayCfg.Add("modelHeight", 640);
-        displayCfg.Add<bool>("consumeCache", !dualSink);
         if (display->Configure(displayCfg) != ErrorCode::SUCCESS) {
             LOG_ERROR("Failed to configure Display");
             return nullptr;
@@ -376,12 +370,10 @@ std::unique_ptr<Pipeline> BuildSingleRoutePipeline(const std::string& uri,
     }
 
     if (outputMode == OutputMode::kRaw || outputMode == OutputMode::kBoth) {
-        std::vector<std::shared_ptr<FrameCache>> caches(1, frameCache);
-        auto structured = std::make_shared<StructuredOutputSink>("StructuredOutput", std::move(caches));
+        auto structured = std::make_shared<StructuredOutputSink>("StructuredOutput", 1u);
         Config structCfg;
         structCfg.Add("modelWidth", 640);
         structCfg.Add("modelHeight", 640);
-        structCfg.Add<bool>("consumeCache", !dualSink);
         if (!metaJsonlPath.empty()) {
             structCfg.Add("metaJsonlPath", metaJsonlPath);
         }
@@ -496,15 +488,11 @@ std::unique_ptr<Pipeline> BuildMultiRoutePipeline(const std::vector<std::string>
         builder.AddModule(prep);
     }
 
-    std::vector<std::shared_ptr<FrameCache>> caches;
-    caches.reserve(routeCount);
-
     for (std::size_t route = 0; route < routeCount; ++route) {
         const std::string suffix = std::to_string(route);
         const std::string& routeUri = uris[route < uris.size() ? route : 0];
 
-        auto cache = std::make_shared<FrameCache>(cacheDepth);
-        auto source = std::make_shared<NexStreamSourceModule>("Source" + suffix, routeUri, cache);
+        auto source = std::make_shared<NexStreamSourceModule>("Source" + suffix, routeUri);
 
         Config sourceCfg;
         sourceCfg.Add("streamId", static_cast<int>(route));
@@ -522,7 +510,6 @@ std::unique_ptr<Pipeline> BuildMultiRoutePipeline(const std::vector<std::string>
 
         const std::size_t groupIdx = route / kRoutesPerPreprocessGroup;
         builder.AddModule(source).Connect(source, preprocesses[groupIdx]);
-        caches.push_back(cache);
         handles.sources.push_back(source);
     }
 
@@ -533,12 +520,10 @@ std::unique_ptr<Pipeline> BuildMultiRoutePipeline(const std::vector<std::string>
     builder.Connect(batcher, infer)
         .Connect(infer, postprocess);
 
-    const bool dualSink = (outputMode == OutputMode::kBoth);
-
     if (outputMode == OutputMode::kOsd || outputMode == OutputMode::kBoth) {
         auto compositeSlot = std::make_shared<FrameSlot>();
         auto display = std::make_shared<MultiDisplaySink>(
-            "Display", compositeSlot, caches, grid.cols, grid.rows, tileWidth, tileHeight);
+            "Display", compositeSlot, routeCount, grid.cols, grid.rows, tileWidth, tileHeight);
         Config displayCfg;
         displayCfg.Add("modelWidth", 640);
         displayCfg.Add("modelHeight", 640);
@@ -547,7 +532,6 @@ std::unique_ptr<Pipeline> BuildMultiRoutePipeline(const std::vector<std::string>
         displayCfg.Add("pageSize", visibleCells);
         displayCfg.Add("tileWidth", tileWidth);
         displayCfg.Add("tileHeight", tileHeight);
-        displayCfg.Add<bool>("consumeCache", !dualSink);
         if (display->Configure(displayCfg) != ErrorCode::SUCCESS) {
             LOG_ERROR("Failed to configure Display");
             return nullptr;
@@ -558,11 +542,10 @@ std::unique_ptr<Pipeline> BuildMultiRoutePipeline(const std::vector<std::string>
     }
 
     if (outputMode == OutputMode::kRaw || outputMode == OutputMode::kBoth) {
-        auto structured = std::make_shared<StructuredOutputSink>("StructuredOutput", caches);
+        auto structured = std::make_shared<StructuredOutputSink>("StructuredOutput", routeCount);
         Config structCfg;
         structCfg.Add("modelWidth", 640);
         structCfg.Add("modelHeight", 640);
-        structCfg.Add<bool>("consumeCache", !dualSink);
         if (!metaJsonlPath.empty()) {
             structCfg.Add("metaJsonlPath", metaJsonlPath);
         }

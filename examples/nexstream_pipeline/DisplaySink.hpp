@@ -2,7 +2,6 @@
 #define NEXUSFLOW_GPU_EXAMPLES_NEXSTREAM_PIPELINE_DISPLAY_SINK_HPP
 
 #include "ByteTracker.hpp"
-#include "FrameCache.hpp"
 #include "FrameSlot.hpp"
 
 #include <nexusflow_gpu/core/GpuOsd.hpp>
@@ -24,7 +23,6 @@ class DisplaySink : public GpuModuleBase {
 public:
     DisplaySink(std::string name,
                 std::shared_ptr<FrameSlot> slot,
-                std::shared_ptr<FrameCache> cache,
                 int defaultDeviceId = 0);
 
     ErrorCode Configure(const Config& config) override;
@@ -35,7 +33,7 @@ protected:
     void ProcessGpu(Message& inputMessage, GpuStream& stream) override;
 
 private:
-    bool FetchFrame(std::uint64_t frameId, GpuFrame& outFrame);
+    bool ResolveFrame(const FrameRef& ref, GpuFrame& outFrame);
 
     /// Copies @p frame into `m_workCanvas`, renders GPU OSD primitives, performs
     /// a single D2H into `m_pinnedFrame`, and populates `out.rgb`/`width`/`height`.
@@ -56,7 +54,6 @@ private:
     void PublishFrame(DisplayFrame frame);
 
     std::shared_ptr<FrameSlot> m_slot;
-    std::shared_ptr<FrameCache> m_cache;
     std::string m_metricDisplayedTotal;
 
     ByteTracker m_tracker;
@@ -66,7 +63,6 @@ private:
     std::shared_ptr<GpuBuffer> m_workCanvas;
     std::shared_ptr<GpuBuffer> m_pinnedFrame;
 
-    bool m_consumeCache = true;
     int m_modelWidth = 640;
     int m_modelHeight = 640;
 };

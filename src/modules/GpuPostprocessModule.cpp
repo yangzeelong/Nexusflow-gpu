@@ -694,6 +694,9 @@ void GpuPostprocessModule::ProcessGpu(Message& inputMessage, GpuStream& stream) 
         std::vector<FrameDetections> decoded = (m_format == "yolov8")
                                                    ? DecodeYoloV8Tensor(tensor, stream, singleStamp)
                                                    : DecodeXyxy6Tensor(tensor, stream, singleStamp);
+        if (!decoded.empty()) {
+            decoded[0].frameRef = tensor.frameRef;
+        }
         const std::uint64_t detCount =
             decoded.empty() ? 0u : static_cast<std::uint64_t>(decoded[0].detections.size());
         Broadcast(MakeMessage(std::move(decoded[0]), GetModuleName()));
@@ -740,6 +743,9 @@ void GpuPostprocessModule::ProcessGpu(Message& inputMessage, GpuStream& stream) 
                                                        ? DecodeYoloV8Tensor(packed, stream, stamps)
                                                        : DecodeXyxy6Tensor(packed, stream, stamps);
             for (std::size_t b = 0; b < decoded.size(); ++b) {
+                if (b < batch.items.size()) {
+                    decoded[b].frameRef = batch.items[b].frameRef;
+                }
                 if (batch.hasRouteIds) {
                     decoded[b].streamId = batch.items[b].routeId;
                     outBatch.routeIds.push_back(batch.items[b].routeId);
@@ -760,6 +766,7 @@ void GpuPostprocessModule::ProcessGpu(Message& inputMessage, GpuStream& stream) 
                                                            ? DecodeYoloV8Tensor(item.tensor, stream, singleStamp)
                                                            : DecodeXyxy6Tensor(item.tensor, stream, singleStamp);
                 FrameDetections dets = std::move(decoded[0]);
+                dets.frameRef = item.frameRef;
                 if (batch.hasRouteIds) {
                     dets.streamId = item.routeId;
                     outBatch.routeIds.push_back(item.routeId);

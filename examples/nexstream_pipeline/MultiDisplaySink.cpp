@@ -36,22 +36,21 @@ struct StreamSyncGuard {
 
 MultiDisplaySink::MultiDisplaySink(std::string name,
                                    std::vector<std::shared_ptr<FrameSlot>> slots,
-                                   std::vector<std::shared_ptr<FrameCache>> caches,
                                    int defaultDeviceId)
     : GpuModuleBase(std::move(name), defaultDeviceId),
       m_slots(std::move(slots)),
-      m_caches(std::move(caches)),
-      m_pinnedBuffers(m_caches.size()),
-      m_trackers(m_caches.size()),
-      m_missingFrameReported(m_caches.size(), false),
+      m_routeCount(m_slots.size()),
+      m_pinnedBuffers(m_routeCount),
+      m_trackers(m_routeCount),
+      m_missingFrameReported(m_routeCount, false),
       m_metricDisplayedTotal(GetModuleName() + ".displayedTotal"),
       m_metricCacheMissTotal(GetModuleName() + ".cacheMissTotal") {
-    InitCounters(m_caches.size());
+    InitCounters(m_routeCount);
 }
 
 MultiDisplaySink::MultiDisplaySink(std::string name,
                                    std::shared_ptr<FrameSlot> compositeSlot,
-                                   std::vector<std::shared_ptr<FrameCache>> caches,
+                                   std::size_t routeCount,
                                    int gridCols,
                                    int gridRows,
                                    int tileWidth,
@@ -59,16 +58,16 @@ MultiDisplaySink::MultiDisplaySink(std::string name,
                                    int defaultDeviceId)
     : GpuModuleBase(std::move(name), defaultDeviceId),
       m_compositeSlot(std::move(compositeSlot)),
-      m_caches(std::move(caches)),
-      m_trackers(m_caches.size()),
-      m_missingFrameReported(m_caches.size(), false),
+      m_routeCount(routeCount),
+      m_trackers(routeCount),
+      m_missingFrameReported(routeCount, false),
       m_gridCols(gridCols),
       m_gridRows(gridRows),
       m_tileWidth(tileWidth),
       m_tileHeight(tileHeight),
       m_metricDisplayedTotal(GetModuleName() + ".displayedTotal"),
       m_metricCacheMissTotal(GetModuleName() + ".cacheMissTotal") {
-    InitCounters(m_caches.size());
+    InitCounters(routeCount);
 }
 
 void MultiDisplaySink::InitCounters(std::size_t routeCount) {
@@ -142,7 +141,7 @@ void MultiDisplaySink::SetPage(int page) {
 }
 
 void MultiDisplaySink::SetFocusedRoute(int routeId) {
-    if (routeId < 0 || static_cast<std::size_t>(routeId) >= m_caches.size()) {
+    if (routeId < 0 || static_cast<std::size_t>(routeId) >= m_routeCount) {
         ClearFocus();
         return;
     }
@@ -205,7 +204,7 @@ void MultiDisplaySink::HandleCanvasClick(int canvasX, int canvasY) {
             return;
         }
         const std::size_t routeId = static_cast<std::size_t>(page) * m_pageSize + slot;
-        if (routeId >= m_caches.size()) {
+        if (routeId >= m_routeCount) {
             return;
         }
         const std::uint64_t desired = PackViewState(page, static_cast<int>(routeId));
@@ -223,7 +222,6 @@ ErrorCode MultiDisplaySink::Configure(const Config& config) {
     }
     m_modelWidth = config.GetValueOrDefault<int>("modelWidth", m_modelWidth);
     m_modelHeight = config.GetValueOrDefault<int>("modelHeight", m_modelHeight);
-    m_consumeCache = config.GetValueOrDefault<bool>("consumeCache", m_consumeCache);
     if (m_modelWidth <= 0 || m_modelHeight <= 0) {
         LOG_ERROR("MultiDisplaySink '{}': invalid model size {}x{}",
                   GetModuleName(), m_modelWidth, m_modelHeight);
@@ -236,8 +234,8 @@ ErrorCode MultiDisplaySink::Configure(const Config& config) {
         m_tileWidth = config.GetValueOrDefault<int>("tileWidth", m_tileWidth);
         m_tileHeight = config.GetValueOrDefault<int>("tileHeight", m_tileHeight);
 
-        if (m_caches.empty()) {
-            LOG_ERROR("MultiDisplaySink '{}': no FrameCache configured", GetModuleName());
+        if (m_routeCount == 0) {
+            LOG_ERROR("MultiDisplaySink '{}': routeCount must be >= 1", GetModuleName());
             return ErrorCode::FAILURE;
         }
         if (m_gridCols <= 0 || m_gridRows <= 0 || m_tileWidth <= 0 || m_tileHeight <= 0) {
@@ -258,7 +256,7 @@ ErrorCode MultiDisplaySink::Configure(const Config& config) {
             return ErrorCode::FAILURE;
         }
         m_pageSize = static_cast<std::size_t>(std::min(configuredPageSize, gridCapacity));
-        m_totalPages = static_cast<int>((m_caches.size() + m_pageSize - 1u) / m_pageSize);
+        m_totalPages = static_cast<int>((m_routeCount + m_pageSize - 1u) / m_pageSize);
         m_viewState.store(PackViewState(0, -1), std::memory_order_relaxed);
         if (m_tileWidth > std::numeric_limits<int>::max() / m_gridCols ||
             m_tileHeight > std::numeric_limits<int>::max() / m_gridRows) {
@@ -286,11 +284,6 @@ ErrorCode MultiDisplaySink::Configure(const Config& config) {
 
     if (m_slots.empty()) {
         LOG_ERROR("MultiDisplaySink '{}': no FrameSlot configured", GetModuleName());
-        return ErrorCode::FAILURE;
-    }
-    if (m_caches.size() != m_slots.size()) {
-        LOG_ERROR("MultiDisplaySink '{}': {} FrameSlots but {} FrameCaches",
-                  GetModuleName(), m_slots.size(), m_caches.size());
         return ErrorCode::FAILURE;
     }
     return ErrorCode::SUCCESS;
@@ -335,10 +328,10 @@ ErrorCode MultiDisplaySink::OnGpuInit() {
             m_pinnedCanvas.reset();
             return ErrorCode::FAILURE;
         }
-        m_routeModelDetections.assign(m_caches.size(), std::vector<Detection>());
-        m_routeTrackIds.assign(m_caches.size(), std::vector<int>());
-        m_routeSrcWidth.assign(m_caches.size(), 0);
-        m_routeSrcHeight.assign(m_caches.size(), 0);
+        m_routeModelDetections.assign(m_routeCount, std::vector<Detection>());
+        m_routeTrackIds.assign(m_routeCount, std::vector<int>());
+        m_routeSrcWidth.assign(m_routeCount, 0);
+        m_routeSrcHeight.assign(m_routeCount, 0);
         m_viewState.store(PackViewState(0, -1), std::memory_order_relaxed);
         m_hasRenderedLayout = false;
         m_lastRenderedPage = 0;
@@ -347,7 +340,7 @@ ErrorCode MultiDisplaySink::OnGpuInit() {
                  "({}x{} grid, tile {}x{}, {} routes, {} page(s))",
                  GetModuleName(), m_canvasWidth, m_canvasHeight,
                  m_gridCols, m_gridRows, m_tileWidth, m_tileHeight,
-                 m_caches.size(), m_totalPages);
+                 m_routeCount, m_totalPages);
     }
     return ErrorCode::SUCCESS;
 }
@@ -391,7 +384,7 @@ void MultiDisplaySink::ProcessComposite(const DetectionBatch& batch, GpuStream& 
     }
 
     auto ctx = GetContext();
-    const std::size_t routeCount = m_caches.size();
+    const std::size_t routeCount = m_routeCount;
     const bool hasRouteIds = batch.routeIds.size() == batch.items.size();
 
     const std::uint64_t viewState = m_viewState.load(std::memory_order_acquire);
@@ -488,54 +481,43 @@ void MultiDisplaySink::ProcessComposite(const DetectionBatch& batch, GpuStream& 
                                    : (routeId >= pageStart && routeId < pageEnd);
 
         if (!isVisible) {
-            // Invisible route: zero ResizeBlitBgr24. Release its cache entry
-            // when consuming cache so entries never pile up, and keep its
-            // tracker + model-space detection cache up to date.
-            if (m_consumeCache) {
-                GpuFrame discarded;
-                if (!m_caches[routeId]->Take(batch.items[i].frameId, discarded)) {
-                    if (ctx) {
-                        ctx->GetMetrics().IncrementCounter(m_metricCacheMissTotal, 1);
-                    }
-                    if (!m_missingFrameReported[routeId]) {
-                        m_missingFrameReported[routeId] = true;
-                        LOG_WARN("MultiDisplaySink '{}': frame {} is not in route {}'s cache; check that the "
-                                 "batch stage preserves per-route frame ids",
-                                 GetModuleName(), batch.items[i].frameId, routeId);
-                    }
-                    continue;
-                }
-                if (discarded.width > 0 && discarded.height > 0) {
-                    m_routeSrcWidth[routeId] = discarded.width;
-                    m_routeSrcHeight[routeId] = discarded.height;
-                }
+            // Invisible route: zero ResizeBlitBgr24. Record source dimensions from
+            // FrameRef (if present) and keep tracker + model-space detection cache
+            // up to date without copying pixels.
+            if (batch.items[i].frameRef && batch.items[i].frameRef->width > 0 &&
+                batch.items[i].frameRef->height > 0) {
+                m_routeSrcWidth[routeId] = batch.items[i].frameRef->width;
+                m_routeSrcHeight[routeId] = batch.items[i].frameRef->height;
             }
             updateRouteTracker(routeId, batch.items[i]);
             processedRoutes.push_back(routeId);
             continue;
         }
 
-        GpuFrame frame;
-        const bool found = m_consumeCache
-                               ? m_caches[routeId]->Take(batch.items[i].frameId, frame)
-                               : m_caches[routeId]->Peek(batch.items[i].frameId, frame);
-        if (!found) {
+        const FrameRef& ref = batch.items[i].frameRef;
+        if (!ref || !ref->IsValid() || ref->width <= 0 || ref->height <= 0) {
             if (ctx) {
                 ctx->GetMetrics().IncrementCounter(m_metricCacheMissTotal, 1);
             }
             if (!m_missingFrameReported[routeId]) {
                 m_missingFrameReported[routeId] = true;
-                LOG_WARN("MultiDisplaySink '{}': frame {} is not in route {}'s cache; check that the "
-                         "batch stage preserves per-route frame ids",
+                LOG_WARN("MultiDisplaySink '{}': missing or invalid FrameRef for frame {} on route {}",
                          GetModuleName(), batch.items[i].frameId, routeId);
             }
             continue;
         }
-        if (!frame.IsValid() || frame.width <= 0 || frame.height <= 0) {
-            LOG_WARN("MultiDisplaySink '{}': invalid frame {} on route {}",
-                     GetModuleName(), batch.items[i].frameId, routeId);
-            continue;
-        }
+        GpuFrame frame;
+        frame.buffer = ref->buffer;
+        frame.readyEvent = ref->readyEvent;
+        frame.stamp = ref->stamp;
+        frame.frameRef = ref;
+        frame.frameId = ref->stamp.key.frameIndex;
+        frame.ptsUs = ref->stamp.ptsUs;
+        frame.streamId = ref->stamp.key.sourceId;
+        frame.width = ref->width;
+        frame.height = ref->height;
+        frame.pitch = ref->pitch;
+        frame.format = ref->format;
         if (frame.pitch < 0) {
             LOG_WARN("MultiDisplaySink '{}': negative pitch={} for frame {} on route {}",
                      GetModuleName(), frame.pitch, frame.frameId, routeId);
@@ -827,27 +809,30 @@ void MultiDisplaySink::ProcessPerRoute(const DetectionBatch& batch, GpuStream& s
             continue;
         }
 
-        GpuFrame frame;
-        const bool found = m_consumeCache
-                               ? m_caches[routeId]->Take(batch.items[i].frameId, frame)
-                               : m_caches[routeId]->Peek(batch.items[i].frameId, frame);
-        if (!found) {
+        const FrameRef& ref = batch.items[i].frameRef;
+        if (!ref || !ref->IsValid() || ref->width <= 0 || ref->height <= 0) {
             if (ctx) {
                 ctx->GetMetrics().IncrementCounter(m_metricCacheMissTotal, 1);
             }
             if (!m_missingFrameReported[routeId]) {
                 m_missingFrameReported[routeId] = true;
-                LOG_WARN("MultiDisplaySink '{}': frame {} is not in route {}'s cache; check that the "
-                         "batch stage preserves per-route frame ids",
+                LOG_WARN("MultiDisplaySink '{}': missing or invalid FrameRef for frame {} on route {}",
                          GetModuleName(), batch.items[i].frameId, routeId);
             }
             continue;
         }
-        if (!frame.IsValid() || frame.width <= 0 || frame.height <= 0) {
-            LOG_WARN("MultiDisplaySink '{}': invalid frame {} on route {}",
-                     GetModuleName(), batch.items[i].frameId, routeId);
-            continue;
-        }
+        GpuFrame frame;
+        frame.buffer = ref->buffer;
+        frame.readyEvent = ref->readyEvent;
+        frame.stamp = ref->stamp;
+        frame.frameRef = ref;
+        frame.frameId = ref->stamp.key.frameIndex;
+        frame.ptsUs = ref->stamp.ptsUs;
+        frame.streamId = ref->stamp.key.sourceId;
+        frame.width = ref->width;
+        frame.height = ref->height;
+        frame.pitch = ref->pitch;
+        frame.format = ref->format;
         if (frame.pitch < 0) {
             LOG_WARN("MultiDisplaySink '{}': negative pitch={} for frame {} on route {}",
                      GetModuleName(), frame.pitch, frame.frameId, routeId);

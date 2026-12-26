@@ -202,6 +202,7 @@ void GpuPosePostprocessModule::ProcessGpu(Message& inputMessage, GpuStream& stre
         const FrameStamp stamp = tensor.EffectiveStamp();
 
         FramePoses poses = DecodeTensor(tensor, stream, stamp);
+        poses.frameRef = tensor.frameRef;
         const std::uint64_t poseCount = static_cast<std::uint64_t>(poses.poses.size());
         Broadcast(MakeMessage(std::move(poses), GetModuleName()));
 

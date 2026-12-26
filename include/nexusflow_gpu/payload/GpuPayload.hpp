@@ -38,6 +38,24 @@ enum class DataType {
 /// Returns byte size of one scalar element for @p dtype (0 for kUnknown).
 std::size_t DataTypeSizeBytes(DataType dtype);
 
+/// Immutable read-only original frame record referenced by FrameRef (ADR-001).
+/// Replaces side-channel FrameCache for original image retention; non-visual
+/// downstream sinks can drop their FrameRef via ReleaseImageRef() while keeping
+/// the lightweight value-type FrameStamp.
+struct FrameRecord {
+    FrameStamp stamp;
+    std::shared_ptr<GpuBuffer> buffer;
+    std::shared_ptr<GpuEvent> readyEvent;
+    int width = 0;
+    int height = 0;
+    int pitch = 0;
+    PixelFormat format = PixelFormat::kUnknown;
+
+    bool IsValid() const { return buffer != nullptr && buffer->IsValid(); }
+};
+
+using FrameRef = std::shared_ptr<const FrameRecord>;
+
 /// Video/image frame residing in GPU memory.
 ///
 /// Copying a GpuFrame (or broadcasting a Message holding it) only copies
@@ -53,12 +71,14 @@ struct GpuFrame {
     std::int64_t ptsUs = 0;
     std::uint32_t streamId = 0;
     FrameStamp stamp;
+    FrameRef frameRef;
     int width = 0;
     int height = 0;
     int pitch = 0;
     PixelFormat format = PixelFormat::kUnknown;
 
     FrameStamp EffectiveStamp() const { return ResolveFrameStamp(stamp, frameId, streamId, ptsUs); }
+    void ReleaseImageRef() { frameRef.reset(); }
     bool IsValid() const { return buffer != nullptr && buffer->IsValid(); }
 };
 
@@ -73,8 +93,10 @@ struct GpuTensor {
     std::uint64_t frameId = 0;
     std::uint32_t streamId = 0;
     FrameStamp stamp;
+    FrameRef frameRef;
 
     FrameStamp EffectiveStamp() const { return ResolveFrameStamp(stamp, frameId, streamId, 0); }
+    void ReleaseImageRef() { frameRef.reset(); }
     std::size_t ElementCount() const;
     std::size_t ExpectedBytes() const;
     bool IsValid() const { return buffer != nullptr && buffer->IsValid(); }
@@ -94,12 +116,14 @@ struct GpuBatchItem {
     GpuFrame frame;
     GpuTensor tensor;
     FrameStamp stamp;
+    FrameRef frameRef;
     std::uint32_t routeId = 0;
 
     static GpuBatchItem FromFrame(GpuFrame f, std::uint32_t route = 0) {
         GpuBatchItem item;
         item.kind = GpuBatchItemKind::kFrame;
         item.stamp = f.EffectiveStamp();
+        item.frameRef = f.frameRef;
         item.routeId = route;
         item.frame = std::move(f);
         item.frame.stamp = item.stamp;
@@ -113,6 +137,7 @@ struct GpuBatchItem {
         GpuBatchItem item;
         item.kind = GpuBatchItemKind::kTensor;
         item.stamp = t.EffectiveStamp();
+        item.frameRef = t.frameRef;
         item.routeId = route;
         item.tensor = std::move(t);
         item.tensor.stamp = item.stamp;
@@ -121,6 +146,11 @@ struct GpuBatchItem {
         return item;
     }
 
+    void ReleaseImageRef() {
+        frameRef.reset();
+        frame.ReleaseImageRef();
+        tensor.ReleaseImageRef();
+    }
     bool IsFrame() const { return kind == GpuBatchItemKind::kFrame; }
     bool IsTensor() const { return kind == GpuBatchItemKind::kTensor; }
     bool IsValid() const { return IsFrame() ? frame.IsValid() : tensor.IsValid(); }
@@ -156,17 +186,31 @@ struct GpuBatch {
 /// Keeps single-frame multi-output tensors strictly separate from multi-frame GpuBatch.
 struct GpuMultiOutput {
     FrameStamp stamp;
+    FrameRef frameRef;
     std::vector<GpuTensor> outputs;
     std::shared_ptr<GpuEvent> readyEvent;
 
+    void ReleaseImageRef() {
+        frameRef.reset();
+        for (std::size_t i = 0; i < outputs.size(); ++i) {
+            outputs[i].ReleaseImageRef();
+        }
+    }
     std::size_t Size() const { return outputs.size(); }
     bool Empty() const { return outputs.empty(); }
 };
 
 /// Control signal asking a stateful GPU stage (such as GpuBatcherModule)
-/// to flush any buffered partial batch immediately.
+/// to flush any buffered partial batch immediately (regardless of maxWaitMs).
 struct GpuFlushSignal {
     std::uint64_t flushId = 0;
+};
+
+/// In-band end-of-stream signal for a specific route (ADR-001).
+/// Allows multi-route GpuBatcherModule to shrink effectiveTargetBatch =
+/// min(activeRoutes, maxBatchSize) so finished routes do not stall live streams.
+struct GpuEosSignal {
+    std::uint32_t streamId = 0;
 };
 
 /// Axis-aligned 2D bounding box in pixel or normalized coordinates.
@@ -189,7 +233,10 @@ struct FrameDetections {
     std::uint64_t frameId = 0;
     std::uint32_t streamId = 0;
     FrameStamp stamp;
+    FrameRef frameRef;
     std::vector<Detection> detections;
+
+    void ReleaseImageRef() { frameRef.reset(); }
 };
 
 /// Batched detection results corresponding to a GpuBatch.
@@ -200,6 +247,12 @@ struct DetectionBatch {
     /// Route (input stream) each item came from, parallel to `items`. Empty for
     /// single-route batches.
     std::vector<std::uint32_t> routeIds;
+
+    void ReleaseImageRefs() {
+        for (std::size_t i = 0; i < items.size(); ++i) {
+            items[i].ReleaseImageRef();
+        }
+    }
 };
 
 /// One 2D body keypoint, in the same coordinate space as the owning
@@ -223,7 +276,10 @@ struct FramePoses {
     std::uint64_t frameId = 0;
     std::uint32_t streamId = 0;
     FrameStamp stamp;
+    FrameRef frameRef;
     std::vector<PoseDetection> poses;
+
+    void ReleaseImageRef() { frameRef.reset(); }
 };
 
 } // namespace gpu

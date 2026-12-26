@@ -115,6 +115,7 @@ void GpuInferModule::ProcessGpu(Message& inputMessage, GpuStream& stream) {
 
         if (outputs.size() == 1) {
             outputs[0].stamp = inStamp;
+            outputs[0].frameRef = inTensor.frameRef;
             outputs[0].frameId = inStamp.key.frameIndex;
             outputs[0].streamId = inStamp.key.sourceId;
             outputs[0].readyEvent = readyEvent;
@@ -122,9 +123,11 @@ void GpuInferModule::ProcessGpu(Message& inputMessage, GpuStream& stream) {
         } else {
             GpuMultiOutput multiOut;
             multiOut.stamp = inStamp;
+            multiOut.frameRef = inTensor.frameRef;
             multiOut.readyEvent = readyEvent;
             for (std::size_t i = 0; i < outputs.size(); ++i) {
                 outputs[i].stamp = inStamp;
+                outputs[i].frameRef = inTensor.frameRef;
                 outputs[i].frameId = inStamp.key.frameIndex;
                 outputs[i].streamId = inStamp.key.sourceId;
                 outputs[i].readyEvent = readyEvent;
@@ -192,6 +195,7 @@ void GpuInferModule::ProcessGpu(Message& inputMessage, GpuStream& stream) {
             for (std::size_t i = 0; i < tensorItems.size(); ++i) {
                 const FrameStamp stamp = tensorItems[i]->stamp;
                 outputs[i].stamp = stamp;
+                outputs[i].frameRef = tensorItems[i]->frameRef;
                 outputs[i].frameId = stamp.key.frameIndex;
                 outputs[i].streamId = inBatch.hasRouteIds ? tensorItems[i]->routeId : stamp.key.sourceId;
                 outputs[i].readyEvent = readyEvent;
@@ -199,17 +203,19 @@ void GpuInferModule::ProcessGpu(Message& inputMessage, GpuStream& stream) {
                 GpuBatchItem item;
                 item.kind = GpuBatchItemKind::kTensor;
                 item.stamp = stamp;
+                item.frameRef = tensorItems[i]->frameRef;
                 item.routeId = tensorItems[i]->routeId;
                 item.tensor = std::move(outputs[i]);
                 outBatch.items.push_back(std::move(item));
             }
         } else {
-            // Packed batched inference output(s): preserve per-item FrameStamp/routeId
+            // Packed batched inference output(s): preserve per-item FrameStamp/FrameRef/routeId
             // in outBatch.items and store packed [B, ...] tensor(s) in packedOutputs.
             for (std::size_t i = 0; i < tensorItems.size(); ++i) {
                 GpuBatchItem item;
                 item.kind = GpuBatchItemKind::kTensor;
                 item.stamp = tensorItems[i]->stamp;
+                item.frameRef = tensorItems[i]->frameRef;
                 item.routeId = tensorItems[i]->routeId;
                 outBatch.items.push_back(std::move(item));
             }

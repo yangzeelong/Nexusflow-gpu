@@ -2,7 +2,6 @@
 #define NEXUSFLOW_GPU_EXAMPLES_NEXSTREAM_PIPELINE_STRUCTURED_OUTPUT_SINK_HPP
 
 #include "ByteTracker.hpp"
-#include "FrameCache.hpp"
 
 #include <nexusflow_gpu/modules/GpuModuleBase.hpp>
 #include <nexusflow_gpu/payload/GpuPayload.hpp>
@@ -43,7 +42,7 @@ public:
     using ResultCallback = std::function<void(const RouteFrameResult&)>;
 
     StructuredOutputSink(std::string name,
-                         std::vector<std::shared_ptr<FrameCache>> caches,
+                         std::size_t routeCount,
                          int defaultDeviceId = 0);
 
     ~StructuredOutputSink() override;
@@ -61,7 +60,7 @@ public:
     /// thread for each emitted route frame.
     void SetCallback(ResultCallback cb);
 
-    std::size_t RouteCount() const { return m_caches.size(); }
+    std::size_t RouteCount() const { return m_routeCount; }
     std::vector<std::uint64_t> GetRouteFrameCounts() const;
     std::uint64_t GetTotalEmittedFrames() const;
     std::size_t GetLastDetectionCount() const;
@@ -78,13 +77,12 @@ private:
     void CloseUdpSocket();
     void SendUdpLine(const std::string& jsonLine);
 
-    std::vector<std::shared_ptr<FrameCache>> m_caches;
+    std::size_t m_routeCount = 0;
     std::vector<ByteTracker> m_trackers;
     std::vector<bool> m_missingFrameReported;
 
     int m_modelWidth = 640;
     int m_modelHeight = 640;
-    bool m_consumeCache = false;
     std::string m_metaJsonlPath;
     std::string m_metaUdpEndpoint;
 

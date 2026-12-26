@@ -428,9 +428,9 @@ TEST(GpuPhase3Test, DeInitReportsDroppedBufferedItems) {
     ASSERT_EQ(ErrorCode::SUCCESS, pipeline->Stop());
     ASSERT_EQ(ErrorCode::SUCCESS, pipeline->DeInit());
 
-    CounterSnapshot dropped;
-    ASSERT_TRUE(ctx->GetMetrics().GetCounter("batcher.droppedItemsTotal", dropped));
-    EXPECT_EQ(1u, dropped.total);
+    CounterSnapshot abandoned;
+    ASSERT_TRUE(ctx->GetMetrics().GetCounter("batcher.abandonedOnStopTotal", abandoned));
+    EXPECT_EQ(1u, abandoned.total);
     EXPECT_EQ(0u, sink->BatchCount());
 }
 
@@ -673,10 +673,13 @@ TEST(GpuPhase3Test, GpuBatcherModule16RoutesOutOfOrderOverflowAndOrderPreservati
     ASSERT_EQ(ErrorCode::SUCCESS, pipeline->Stop());
     ASSERT_EQ(ErrorCode::SUCCESS, pipeline->DeInit());
 
-    // Route 0 still had 14 unconsumed frames (1005..1018) flushed on DeInit.
+    // Route 0 still had 14 unconsumed frames (1005..1018) abandoned on DeInit.
     CounterSnapshot droppedAfterDeinit;
     ASSERT_TRUE(ctx->GetMetrics().GetCounter("batcher16.droppedItemsTotal", droppedAfterDeinit));
-    EXPECT_EQ(16u, droppedAfterDeinit.total);
+    EXPECT_EQ(2u, droppedAfterDeinit.total);
+    CounterSnapshot abandonedAfterDeinit;
+    ASSERT_TRUE(ctx->GetMetrics().GetCounter("batcher16.abandonedOnStopTotal", abandonedAfterDeinit));
+    EXPECT_EQ(14u, abandonedAfterDeinit.total);
 }
 
 TEST(GpuPhase3Test, PostprocessGpuNmsRestoresPackedBatch16Identity) {

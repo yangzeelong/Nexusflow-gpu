@@ -195,6 +195,7 @@ void GpuPreprocessModule::ProcessGpu(Message& inputMessage, GpuStream& stream) {
     tensor.shape = {1, 3, m_targetHeight, m_targetWidth};
     tensor.dtype = DataType::kFloat32;
     tensor.stamp = stamp;
+    tensor.frameRef = frame.frameRef;
     tensor.frameId = stamp.key.frameIndex;
     tensor.streamId = stamp.key.sourceId;
     tensor.buffer = std::move(outBuf);

@@ -84,6 +84,8 @@ public:
     ~GpuBatcherModule() override = default;
 
     ErrorCode Configure(const Config& config) override;
+    bool GetNextIdleDeadline(std::chrono::steady_clock::time_point& outDeadline) const override;
+    void OnIdleTimeout() override;
 
     std::size_t GetMaxBatchSize() const { return m_maxBatchSize; }
     std::size_t GetRouteCount() const { return m_routeCount; }
@@ -94,11 +96,11 @@ protected:
     void ProcessGpu(Message& inputMessage, GpuStream& stream) override;
 
 private:
-    void EmitPendingBatch();
+    void EmitPendingBatch(bool countPartial = false);
 
     // --- Multi-route mode helpers (routeCount > 0) ---
     void ProcessMultiRoute(Message& inputMessage);
-    void TryEmitMultiRouteBatch(bool forcePartialOnFlush = false);
+    void TryEmitMultiRouteBatch(bool forcePartial = false);
     std::size_t TargetMultiRouteBatchSize() const;
     std::size_t CountReadyRoutes(const std::vector<std::deque<GpuTensor>>& queues) const;
     std::size_t CountReadyRoutes(const std::vector<std::deque<GpuFrame>>& queues) const;
@@ -107,6 +109,7 @@ private:
     void EmitMultiRouteTensorBatch(std::size_t maxItems);
     void EmitMultiRouteFrameBatch(std::size_t maxItems);
     void ReportDroppedItems(std::uint64_t count);
+    void ReportAbandonedItems(std::uint64_t count);
 
     /// Per-route queue depth in multi-route mode. Decoupled from the batch width:
     /// a route that decodes faster than the batch is consumed must be able to
@@ -127,11 +130,14 @@ private:
     std::chrono::steady_clock::time_point m_partialWaitStart;
     std::vector<std::deque<GpuFrame>> m_routeFrames;
     std::vector<std::deque<GpuTensor>> m_routeTensors;
+    std::vector<bool> m_routeEos;
+    std::size_t m_activeRouteCount = 0;
 
     std::string m_metricBatchesTotal;
     std::string m_metricPartialBatchesTotal;
     std::string m_metricItemsTotal;
     std::string m_metricDroppedItemsTotal;
+    std::string m_metricAbandonedOnStopTotal;
 };
 
 } // namespace gpu
