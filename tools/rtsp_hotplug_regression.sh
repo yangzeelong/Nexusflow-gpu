@@ -169,6 +169,9 @@ for ((i = 0; i < ROUTES; i++)); do
         >/dev/null 2>&1 &
     PUB_PIDS+=("$!")
     URIS+=("$url")
+    # Stagger publisher launches (50 ms) to avoid synthetic 16-way MP4 loop-seam
+    # thundering-herd bursts on high-res Linux timers.
+    sleep 0.05
 done
 sleep 4
 
