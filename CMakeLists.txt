@@ -92,15 +92,15 @@ if(NF_GPU_ENABLE_TENSORRT)
   set(TENSORRT_ROOT "${_NF_DEFAULT_TRT_ROOT}" CACHE PATH "Root directory of NVIDIA TensorRT SDK")
   find_path(TENSORRT_INCLUDE_DIR
     NAMES NvInfer.h
-    HINTS "${TENSORRT_ROOT}/include"
+    HINTS "${TENSORRT_ROOT}/include" /usr/include/x86_64-linux-gnu
   )
   find_library(TENSORRT_LIBRARY
     NAMES nvinfer_11 nvinfer_10 nvinfer
-    HINTS "${TENSORRT_ROOT}/lib" "${TENSORRT_ROOT}/lib64"
+    HINTS "${TENSORRT_ROOT}/lib" "${TENSORRT_ROOT}/lib64" /usr/lib/x86_64-linux-gnu
   )
   if(NOT TENSORRT_INCLUDE_DIR OR NOT TENSORRT_LIBRARY)
     message(FATAL_ERROR
-      "TensorRT SDK not found. Set -DTENSORRT_ROOT=<path-to-TensorRT> containing include/NvInfer.h and lib/nvinfer*.lib")
+      "TensorRT SDK not found. Set -DTENSORRT_ROOT=<path-to-TensorRT> containing include/NvInfer.h and lib/nvinfer*.lib (or lib/libnvinfer*.so)")
   endif()
   message(STATUS "Found TensorRT: ${TENSORRT_LIBRARY} (headers: ${TENSORRT_INCLUDE_DIR})")
 endif()

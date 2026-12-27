@@ -17,6 +17,7 @@ BURST_SIZE=16
 SAME_ROUTE_CYCLES=500
 FAULT_ROUTES=8
 OP_INTERVAL_MS=0
+MAX_DURATION_SEC=0
 MAX_HEALTHY_FPS_DELTA_PCT=5.0
 MAX_RSS_SLOPE_MB_PER_10MIN=1.0
 MAX_VRAM_SLOPE_MIB_PER_10MIN=2.0
@@ -37,6 +38,7 @@ while [[ $# -gt 0 ]]; do
         --same-route-cycles) SAME_ROUTE_CYCLES="$2"; shift 2 ;;
         --fault-routes) FAULT_ROUTES="$2"; shift 2 ;;
         --op-interval-ms) OP_INTERVAL_MS="$2"; shift 2 ;;
+        --max-duration-sec) MAX_DURATION_SEC="$2"; shift 2 ;;
         --max-healthy-fps-delta-pct) MAX_HEALTHY_FPS_DELTA_PCT="$2"; shift 2 ;;
         --max-rss-slope) MAX_RSS_SLOPE_MB_PER_10MIN="$2"; shift 2 ;;
         --max-vram-slope) MAX_VRAM_SLOPE_MIB_PER_10MIN="$2"; shift 2 ;;
@@ -86,11 +88,26 @@ query_proc_rss_mb() {
     fi
 }
 
-echo "Launching ${STRESS_EXE} (routes=${ROUTES}, duration=${DURATION_SEC}s, warmup=${WARMUP_SEC}s)..."
+if [[ "$MAX_DURATION_SEC" -le 0 ]]; then
+    MAX_DURATION_SEC=$((DURATION_SEC + 300))
+fi
+
+SPID=""
+cleanup_stress() {
+    if [[ -n "$SPID" ]] && kill -0 "$SPID" 2>/dev/null; then
+        kill -TERM "$SPID" 2>/dev/null || true
+        sleep 1
+        kill -KILL "$SPID" 2>/dev/null || true
+    fi
+}
+trap cleanup_stress INT TERM
+
+echo "Launching ${STRESS_EXE} (routes=${ROUTES}, duration=${DURATION_SEC}s, maxDuration=${MAX_DURATION_SEC}s, warmup=${WARMUP_SEC}s)..."
 "$STRESS_EXE" \
     --routes "$ROUTES" \
     --max-batch "$MAX_BATCH" \
     --duration-sec "$DURATION_SEC" \
+    --max-duration-sec "$MAX_DURATION_SEC" \
     --min-random-ops "$MIN_RANDOM_OPS" \
     --burst-rounds "$BURST_ROUNDS" \
     --burst-size "$BURST_SIZE" \
