@@ -30,7 +30,8 @@ public:
         int maxMissCount = 30;
     };
 
-    explicit ByteTracker(Params params = Params());
+    ByteTracker();
+    explicit ByteTracker(Params params);
 
     /// Associates @p detections with live tracks and returns one track id per
     /// detection in the same order (-1 = unmatched low-score detection).

@@ -164,7 +164,7 @@ private:
 /// Key architecture invariants:
 /// - Never resets its monotonic `m_nextRouteEpoch{1}` across the object lifetime.
 /// - Enforces global `QueueFullPolicy::kBlock` via dual fail-fast validation:
-///   once in `OnGpuInit()` and again on the first `ProcessGpu()` (`std::call_once`).
+///   once in `OnGpuInit()` and again on the first `ProcessGpu()` (exception-safe atomic once guard).
 /// - Per-route state machine: `Starting -> Active -> Retiring -> Closed`.
 /// - Splits internal queues into bounded per-route staging data queues + unbounded
 ///   control queue (`GpuRouteControlSignal`), prioritizing control dispatch to
@@ -317,7 +317,7 @@ private:
     bool m_reaperRunning = false;
     bool m_reaperStop = false;
 
-    std::unique_ptr<std::once_flag> m_firstProcessPolicyFlag;
+    std::atomic<bool> m_firstProcessPolicyVerified{false};
 
     std::string m_metricFramesDispatchedTotal;
     std::string m_metricControlDispatchedTotal;

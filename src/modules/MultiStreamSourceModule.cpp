@@ -579,7 +579,6 @@ MultiStreamSourceModule::ApiCallGuard::~ApiCallGuard() {
 
 MultiStreamSourceModule::MultiStreamSourceModule(std::string name, int defaultDeviceId)
     : GpuModuleBase(std::move(name), defaultDeviceId),
-      m_firstProcessPolicyFlag(new std::once_flag()),
       m_metricFramesDispatchedTotal(GetModuleName() + ".framesDispatchedTotal"),
       m_metricControlDispatchedTotal(GetModuleName() + ".controlSignalsDispatchedTotal"),
       m_metricStagingDroppedTotal(GetModuleName() + ".stagingDroppedTotal"),
@@ -672,7 +671,7 @@ ErrorCode MultiStreamSourceModule::OnGpuInit() {
         m_deinitializing = false;
         m_deinitFlag.store(false, std::memory_order_release);
     }
-    m_firstProcessPolicyFlag.reset(new std::once_flag());
+    m_firstProcessPolicyVerified.store(false, std::memory_order_release);
     EnsureReaperStarted();
     return ErrorCode::SUCCESS;
 }
@@ -1443,7 +1442,10 @@ bool MultiStreamSourceModule::HasAnyQueuedDataLocked() const {
 }
 
 void MultiStreamSourceModule::ProcessGpu(Message& /*inputMessage*/, GpuStream& /*stream*/) {
-    std::call_once(*m_firstProcessPolicyFlag, [this]() { VerifyBlockPolicyOrThrow(); });
+    if (!m_firstProcessPolicyVerified.load(std::memory_order_acquire)) {
+        VerifyBlockPolicyOrThrow();
+        m_firstProcessPolicyVerified.store(true, std::memory_order_release);
+    }
 
     GpuRouteControlSignal pendingCtrl;
     bool hasCtrl = false;

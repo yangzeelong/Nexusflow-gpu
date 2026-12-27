@@ -12,6 +12,8 @@
 namespace nexusflow {
 namespace gpu {
 
+ByteTracker::ByteTracker() : m_params() {}
+
 ByteTracker::ByteTracker(Params params) : m_params(params) {}
 
 void ByteTracker::Reset() {
