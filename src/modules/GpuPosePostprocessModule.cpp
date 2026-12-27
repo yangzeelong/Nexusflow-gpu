@@ -183,6 +183,11 @@ FramePoses GpuPosePostprocessModule::DecodeTensor(const GpuTensor& tensor,
 }
 
 void GpuPosePostprocessModule::ProcessGpu(Message& inputMessage, GpuStream& stream) {
+    if (const auto* ctrl = inputMessage.BorrowPtr<GpuRouteControlSignal>()) {
+        Broadcast(MakeMessage(*ctrl, GetModuleName()));
+        return;
+    }
+
     auto ctx = GetContext();
     const auto t0 = std::chrono::steady_clock::now();
 

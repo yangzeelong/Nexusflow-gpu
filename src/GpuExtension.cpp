@@ -14,6 +14,7 @@
 #include <nexusflow_gpu/modules/GpuPreprocessModule.hpp>
 #include <nexusflow_gpu/modules/GpuStructuredOutputModule.hpp>
 #include <nexusflow_gpu/modules/GpuTilingOsdModule.hpp>
+#include <nexusflow_gpu/modules/MultiStreamSourceModule.hpp>
 
 namespace nexusflow {
 namespace gpu {
@@ -44,11 +45,13 @@ void RegisterBuiltinGpuModules() {
     moduleFactory.Register<GpuPreprocessModule>("GpuPreprocessModule");
     moduleFactory.Register<GpuStructuredOutputModule>("GpuStructuredOutputModule");
     moduleFactory.Register<GpuTilingOsdModule>("GpuTilingOsdModule");
+    moduleFactory.Register<MultiStreamSourceModule>("MultiStreamSourceModule");
 
     auto& schemaRegistry = GpuModuleSchemaRegistry::GetInstance();
     schemaRegistry.Register(ByteTrackModule::GetSchema());
     schemaRegistry.Register(GpuStructuredOutputModule::GetSchema());
     schemaRegistry.Register(GpuTilingOsdModule::GetSchema());
+    schemaRegistry.Register(MultiStreamSourceModule::GetSchema());
 
     auto& engineFactory = InferenceEngineFactory::GetInstance();
     engineFactory.Register("mock", []() {

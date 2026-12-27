@@ -84,6 +84,11 @@ ErrorCode GpuInferModule::OnGpuDeInit() {
 }
 
 void GpuInferModule::ProcessGpu(Message& inputMessage, GpuStream& stream) {
+    if (const auto* ctrl = inputMessage.BorrowPtr<GpuRouteControlSignal>()) {
+        Broadcast(MakeMessage(*ctrl, GetModuleName()));
+        return;
+    }
+
     if (!m_engine || !m_engine->IsLoaded()) {
         throw std::logic_error("GpuInferModule '" + GetModuleName() + "' engine is not loaded");
     }

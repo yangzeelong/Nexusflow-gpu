@@ -128,6 +128,7 @@ set(NF_GPU_SOURCES
   src/modules/GpuPreprocessModule.cpp
   src/modules/GpuStructuredOutputModule.cpp
   src/modules/GpuTilingOsdModule.cpp
+  src/modules/MultiStreamSourceModule.cpp
   src/payload/GpuPayload.cpp
 )
 if(NF_GPU_ENABLE_CUDA)
@@ -170,6 +171,34 @@ if(NF_GPU_ENABLE_TENSORRT)
   target_link_libraries(nexusflow_gpu PUBLIC "${TENSORRT_LIBRARY}")
 else()
   target_compile_definitions(nexusflow_gpu PUBLIC NF_GPU_HAS_TENSORRT=0)
+endif()
+
+# Optional NexStream reader backend for MultiStreamSourceModule
+if(NF_GPU_ENABLE_CUDA)
+  if(DEFINED ENV{NEXSTREAM_ROOT})
+    list(APPEND CMAKE_PREFIX_PATH "$ENV{NEXSTREAM_ROOT}")
+  else()
+    file(GLOB _nf_root_nexstream_dirs LIST_DIRECTORIES true "C:/Tools/NexStream-*")
+    list(SORT _nf_root_nexstream_dirs ORDER DESCENDING)
+    foreach(_dir IN LISTS _nf_root_nexstream_dirs)
+      if(EXISTS "${_dir}/lib/cmake/Nexstream/NexstreamConfig.cmake")
+        list(APPEND CMAKE_PREFIX_PATH "${_dir}")
+        break()
+      endif()
+    endforeach()
+  endif()
+  # NexStream v0.5.0 (git commit d2f3f52) declares CMake package VERSION 0.4.1
+  # and introduces VideoFrame::FrameIndex() + EnqueueWaitOnStream() required by
+  # NexStreamLiveReader; reject older 0.4.0 packages.
+  find_package(Nexstream 0.4.1 CONFIG QUIET)
+endif()
+
+if(Nexstream_FOUND AND TARGET Nexstream::nexstream)
+  target_compile_definitions(nexusflow_gpu PUBLIC NF_GPU_HAS_NEXSTREAM=1)
+  target_link_libraries(nexusflow_gpu PRIVATE Nexstream::nexstream)
+  message(STATUS "MultiStreamSourceModule NexStream backend enabled (Nexstream ${Nexstream_RELEASE_VERSION})")
+else()
+  target_compile_definitions(nexusflow_gpu PUBLIC NF_GPU_HAS_NEXSTREAM=0)
 endif()
 
 include(GNUInstallDirs)

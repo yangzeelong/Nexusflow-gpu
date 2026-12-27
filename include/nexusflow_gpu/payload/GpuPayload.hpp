@@ -213,6 +213,30 @@ struct GpuEosSignal {
     std::uint32_t streamId = 0;
 };
 
+/// Kind of in-band dynamic route lifecycle control signal (v0.2.0).
+enum class GpuRouteControlKind {
+    kRouteAdded = 0,
+    kRouteRemoved = 1,
+};
+
+/// Explicit in-band route hotplug control message carried along the static DAG
+/// (ADR-002 / v0.2.0). Guarantees single-route causal order:
+///   kRouteAdded(E) < all frames of E < kRouteRemoved(E) < kRouteAdded(E').
+struct GpuRouteControlSignal {
+    GpuRouteControlKind kind = GpuRouteControlKind::kRouteAdded;
+    std::uint32_t routeId = 0;
+    std::uint64_t routeEpoch = 0;
+    std::uint64_t controlSeq = 0;
+
+    bool operator==(const GpuRouteControlSignal& other) const {
+        return kind == other.kind && routeId == other.routeId &&
+               routeEpoch == other.routeEpoch && controlSeq == other.controlSeq;
+    }
+    bool operator!=(const GpuRouteControlSignal& other) const {
+        return !(*this == other);
+    }
+};
+
 /// Axis-aligned 2D bounding box in pixel or normalized coordinates.
 struct BoundingBox {
     float x1 = 0.0f;
@@ -304,6 +328,11 @@ struct CloneAble<gpu::GpuBatch> {
 template <>
 struct CloneAble<gpu::GpuMultiOutput> {
     static gpu::GpuMultiOutput Clone(const gpu::GpuMultiOutput& src);
+};
+
+template <>
+struct CloneAble<gpu::GpuRouteControlSignal> {
+    static gpu::GpuRouteControlSignal Clone(const gpu::GpuRouteControlSignal& src);
 };
 
 } // namespace nexusflow

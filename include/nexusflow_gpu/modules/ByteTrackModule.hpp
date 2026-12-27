@@ -106,13 +106,20 @@ public:
 
     static ModuleSchema GetSchema();
 
+    std::size_t ActiveRouteCount() const { return m_activeRoutes.size(); }
+
 private:
+    void HandleRouteControl(const GpuRouteControlSignal& ctrl);
+    bool EvaluateAndPrepareRoute(std::uint32_t routeId, std::uint64_t routeEpoch);
     TrackedFrameDetections TrackSingle(std::uint32_t routeId, const FrameDetections& dets);
 
     ByteTracker::Params m_params;
-    std::unordered_map<std::uint32_t, ByteTracker> m_trackers;
+    std::unordered_map<std::uint32_t, ByteTracker> m_activeRoutes;
+    RouteEpochTracker m_epochTracker;
     std::string m_metricTrackedFramesTotal;
     std::string m_metricTrackedObjectsTotal;
+    std::string m_metricStaleRouteEpochDroppedTotal;
+    std::string m_metricImplicitRouteEpochAdvanceTotal;
 };
 
 } // namespace gpu
