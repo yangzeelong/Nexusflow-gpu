@@ -14,6 +14,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace nexusflow {
@@ -34,16 +35,24 @@ struct StructuredFrameResult {
     void ReleaseImageRef() { frameRef.reset(); }
 };
 
-/// Formal M1 structured output sink (ADR-001).
+/// Formal M1/v0.2.0 structured output sink (ADR-001 / ADR-002).
 ///
-/// Consumes `DetectionBatch` or `FrameDetections`, reads original frame geometry
-/// and optional lossless pixels strictly via `FrameRef` (zero FrameCache),
-/// runs per-route `ByteTracker` in model space, maps boxes to source coordinates,
-/// emits `StructuredFrameResult` to an optional C++ callback / JSONL file / UDP
+/// Consumes `DetectionBatch`, `FrameDetections`, and in-band
+/// `GpuRouteControlSignal`, reads original frame geometry and optional lossless
+/// pixels strictly via `FrameRef` (zero FrameCache), runs per-route
+/// `ByteTracker` in model space, maps boxes to source coordinates, emits
+/// `StructuredFrameResult` to an optional C++ callback / JSONL file / UDP
 /// endpoint, and releases `FrameRef` immediately on non-visual exits.
+///
+/// Dynamic route hotplug (v0.2.0):
+/// - Uses `unordered_map` for active route state separated from persistent
+///   `closedEpochs` tombstones (`RouteEpochTracker`).
+/// - On `kRouteRemoved(r, E)`: cleans tracker & counts and persists tombstone.
+/// - Drops late `<= closedEpoch` frames immediately and releases their `FrameRef`.
 class GpuStructuredOutputModule : public GpuModuleBase {
 public:
     using ResultCallback = std::function<void(const StructuredFrameResult&)>;
+    using ControlCallback = std::function<void(const GpuRouteControlSignal&)>;
 
     explicit GpuStructuredOutputModule(std::string name, int defaultDeviceId = 0);
     ~GpuStructuredOutputModule() override;
@@ -58,9 +67,12 @@ public:
                               std::uint16_t& port);
 
     void SetCallback(ResultCallback cb);
+    void SetControlCallback(ControlCallback cb);
 
     std::size_t RouteCount() const { return m_routeCount; }
+    std::size_t ActiveRouteCount() const;
     std::vector<std::uint64_t> GetRouteFrameCounts() const;
+    std::uint64_t GetRouteFrameCount(std::uint32_t routeId) const;
     std::uint64_t GetTotalEmittedFrames() const;
     std::size_t GetLastDetectionCount() const;
 
@@ -70,7 +82,13 @@ protected:
     void ProcessGpu(Message& inputMessage, GpuStream& stream) override;
 
 private:
-    void ResizeRouteState(std::size_t routeCount);
+    struct RouteState {
+        ByteTracker tracker;
+        bool missingFrameReported = false;
+    };
+
+    void ResetRouteState();
+    void HandleRouteControl(const GpuRouteControlSignal& ctrl);
     void EmitRouteDetections(std::uint32_t routeId, const FrameDetections& dets);
     std::string FormatJsonLine(const StructuredFrameResult& result) const;
     bool OpenUdpSocket();
@@ -78,8 +96,9 @@ private:
     void SendUdpLine(const std::string& jsonLine);
 
     std::size_t m_routeCount = 1;
-    std::vector<ByteTracker> m_trackers;
-    std::vector<bool> m_missingFrameReported;
+    bool m_dynamicMode = false;
+    std::unordered_map<std::uint32_t, RouteState> m_activeRoutes;
+    RouteEpochTracker m_epochTracker;
 
     int m_modelWidth = 640;
     int m_modelHeight = 640;
@@ -95,13 +114,17 @@ private:
 
     mutable std::mutex m_callbackMutex;
     ResultCallback m_callback;
+    ControlCallback m_controlCallback;
 
-    std::vector<std::unique_ptr<std::atomic<std::uint64_t>>> m_routeFrameCounts;
+    mutable std::mutex m_countsMutex;
+    std::unordered_map<std::uint32_t, std::uint64_t> m_routeFrameCounts;
     std::atomic<std::uint64_t> m_totalEmittedFrames{0};
     std::atomic<std::size_t> m_lastDetectionCount{0};
 
     std::string m_metricEmittedTotal;
     std::string m_metricMissingFrameRefTotal;
+    std::string m_metricStaleRouteEpochDroppedTotal;
+    std::string m_metricImplicitRouteEpochAdvanceTotal;
 };
 
 } // namespace gpu

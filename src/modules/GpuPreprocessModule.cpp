@@ -78,6 +78,11 @@ ErrorCode GpuPreprocessModule::OnGpuDeInit() {
 }
 
 void GpuPreprocessModule::ProcessGpu(Message& inputMessage, GpuStream& stream) {
+    if (const auto* ctrl = inputMessage.BorrowPtr<GpuRouteControlSignal>()) {
+        Broadcast(MakeMessage(*ctrl, GetModuleName()));
+        return;
+    }
+
     if (!inputMessage.HasType<GpuFrame>()) {
         LOG_WARN("GpuPreprocessModule '{}': ignoring unsupported message ({})",
                  GetModuleName(), inputMessage.ToString());

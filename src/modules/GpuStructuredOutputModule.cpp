@@ -105,8 +105,10 @@ bool GpuStructuredOutputModule::ParseHostPort(const std::string& endpoint,
 GpuStructuredOutputModule::GpuStructuredOutputModule(std::string name, int defaultDeviceId)
     : GpuModuleBase(std::move(name), defaultDeviceId),
       m_metricEmittedTotal(GetModuleName() + ".emittedTotal"),
-      m_metricMissingFrameRefTotal(GetModuleName() + ".missingFrameRefTotal") {
-    ResizeRouteState(1u);
+      m_metricMissingFrameRefTotal(GetModuleName() + ".missingFrameRefTotal"),
+      m_metricStaleRouteEpochDroppedTotal(GetModuleName() + ".staleRouteEpochDroppedTotal"),
+      m_metricImplicitRouteEpochAdvanceTotal(GetModuleName() + ".implicitRouteEpochAdvanceTotal") {
+    ResetRouteState();
 }
 
 GpuStructuredOutputModule::~GpuStructuredOutputModule() {
@@ -120,9 +122,9 @@ GpuStructuredOutputModule::~GpuStructuredOutputModule() {
 ModuleSchema GpuStructuredOutputModule::GetSchema() {
     ModuleSchema schema;
     schema.typeName = "GpuStructuredOutputModule";
-    schema.description = "Zero-FrameCache structured detection/tracking sink with FrameRef early release, callback, JSONL and UDP output.";
+    schema.description = "Zero-FrameCache structured detection/tracking sink with FrameRef early release, dynamic route hotplug, callback, JSONL and UDP output.";
     schema.params = {
-        {"routeCount", ParamType::kInt, "1", "Number of input routes (>= 1).", false},
+        {"routeCount", ParamType::kInt, "1", "Initial static route count (>= 0; 0 for dynamic-only mode).", false},
         {"modelWidth", ParamType::kInt, "640", "Model input width used to scale boxes to source resolution (> 0).", false},
         {"modelHeight", ParamType::kInt, "640", "Model input height used to scale boxes to source resolution (> 0).", false},
         {"metaJsonlPath", ParamType::kString, "", "Optional output file path for per-frame JSONL metadata.", false},
@@ -133,14 +135,19 @@ ModuleSchema GpuStructuredOutputModule::GetSchema() {
     return schema;
 }
 
-void GpuStructuredOutputModule::ResizeRouteState(std::size_t routeCount) {
-    m_routeCount = routeCount;
-    m_trackers.assign(routeCount, ByteTracker());
-    m_missingFrameReported.assign(routeCount, false);
-    m_routeFrameCounts.clear();
-    m_routeFrameCounts.reserve(routeCount);
-    for (std::size_t i = 0; i < routeCount; ++i) {
-        m_routeFrameCounts.emplace_back(new std::atomic<std::uint64_t>(0));
+void GpuStructuredOutputModule::ResetRouteState() {
+    m_activeRoutes.clear();
+    m_epochTracker.Reset();
+    m_dynamicMode = (m_routeCount == 0);
+    {
+        std::lock_guard<std::mutex> lock(m_countsMutex);
+        m_routeFrameCounts.clear();
+        for (std::size_t i = 0; i < m_routeCount; ++i) {
+            const std::uint32_t routeId = static_cast<std::uint32_t>(i);
+            m_activeRoutes.emplace(routeId, RouteState());
+            m_epochTracker.OnRouteAdded(routeId, 0u);
+            m_routeFrameCounts.emplace(routeId, 0u);
+        }
     }
 }
 
@@ -156,8 +163,8 @@ ErrorCode GpuStructuredOutputModule::Configure(const Config& config) {
     const std::string jsonlPath = config.GetValueOrDefault<std::string>("metaJsonlPath", m_metaJsonlPath);
     const std::string udpEndpoint = config.GetValueOrDefault<std::string>("metaUdpEndpoint", m_metaUdpEndpoint);
 
-    if (routeCount < 1) {
-        LOG_ERROR("GpuStructuredOutputModule '{}': invalid routeCount {} (must be >= 1)",
+    if (routeCount < 0) {
+        LOG_ERROR("GpuStructuredOutputModule '{}': invalid routeCount {} (must be >= 0)",
                   GetModuleName(), routeCount);
         return ErrorCode::FAILURE;
     }
@@ -176,7 +183,8 @@ ErrorCode GpuStructuredOutputModule::Configure(const Config& config) {
         }
     }
 
-    ResizeRouteState(static_cast<std::size_t>(routeCount));
+    m_routeCount = static_cast<std::size_t>(routeCount);
+    ResetRouteState();
     m_modelWidth = modelWidth;
     m_modelHeight = modelHeight;
     m_metaJsonlPath = jsonlPath;
@@ -189,13 +197,32 @@ void GpuStructuredOutputModule::SetCallback(ResultCallback cb) {
     m_callback = std::move(cb);
 }
 
+void GpuStructuredOutputModule::SetControlCallback(ControlCallback cb) {
+    std::lock_guard<std::mutex> lock(m_callbackMutex);
+    m_controlCallback = std::move(cb);
+}
+
+std::size_t GpuStructuredOutputModule::ActiveRouteCount() const {
+    std::lock_guard<std::mutex> lock(m_countsMutex);
+    return m_routeFrameCounts.size();
+}
+
 std::vector<std::uint64_t> GpuStructuredOutputModule::GetRouteFrameCounts() const {
-    std::vector<std::uint64_t> counts;
-    counts.reserve(m_routeFrameCounts.size());
-    for (std::size_t i = 0; i < m_routeFrameCounts.size(); ++i) {
-        counts.push_back(m_routeFrameCounts[i] ? m_routeFrameCounts[i]->load(std::memory_order_relaxed) : 0u);
+    std::lock_guard<std::mutex> lock(m_countsMutex);
+    std::vector<std::uint64_t> counts(m_routeCount, 0u);
+    for (std::size_t i = 0; i < m_routeCount; ++i) {
+        const auto it = m_routeFrameCounts.find(static_cast<std::uint32_t>(i));
+        if (it != m_routeFrameCounts.end()) {
+            counts[i] = it->second;
+        }
     }
     return counts;
+}
+
+std::uint64_t GpuStructuredOutputModule::GetRouteFrameCount(std::uint32_t routeId) const {
+    std::lock_guard<std::mutex> lock(m_countsMutex);
+    const auto it = m_routeFrameCounts.find(routeId);
+    return it != m_routeFrameCounts.end() ? it->second : 0u;
 }
 
 std::uint64_t GpuStructuredOutputModule::GetTotalEmittedFrames() const {
@@ -207,15 +234,7 @@ std::size_t GpuStructuredOutputModule::GetLastDetectionCount() const {
 }
 
 ErrorCode GpuStructuredOutputModule::OnGpuInit() {
-    for (std::size_t i = 0; i < m_routeFrameCounts.size(); ++i) {
-        if (m_routeFrameCounts[i]) {
-            m_routeFrameCounts[i]->store(0, std::memory_order_relaxed);
-        }
-    }
-    for (std::size_t i = 0; i < m_trackers.size(); ++i) {
-        m_trackers[i].Reset();
-    }
-    m_missingFrameReported.assign(m_routeCount, false);
+    ResetRouteState();
     m_totalEmittedFrames.store(0, std::memory_order_relaxed);
     m_lastDetectionCount.store(0, std::memory_order_relaxed);
     m_udpSendErrors = 0;
@@ -245,10 +264,51 @@ ErrorCode GpuStructuredOutputModule::OnGpuDeInit() {
         m_jsonlFile.close();
     }
     CloseUdpSocket();
+    m_activeRoutes.clear();
+    m_epochTracker.Reset();
+    {
+        std::lock_guard<std::mutex> lock(m_countsMutex);
+        m_routeFrameCounts.clear();
+    }
     return ErrorCode::SUCCESS;
 }
 
+void GpuStructuredOutputModule::HandleRouteControl(const GpuRouteControlSignal& ctrl) {
+    m_dynamicMode = true;
+    auto ctx = GetContext();
+
+    if (ctrl.kind == GpuRouteControlKind::kRouteAdded) {
+        if (m_epochTracker.OnRouteAdded(ctrl.routeId, ctrl.routeEpoch)) {
+            m_activeRoutes[ctrl.routeId] = RouteState();
+            std::lock_guard<std::mutex> lock(m_countsMutex);
+            m_routeFrameCounts[ctrl.routeId] = 0u;
+        } else if (ctx) {
+            ctx->GetMetrics().IncrementCounter(m_metricStaleRouteEpochDroppedTotal, 1);
+        }
+    } else if (ctrl.kind == GpuRouteControlKind::kRouteRemoved) {
+        if (m_epochTracker.OnRouteRemoved(ctrl.routeId, ctrl.routeEpoch)) {
+            m_activeRoutes.erase(ctrl.routeId);
+            std::lock_guard<std::mutex> lock(m_countsMutex);
+            m_routeFrameCounts.erase(ctrl.routeId);
+        }
+    }
+
+    ControlCallback ctrlCb;
+    {
+        std::lock_guard<std::mutex> lock(m_callbackMutex);
+        ctrlCb = m_controlCallback;
+    }
+    if (ctrlCb) {
+        ctrlCb(ctrl);
+    }
+}
+
 void GpuStructuredOutputModule::ProcessGpu(Message& inputMessage, GpuStream& /*stream*/) {
+    if (const auto* ctrl = inputMessage.BorrowPtr<GpuRouteControlSignal>()) {
+        HandleRouteControl(*ctrl);
+        return;
+    }
+
     if (const auto* batch = inputMessage.BorrowPtr<DetectionBatch>()) {
         const bool hasRouteIds = batch->routeIds.size() == batch->items.size();
         std::size_t batchDetCount = 0;
@@ -256,15 +316,10 @@ void GpuStructuredOutputModule::ProcessGpu(Message& inputMessage, GpuStream& /*s
             std::uint32_t routeId = 0;
             if (hasRouteIds) {
                 routeId = batch->routeIds[i];
-            } else if (batch->items.size() == m_routeCount) {
+            } else if (!m_dynamicMode && batch->items.size() == m_routeCount) {
                 routeId = static_cast<std::uint32_t>(i);
             } else {
                 routeId = batch->items[i].streamId;
-            }
-            if (routeId >= m_routeCount) {
-                LOG_WARN("GpuStructuredOutputModule '{}': dropping item for unknown route {} ({} routes)",
-                         GetModuleName(), routeId, m_routeCount);
-                continue;
             }
             batchDetCount += batch->items[i].detections.size();
             EmitRouteDetections(routeId, batch->items[i]);
@@ -274,7 +329,10 @@ void GpuStructuredOutputModule::ProcessGpu(Message& inputMessage, GpuStream& /*s
     }
 
     if (const auto* single = inputMessage.BorrowPtr<FrameDetections>()) {
-        const std::uint32_t routeId = single->streamId < m_routeCount ? single->streamId : 0u;
+        const std::uint32_t routeId =
+            (single->streamId != 0 || single->stamp.key.sourceId == 0)
+                ? single->streamId
+                : single->stamp.key.sourceId;
         m_lastDetectionCount.store(single->detections.size(), std::memory_order_relaxed);
         EmitRouteDetections(routeId, *single);
         return;
@@ -288,12 +346,63 @@ void GpuStructuredOutputModule::EmitRouteDetections(std::uint32_t routeId,
                                                     const FrameDetections& dets) {
     auto ctx = GetContext();
     FrameRef ref = dets.frameRef;
+
+    std::uint64_t routeEpoch = dets.stamp.key.routeEpoch;
+    if (routeEpoch == 0 && ref) {
+        routeEpoch = ref->stamp.key.routeEpoch;
+    }
+
+    // Drop stale-epoch frames immediately and release FrameRef without recreating state.
+    if (m_epochTracker.IsClosedOrStale(routeId, routeEpoch)) {
+        ref.reset();
+        if (ctx) {
+            ctx->GetMetrics().IncrementCounter(m_metricStaleRouteEpochDroppedTotal, 1);
+        }
+        return;
+    }
+
+    if (!m_dynamicMode && routeEpoch == 0 && m_activeRoutes.find(routeId) == m_activeRoutes.end()) {
+        ref.reset();
+        LOG_WARN("GpuStructuredOutputModule '{}': dropping item for unknown route {} ({} routes)",
+                 GetModuleName(), routeId, m_routeCount);
+        return;
+    }
+
+    std::uint64_t prevEpoch = 0;
+    const RouteEpochVerdict verdict = m_epochTracker.EvaluateFrame(routeId, routeEpoch, &prevEpoch);
+    if (verdict == RouteEpochVerdict::kDropStale) {
+        ref.reset();
+        if (ctx) {
+            ctx->GetMetrics().IncrementCounter(m_metricStaleRouteEpochDroppedTotal, 1);
+        }
+        return;
+    }
+    if (verdict == RouteEpochVerdict::kImplicitAdvance) {
+        LOG_WARN("GpuStructuredOutputModule '{}': implicit routeEpoch advance for route {} ({} -> {})",
+                 GetModuleName(), routeId, prevEpoch, routeEpoch);
+        if (ctx) {
+            ctx->GetMetrics().IncrementCounter(m_metricImplicitRouteEpochAdvanceTotal, 1);
+        }
+        m_activeRoutes[routeId] = RouteState();
+        std::lock_guard<std::mutex> lock(m_countsMutex);
+        m_routeFrameCounts[routeId] = 0u;
+    }
+
+    auto routeIt = m_activeRoutes.find(routeId);
+    if (routeIt == m_activeRoutes.end()) {
+        routeIt = m_activeRoutes.emplace(routeId, RouteState()).first;
+        std::lock_guard<std::mutex> lock(m_countsMutex);
+        m_routeFrameCounts.emplace(routeId, 0u);
+    }
+    RouteState& routeState = routeIt->second;
+
     if (!ref || !ref->IsValid() || ref->width <= 0 || ref->height <= 0) {
+        ref.reset();
         if (ctx) {
             ctx->GetMetrics().IncrementCounter(m_metricMissingFrameRefTotal, 1);
         }
-        if (!m_missingFrameReported[routeId]) {
-            m_missingFrameReported[routeId] = true;
+        if (!routeState.missingFrameReported) {
+            routeState.missingFrameReported = true;
             LOG_WARN("GpuStructuredOutputModule '{}': missing or invalid FrameRef for frame {} on route {}",
                      GetModuleName(), dets.frameId, routeId);
         }
@@ -306,13 +415,6 @@ void GpuStructuredOutputModule::EmitRouteDetections(std::uint32_t routeId,
         cb = m_callback;
     }
 
-    // Honor GpuModuleBase completion contract AND establish a strict CPU-side
-    // happens-before barrier before invoking the user callback: RequireInputReady()
-    // validates event status and orders GPU work on our stream, while
-    // Synchronize() guarantees upstream async GPU writes are visible to CPU
-    // reads performed inside `cb(result)`. A device FrameRef without `readyEvent`
-    // cannot be synchronized safely across independent non-blocking CUDA streams,
-    // so reject it explicitly rather than reading potentially incomplete pixels.
     if (cb) {
         if (ref->readyEvent) {
             RequireInputReady(ref->readyEvent);
@@ -328,9 +430,12 @@ void GpuStructuredOutputModule::EmitRouteDetections(std::uint32_t routeId,
 
     const int srcWidth = ref->width;
     const int srcHeight = ref->height;
-    const FrameStamp stamp = ref->stamp;
+    FrameStamp stamp = ref->stamp;
+    if (stamp.key.routeEpoch == 0 && dets.stamp.key.routeEpoch != 0) {
+        stamp.key.routeEpoch = dets.stamp.key.routeEpoch;
+    }
 
-    const std::vector<int> trackIds = m_trackers[routeId].Update(dets.detections);
+    const std::vector<int> trackIds = routeState.tracker.Update(dets.detections);
 
     const double scaleX = static_cast<double>(srcWidth) / static_cast<double>(m_modelWidth);
     const double scaleY = static_cast<double>(srcHeight) / static_cast<double>(m_modelHeight);
@@ -378,7 +483,10 @@ void GpuStructuredOutputModule::EmitRouteDetections(std::uint32_t routeId,
         }
     }
 
-    m_routeFrameCounts[routeId]->fetch_add(1, std::memory_order_relaxed);
+    {
+        std::lock_guard<std::mutex> lock(m_countsMutex);
+        m_routeFrameCounts[routeId] += 1u;
+    }
     m_totalEmittedFrames.fetch_add(1, std::memory_order_relaxed);
     if (ctx) {
         ctx->GetMetrics().IncrementCounter(m_metricEmittedTotal, 1);
@@ -391,10 +499,11 @@ std::string GpuStructuredOutputModule::FormatJsonLine(const StructuredFrameResul
     };
 
     std::string out;
-    out.reserve(160u + result.detections.size() * 64u);
+    out.reserve(180u + result.detections.size() * 64u);
     AppendJsonFormatted(out,
-                        "{\"route\":%u,\"epoch\":%llu,\"frame\":%llu,\"ptsUs\":%lld,\"w\":%d,\"h\":%d,\"dets\":[",
+                        "{\"route\":%u,\"routeEpoch\":%llu,\"epoch\":%llu,\"frame\":%llu,\"ptsUs\":%lld,\"w\":%d,\"h\":%d,\"dets\":[",
                         result.routeId,
+                        static_cast<unsigned long long>(result.stamp.key.routeEpoch),
                         static_cast<unsigned long long>(result.stamp.key.epoch),
                         static_cast<unsigned long long>(result.stamp.key.frameIndex),
                         static_cast<long long>(result.stamp.ptsUs),

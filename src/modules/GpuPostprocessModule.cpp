@@ -683,6 +683,11 @@ std::vector<FrameDetections> GpuPostprocessModule::DecodeYoloV8Tensor(
 }
 
 void GpuPostprocessModule::ProcessGpu(Message& inputMessage, GpuStream& stream) {
+    if (const auto* ctrl = inputMessage.BorrowPtr<GpuRouteControlSignal>()) {
+        Broadcast(MakeMessage(*ctrl, GetModuleName()));
+        return;
+    }
+
     auto ctx = GetContext();
     auto t0 = std::chrono::steady_clock::now();
 

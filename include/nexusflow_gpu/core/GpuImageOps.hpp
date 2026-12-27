@@ -34,6 +34,19 @@ bool ResizeBlitBgr24(const GpuBuffer& src,
 /// device/managed memory, or host memset fallback).
 bool ClearBufferZero(GpuBuffer& buf, GpuStream& stream);
 
+/// Zero-fills the rectangle `[dstX, dstX + dstWidth) x [dstY, dstY + dstHeight)`
+/// of a packed BGR24 canvas asynchronously on @p stream (`cudaMemset2DAsync` on
+/// CUDA device/managed memory, or host row-wise memset fallback).
+bool ClearRectZeroBgr24(GpuBuffer& dstCanvas,
+                        int dstCanvasWidth,
+                        int dstCanvasHeight,
+                        std::size_t dstPitch,
+                        int dstX,
+                        int dstY,
+                        int dstWidth,
+                        int dstHeight,
+                        GpuStream& stream);
+
 } // namespace gpu
 } // namespace nexusflow
 

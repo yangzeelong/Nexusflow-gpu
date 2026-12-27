@@ -12,7 +12,7 @@ if(TARGET nexusflow)
   set(_NF_GPU_AS_EXTENSION TRUE)
 else()
   set(_NF_GPU_AS_EXTENSION FALSE)
-  project(NexusflowGpu VERSION 0.1.0 LANGUAGES CXX)
+  project(NexusflowGpu VERSION 0.2.0 LANGUAGES CXX)
 
   if(CMAKE_VERSION VERSION_GREATER_EQUAL "4.0" AND NOT DEFINED CMAKE_POLICY_VERSION_MINIMUM)
     set(CMAKE_POLICY_VERSION_MINIMUM 3.5 CACHE STRING "Compatibility minimum for vendored projects")
@@ -92,15 +92,15 @@ if(NF_GPU_ENABLE_TENSORRT)
   set(TENSORRT_ROOT "${_NF_DEFAULT_TRT_ROOT}" CACHE PATH "Root directory of NVIDIA TensorRT SDK")
   find_path(TENSORRT_INCLUDE_DIR
     NAMES NvInfer.h
-    HINTS "${TENSORRT_ROOT}/include"
+    HINTS "${TENSORRT_ROOT}/include" /usr/include/x86_64-linux-gnu
   )
   find_library(TENSORRT_LIBRARY
     NAMES nvinfer_11 nvinfer_10 nvinfer
-    HINTS "${TENSORRT_ROOT}/lib" "${TENSORRT_ROOT}/lib64"
+    HINTS "${TENSORRT_ROOT}/lib" "${TENSORRT_ROOT}/lib64" /usr/lib/x86_64-linux-gnu
   )
   if(NOT TENSORRT_INCLUDE_DIR OR NOT TENSORRT_LIBRARY)
     message(FATAL_ERROR
-      "TensorRT SDK not found. Set -DTENSORRT_ROOT=<path-to-TensorRT> containing include/NvInfer.h and lib/nvinfer*.lib")
+      "TensorRT SDK not found. Set -DTENSORRT_ROOT=<path-to-TensorRT> containing include/NvInfer.h and lib/nvinfer*.lib (or lib/libnvinfer*.so)")
   endif()
   message(STATUS "Found TensorRT: ${TENSORRT_LIBRARY} (headers: ${TENSORRT_INCLUDE_DIR})")
 endif()
@@ -128,6 +128,7 @@ set(NF_GPU_SOURCES
   src/modules/GpuPreprocessModule.cpp
   src/modules/GpuStructuredOutputModule.cpp
   src/modules/GpuTilingOsdModule.cpp
+  src/modules/MultiStreamSourceModule.cpp
   src/payload/GpuPayload.cpp
 )
 if(NF_GPU_ENABLE_CUDA)
@@ -170,6 +171,34 @@ if(NF_GPU_ENABLE_TENSORRT)
   target_link_libraries(nexusflow_gpu PUBLIC "${TENSORRT_LIBRARY}")
 else()
   target_compile_definitions(nexusflow_gpu PUBLIC NF_GPU_HAS_TENSORRT=0)
+endif()
+
+# Optional NexStream reader backend for MultiStreamSourceModule
+if(NF_GPU_ENABLE_CUDA)
+  if(DEFINED ENV{NEXSTREAM_ROOT})
+    list(APPEND CMAKE_PREFIX_PATH "$ENV{NEXSTREAM_ROOT}")
+  elseif(WIN32)
+    file(GLOB _nf_root_nexstream_dirs LIST_DIRECTORIES true "C:/Tools/NexStream-*")
+    list(SORT _nf_root_nexstream_dirs ORDER DESCENDING)
+    foreach(_dir IN LISTS _nf_root_nexstream_dirs)
+      if(EXISTS "${_dir}/lib/cmake/Nexstream/NexstreamConfig.cmake")
+        list(APPEND CMAKE_PREFIX_PATH "${_dir}")
+        break()
+      endif()
+    endforeach()
+  endif()
+  # NexStream v0.5.0 (git commit d2f3f52) declares CMake package VERSION 0.4.1
+  # and introduces VideoFrame::FrameIndex() + EnqueueWaitOnStream() required by
+  # NexStreamLiveReader; reject older 0.4.0 packages.
+  find_package(Nexstream 0.4.1 CONFIG QUIET)
+endif()
+
+if(Nexstream_FOUND AND TARGET Nexstream::nexstream)
+  target_compile_definitions(nexusflow_gpu PUBLIC NF_GPU_HAS_NEXSTREAM=1)
+  target_link_libraries(nexusflow_gpu PRIVATE Nexstream::nexstream)
+  message(STATUS "MultiStreamSourceModule NexStream backend enabled (Nexstream ${Nexstream_RELEASE_VERSION})")
+else()
+  target_compile_definitions(nexusflow_gpu PUBLIC NF_GPU_HAS_NEXSTREAM=0)
 endif()
 
 include(GNUInstallDirs)

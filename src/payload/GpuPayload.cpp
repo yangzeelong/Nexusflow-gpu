@@ -135,4 +135,9 @@ gpu::GpuMultiOutput CloneAble<gpu::GpuMultiOutput>::Clone(const gpu::GpuMultiOut
     return copy;
 }
 
+gpu::GpuRouteControlSignal CloneAble<gpu::GpuRouteControlSignal>::Clone(
+    const gpu::GpuRouteControlSignal& src) {
+    return src;
+}
+
 } // namespace nexusflow

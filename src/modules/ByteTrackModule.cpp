@@ -12,6 +12,8 @@
 namespace nexusflow {
 namespace gpu {
 
+ByteTracker::ByteTracker() : m_params() {}
+
 ByteTracker::ByteTracker(Params params) : m_params(params) {}
 
 void ByteTracker::Reset() {
@@ -152,7 +154,9 @@ std::vector<int> ByteTracker::Update(const std::vector<Detection>& detections) {
 ByteTrackModule::ByteTrackModule(std::string name)
     : Module(std::move(name)),
       m_metricTrackedFramesTotal(GetModuleName() + ".trackedFramesTotal"),
-      m_metricTrackedObjectsTotal(GetModuleName() + ".trackedObjectsTotal") {}
+      m_metricTrackedObjectsTotal(GetModuleName() + ".trackedObjectsTotal"),
+      m_metricStaleRouteEpochDroppedTotal(GetModuleName() + ".staleRouteEpochDroppedTotal"),
+      m_metricImplicitRouteEpochAdvanceTotal(GetModuleName() + ".implicitRouteEpochAdvanceTotal") {}
 
 ModuleSchema ByteTrackModule::GetSchema() {
     ModuleSchema schema;
@@ -191,20 +195,68 @@ ErrorCode ByteTrackModule::Configure(const Config& config) {
 }
 
 ErrorCode ByteTrackModule::Init() {
-    m_trackers.clear();
+    m_activeRoutes.clear();
+    m_epochTracker.Reset();
     return ErrorCode::SUCCESS;
 }
 
 ErrorCode ByteTrackModule::DeInit() {
-    m_trackers.clear();
+    m_activeRoutes.clear();
+    m_epochTracker.Reset();
     return ErrorCode::SUCCESS;
+}
+
+void ByteTrackModule::HandleRouteControl(const GpuRouteControlSignal& ctrl) {
+    auto ctx = GetContext();
+    if (ctrl.kind == GpuRouteControlKind::kRouteAdded) {
+        if (m_epochTracker.OnRouteAdded(ctrl.routeId, ctrl.routeEpoch)) {
+            m_activeRoutes[ctrl.routeId] = ByteTracker(m_params);
+        } else if (ctx) {
+            ctx->GetMetrics().IncrementCounter(m_metricStaleRouteEpochDroppedTotal, 1);
+        }
+        Broadcast(MakeMessage(ctrl, GetModuleName()));
+        return;
+    }
+
+    if (ctrl.kind == GpuRouteControlKind::kRouteRemoved) {
+        if (m_epochTracker.OnRouteRemoved(ctrl.routeId, ctrl.routeEpoch)) {
+            m_activeRoutes.erase(ctrl.routeId);
+        }
+        Broadcast(MakeMessage(ctrl, GetModuleName()));
+        return;
+    }
+}
+
+bool ByteTrackModule::EvaluateAndPrepareRoute(std::uint32_t routeId, std::uint64_t routeEpoch) {
+    auto ctx = GetContext();
+    std::uint64_t prevEpoch = 0;
+    const RouteEpochVerdict verdict = m_epochTracker.EvaluateFrame(routeId, routeEpoch, &prevEpoch);
+    if (verdict == RouteEpochVerdict::kDropStale) {
+        if (ctx) {
+            ctx->GetMetrics().IncrementCounter(m_metricStaleRouteEpochDroppedTotal, 1);
+        }
+        return false;
+    }
+    if (verdict == RouteEpochVerdict::kImplicitAdvance) {
+        LOG_WARN("ByteTrackModule '{}': implicit routeEpoch advance for route {} ({} -> {})",
+                 GetModuleName(), routeId, prevEpoch, routeEpoch);
+        if (ctx) {
+            ctx->GetMetrics().IncrementCounter(m_metricImplicitRouteEpochAdvanceTotal, 1);
+        }
+        m_activeRoutes[routeId] = ByteTracker(m_params);
+        return true;
+    }
+    if (m_activeRoutes.find(routeId) == m_activeRoutes.end()) {
+        m_activeRoutes.emplace(routeId, ByteTracker(m_params));
+    }
+    return true;
 }
 
 TrackedFrameDetections ByteTrackModule::TrackSingle(std::uint32_t routeId,
                                                     const FrameDetections& dets) {
-    auto it = m_trackers.find(routeId);
-    if (it == m_trackers.end()) {
-        it = m_trackers.emplace(routeId, ByteTracker(m_params)).first;
+    auto it = m_activeRoutes.find(routeId);
+    if (it == m_activeRoutes.end()) {
+        it = m_activeRoutes.emplace(routeId, ByteTracker(m_params)).first;
     }
 
     const std::vector<int> ids = it->second.Update(dets.detections);
@@ -220,9 +272,22 @@ TrackedFrameDetections ByteTrackModule::TrackSingle(std::uint32_t routeId,
 }
 
 void ByteTrackModule::Process(Message& inputMessage) {
+    if (const auto* ctrl = inputMessage.BorrowPtr<GpuRouteControlSignal>()) {
+        HandleRouteControl(*ctrl);
+        return;
+    }
+
     auto ctx = GetContext();
     if (const auto* single = inputMessage.BorrowPtr<FrameDetections>()) {
-        TrackedFrameDetections out = TrackSingle(single->streamId, *single);
+        const std::uint32_t routeId =
+            (single->streamId != 0 || single->stamp.key.sourceId == 0)
+                ? single->streamId
+                : single->stamp.key.sourceId;
+        const std::uint64_t routeEpoch = single->stamp.key.routeEpoch;
+        if (!EvaluateAndPrepareRoute(routeId, routeEpoch)) {
+            return;
+        }
+        TrackedFrameDetections out = TrackSingle(routeId, *single);
         std::uint64_t activeTracks = 0;
         for (std::size_t i = 0; i < out.trackIds.size(); ++i) {
             if (out.trackIds[i] >= 0) {
@@ -240,13 +305,19 @@ void ByteTrackModule::Process(Message& inputMessage) {
     if (const auto* batch = inputMessage.BorrowPtr<DetectionBatch>()) {
         TrackedDetectionBatch outBatch;
         outBatch.batchId = batch->batchId;
-        outBatch.routeIds = batch->routeIds;
         outBatch.items.reserve(batch->items.size());
-
         const bool hasRouteIds = batch->routeIds.size() == batch->items.size();
+        if (hasRouteIds) {
+            outBatch.routeIds.reserve(batch->items.size());
+        }
+
         std::uint64_t activeTracks = 0;
         for (std::size_t i = 0; i < batch->items.size(); ++i) {
             const std::uint32_t routeId = hasRouteIds ? batch->routeIds[i] : batch->items[i].streamId;
+            const std::uint64_t routeEpoch = batch->items[i].stamp.key.routeEpoch;
+            if (!EvaluateAndPrepareRoute(routeId, routeEpoch)) {
+                continue;
+            }
             TrackedFrameDetections tracked = TrackSingle(routeId, batch->items[i]);
             for (std::size_t j = 0; j < tracked.trackIds.size(); ++j) {
                 if (tracked.trackIds[j] >= 0) {
@@ -254,6 +325,13 @@ void ByteTrackModule::Process(Message& inputMessage) {
                 }
             }
             outBatch.items.push_back(std::move(tracked));
+            if (hasRouteIds) {
+                outBatch.routeIds.push_back(routeId);
+            }
+        }
+
+        if (outBatch.items.empty() && !batch->items.empty()) {
+            return;
         }
 
         const std::uint64_t frameCount = static_cast<std::uint64_t>(outBatch.items.size());
