@@ -308,6 +308,9 @@ ErrorCode GpuTilingOsdModule::OnGpuDeInit() {
     m_osdRenderer.Reset();
     m_cleanCanvas.reset();
     m_outputPool.reset();
+    for (std::size_t s = 0; s < m_slots.size(); ++s) {
+        m_slots[s].cascadeAttrs.clear();
+    }
     m_slots.clear();
     m_routeToSlot.clear();
     m_epochTracker.Reset();
@@ -367,6 +370,10 @@ std::size_t GpuTilingOsdModule::AllocateOrResetSlot(std::uint32_t routeId,
     slot.tracker.Reset();
     slot.modelDetections.clear();
     slot.trackIds.clear();
+    slot.cascadeAttrs.clear();
+    slot.cascadeMode = false;
+    slot.sourceWidth = 0;
+    slot.sourceHeight = 0;
     slot.hasCanvasTile = false;
     slot.occupied = true;
     slot.routeId = routeId;
@@ -404,6 +411,10 @@ void GpuTilingOsdModule::HandleRouteControl(const GpuRouteControlSignal& ctrl, G
                     slot.tracker.Reset();
                     slot.modelDetections.clear();
                     slot.trackIds.clear();
+                    slot.cascadeAttrs.clear();
+                    slot.cascadeMode = false;
+                    slot.sourceWidth = 0;
+                    slot.sourceHeight = 0;
                     slot.hasCanvasTile = false;
                     slot.occupied = false;
                     slot.routeEpoch = 0u;
@@ -644,6 +655,12 @@ void GpuTilingOsdModule::RenderBatch(
         slot.cascadeMode = cascadeMode;
         if (cascadeMode) {
             slot.cascadeAttrs = (*cascadeGroups)[i];
+            // The slot only needs detection geometry for subsequent OSD
+            // refreshes; drop the source image reference so long-lived slots
+            // do not retain frame buffers.
+            for (std::size_t a = 0; a < slot.cascadeAttrs.size(); ++a) {
+                slot.cascadeAttrs[a].ReleaseImageRef();
+            }
             slot.sourceWidth = ref ? ref->width : 0;
             slot.sourceHeight = ref ? ref->height : 0;
         } else {

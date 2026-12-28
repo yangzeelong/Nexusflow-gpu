@@ -625,6 +625,7 @@ struct ContextSlot {
 struct ModelGroup {
     std::uint64_t groupId = 0;
     std::string modelVersion;
+    int maxBatchSize = 0;
     std::unique_ptr<ModelEngine> engine;
     std::unique_ptr<FrameBatcher> batcher;
     std::vector<ContextSlot> slots;
@@ -931,10 +932,17 @@ struct GpuModelInferModule::Impl {
 
     std::unique_ptr<ModelGroup> CreateGroup(const ModelEngineConfig& modelConfig,
                                             std::string& error) {
+        if (modelConfig.maxBatchSize < 1) {
+            error = "modelConfig.maxBatchSize must be >= 1";
+            return nullptr;
+        }
         std::unique_ptr<ModelGroup> group(new ModelGroup());
         group->groupId = nextGroupId.fetch_add(1);
+        group->maxBatchSize = modelConfig.maxBatchSize;
+        FrameBatcherConfig batcherConfig = config.batcher;
+        batcherConfig.maxBatchSize = static_cast<std::size_t>(modelConfig.maxBatchSize);
         group->batcher.reset(new FrameBatcher());
-        if (group->batcher->Configure(config.batcher) != ErrorCode::SUCCESS) {
+        if (group->batcher->Configure(batcherConfig) != ErrorCode::SUCCESS) {
             error = "FrameBatcher configuration failed";
             return nullptr;
         }
@@ -947,10 +955,10 @@ struct GpuModelInferModule::Impl {
             error = "ModelEngine reported loaded=false after successful Load";
             return nullptr;
         }
-        if (group->engine->MaxBatchSize() < config.modelConfig.maxBatchSize) {
+        if (group->engine->MaxBatchSize() < modelConfig.maxBatchSize) {
             std::ostringstream os;
             os << "engine MaxBatchSize " << group->engine->MaxBatchSize()
-               << " is smaller than configured " << config.modelConfig.maxBatchSize;
+               << " is smaller than configured " << modelConfig.maxBatchSize;
             error = os.str();
             return nullptr;
         }
@@ -991,7 +999,7 @@ struct GpuModelInferModule::Impl {
             error = "model input width does not match preprocess targetWidth";
             return nullptr;
         }
-        if (in.shape[0] > 0 && in.shape[0] != config.modelConfig.maxBatchSize) {
+        if (in.shape[0] > 0 && in.shape[0] != modelConfig.maxBatchSize) {
             error = "model static batch dimension does not match maxBatchSize";
             return nullptr;
         }
@@ -1399,7 +1407,7 @@ struct GpuModelInferModule::Impl {
 
                 const std::size_t remaining = batch.crops.size() - batch.nextCrop;
                 const std::size_t maxBatch =
-                    static_cast<std::size_t>(config.modelConfig.maxBatchSize);
+                    static_cast<std::size_t>(group.maxBatchSize);
                 const std::size_t chunkSize = std::min(remaining, maxBatch);
                 if (chunkSize == 0) {
                     continue;
@@ -1851,7 +1859,7 @@ struct GpuModelInferModule::Impl {
             const std::size_t batchSize = batched.size();
             bool ownershipTransferred = false;
             try {
-                if (batchSize > static_cast<std::size_t>(config.modelConfig.maxBatchSize)) {
+                if (batchSize > static_cast<std::size_t>(group.maxBatchSize)) {
                     throw HardFailure("FrameBatcher returned a batch larger than maxBatchSize");
                 }
 
@@ -1952,7 +1960,7 @@ struct GpuModelInferModule::Impl {
 
             Inc("batchesSubmittedTotal");
             Inc("framesSubmittedTotal", batchSize);
-            if (batchSize < static_cast<std::size_t>(config.modelConfig.maxBatchSize)) {
+            if (batchSize < static_cast<std::size_t>(group.maxBatchSize)) {
                 Inc("partialBatchesSubmittedTotal");
             }
             PublishGauges();
@@ -2269,6 +2277,15 @@ struct GpuModelInferModule::Impl {
                  config.cascadeRole == CascadeRole::kSecondary) &&
                 inputMessage.HasType<GpuRouteControlSignal>()) {
                 inputAccounted = true;
+                // The control signal broadcast is this call's single logical
+                // output (ADR-0004), but switch application, completion
+                // polling and submission must still progress so a steady
+                // stream of control messages cannot starve them.
+                ApplyPendingSwitch();
+                PollAll(false);
+                SubmitAll();
+                CheckDrainingRelease();
+                PublishGauges();
                 owner->BroadcastCompleted(nexusflow::Message(inputMessage));
                 return;
             }

@@ -24,11 +24,11 @@ Windows 测试 PATH 前缀：
 
 | 步骤 | 命令/说明 | 退出码 | 证据 |
 |---|---|---:|---|
-| Windows 增量重建 | `cmake --build build --config Release --parallel 16` | 0 | `.tmp/p1-fix-build.log`（此前 `.tmp/build-after-cleanup.log`） |
-| 全量 gtest（真实 fixture env） | `build\tests\Release\nexusflow_gpu_tests.exe --gtest_output=xml:.tmp\p1-fix-tests.xml` | 0 | `.tmp/p1-fix-tests.log`、`.tmp/p1-fix-tests.xml`（此前 `.tmp/review2-fix-tests.log/.xml`、`.tmp/fixer-tests.log/.xml`） |
+| Windows 增量重建 | `cmake --build build --config Release --parallel 16` | 0 | `.tmp/p2p3-build.log`（此前 `.tmp/p1-fix-build.log`、`.tmp/build-after-cleanup.log`） |
+| 全量 gtest（真实 fixture env） | `build\tests\Release\nexusflow_gpu_tests.exe --gtest_output=xml:.tmp\p2p3-tests.xml` | 0 | `.tmp/p2p3-tests.log`、`.tmp/p2p3-tests.xml`（此前 `.tmp/p1-fix-tests.log/.xml`、`.tmp/review2-fix-tests.log/.xml`、`.tmp/fixer-tests.log/.xml`） |
 | WSL driver 构建 | `cmake --build build-linux-ab --target nexusflow_gpu_pipeline_benchmark -j 28` | 0 | `.tmp/verify-reports/final/linux/build.log`、`configure.log` |
 
-结果：**210 tests / 24 suites，210 passed，0 failed，exit 0**（移除 Task7 专用测试后为 206；第一轮交叉评审修复新增 `ThreadsEnvironmentFallbackAndCliOverride` 后为 207；第二轮交叉评审修复新增 `IdleDeadlineAdvancesWhenPartialBatchDueButAllContextsBusy` 后为 208；P1 修复新增 `GpuModelInferModuleTest.PreprocessSubmitValidationFailureSyncsBeforeReleasingFrames` 与 `GpuModelInferCascadeTest.PreprocessSubmitValidationFailureSyncsBeforeReleasingFrames` 后为 210）。日志中的 `ERROR` 行是负向配置/错误路径测试的预期输出。`scripts/pipeline_stats.py` 冒烟（旧 `stats.json` 兼容、`engine_sha256`/`format` 不匹配与 failed 状态返回非零、`build_stats` 读取 `pipeline_benchmark.json` 实际字段）exit 0，见 `.tmp/review2-fix-smoke.log`；P1 修复后用当前脚本重新执行 Windows `staged`/`fused` `run`（均 exit 0）与 `compare`（exit 0，`compare: OK`），`stats.json` 已包含实际 `format=yolov8`、`engine_sha256`、`engine_size_bytes`、`engine_max_batch_size`。
+结果：**213 tests / 24 suites，213 passed，0 failed，exit 0**（移除 Task7 专用测试后为 206；第一轮交叉评审修复新增 `ThreadsEnvironmentFallbackAndCliOverride` 后为 207；第二轮交叉评审修复新增 `IdleDeadlineAdvancesWhenPartialBatchDueButAllContextsBusy` 后为 208；P1 修复新增 `GpuModelInferModuleTest.PreprocessSubmitValidationFailureSyncsBeforeReleasingFrames` 与 `GpuModelInferCascadeTest.PreprocessSubmitValidationFailureSyncsBeforeReleasingFrames` 后为 210；P2/P3 修复新增 `GpuWave3M1ModulesTest.GpuTilingOsdCascadeSlotReleasesFrameRef`、`GpuModelInferCascadeTest.ControlSignalDoesNotStarveReloadSwitch` 与 `GpuModelInferHotSwitchTest.ReloadUsesCandidateMaxBatchSize` 后为 213）。日志中的 `ERROR` 行是负向配置/错误路径测试的预期输出。`scripts/pipeline_stats.py` 冒烟（旧 `stats.json` 兼容、`engine_sha256`/`format` 不匹配与 failed 状态返回非零、`build_stats` 读取 `pipeline_benchmark.json` 实际字段）exit 0，见 `.tmp/review2-fix-smoke.log`；P1 修复后用当前脚本重新执行 Windows `staged`/`fused` `run`（均 exit 0）与 `compare`（exit 0，`compare: OK`），`stats.json` 已包含实际 `format=yolov8`、`engine_sha256`、`engine_size_bytes`、`engine_max_batch_size`。
 
 ## 3. 代表性 A/B 对照（已执行）
 
@@ -83,4 +83,4 @@ Linux 各目录（`.tmp/verify-reports/final/linux/{staged,fused}/`）只含 `re
 
 ## 5. 结论
 
-在最小闭环范围内：Windows 构建 exit 0；全量单测 210/210（24 suites，exit 0）；Windows 与 WSL Linux 代表格 staged/fused 四臂均 exit 0/passed/帧计数一致/0 drop/0 error；`NexusFlow/` 未修改。全量性能矩阵、长稳、RTSP、TSAN/valgrind、SDL 实机、逐框 golden 为明确未验证项。
+在最小闭环范围内：Windows 构建 exit 0；全量单测 213/213（24 suites，exit 0）；Windows 与 WSL Linux 代表格 staged/fused 四臂均 exit 0/passed/帧计数一致/0 drop/0 error；`NexusFlow/` 未修改。全量性能矩阵、长稳、RTSP、TSAN/valgrind、SDL 实机、逐框 golden 为明确未验证项。

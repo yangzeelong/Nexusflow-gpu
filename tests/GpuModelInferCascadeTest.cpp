@@ -13,6 +13,7 @@
 
 #include <gtest/gtest.h>
 
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
@@ -351,6 +352,39 @@ void ExpectControlSignalForwarded(const Config& cfg) {
 
     ASSERT_EQ(ErrorCode::SUCCESS, pipeline->Stop());
     ASSERT_EQ(ErrorCode::SUCCESS, pipeline->DeInit());
+}
+
+TEST(GpuModelInferCascadeTest, ControlSignalDoesNotStarveReloadSwitch) {
+    auto module = std::make_shared<GpuModelInferModule>("infer");
+    const Config cfg = MakeCascadeConfig("primary", "detection", 1, 1, 4, 250, 2000);
+    ASSERT_EQ(ErrorCode::SUCCESS, module->Configure(cfg));
+    ASSERT_EQ(ErrorCode::SUCCESS, module->Init());
+
+    GpuRouteControlSignal signal;
+    signal.kind = GpuRouteControlKind::kRouteRemoved;
+    signal.routeId = 5;
+    signal.routeEpoch = 2;
+    signal.controlSeq = 9;
+
+    std::atomic<bool> stop(false);
+    std::thread pump([&]() {
+        while (!stop.load(std::memory_order_relaxed)) {
+            Message msg = MakeMessage(signal);
+            module->Process(msg);
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+    });
+
+    std::string error;
+    const GpuModelInferModule::ReloadStatus status =
+        module->ReloadModel(MakeEngineConfig("v-new"), &error);
+    stop.store(true, std::memory_order_relaxed);
+    pump.join();
+
+    EXPECT_EQ(GpuModelInferModule::ReloadStatus::kOk, status) << error;
+    EXPECT_EQ("v-new", module->GetActiveModelVersion());
+    EXPECT_FALSE(module->IsFailed());
+    EXPECT_EQ(ErrorCode::SUCCESS, module->DeInit());
 }
 
 TEST(GpuModelInferCascadeTest, ConfigureValidatesRolesAndPrimaryTask) {

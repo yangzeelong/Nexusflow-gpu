@@ -14,6 +14,7 @@
 #include <nexusflow_gpu/modules/GpuModuleSchema.hpp>
 #include <nexusflow_gpu/modules/GpuStructuredOutputModule.hpp>
 #include <nexusflow_gpu/modules/GpuTilingOsdModule.hpp>
+#include <nexusflow_gpu/ops/CascadeTypes.hpp>
 #include <nexusflow_gpu/payload/GpuPayload.hpp>
 
 #include <gtest/gtest.h>
@@ -405,6 +406,67 @@ TEST(GpuWave3M1ModulesTest, GpuTilingOsdCompositesFromFrameRefAndBroadcastsGpuFr
     EXPECT_EQ(PixelFormat::kBGR8, frames[0].format);
     EXPECT_NE(nullptr, frames[0].readyEvent);
     EXPECT_EQ(2u, tiler->GetTotalRenderedFrames());
+}
+
+// -----------------------------------------------------------------------------
+// 4b. GpuTilingOsdModule must not retain source FrameRef in persistent cascade
+//     slots after the input message is consumed.
+// -----------------------------------------------------------------------------
+TEST(GpuWave3M1ModulesTest, GpuTilingOsdCascadeSlotReleasesFrameRef) {
+    if (GpuDevice::GetDeviceCount() == 0) {
+        GTEST_SKIP() << "No GPU device available on this host";
+    }
+
+    RegisterBuiltinGpuModules();
+    auto src = std::make_shared<M1PassiveSource>("src");
+    Config cfg;
+    cfg.Add("routeCount", 1);
+    cfg.Add("gridCols", 1);
+    cfg.Add("gridRows", 1);
+    cfg.Add("tileWidth", 64);
+    cfg.Add("tileHeight", 48);
+    cfg.Add("modelWidth", 64);
+    cfg.Add("modelHeight", 48);
+    auto tiler = std::make_shared<GpuTilingOsdModule>("tiler_cascade_retain");
+    ASSERT_EQ(ErrorCode::SUCCESS, tiler->Configure(cfg));
+    auto sink = std::make_shared<GpuFrameCollectorSink>("sink");
+
+    PipelineBuilder builder;
+    builder.AddModules(src, tiler, sink).Connect(src, tiler).Connect(tiler, sink);
+    auto pipeline = builder.Build(16);
+    ASSERT_NE(nullptr, pipeline);
+    ASSERT_EQ(ErrorCode::SUCCESS, pipeline->Init());
+    ASSERT_EQ(ErrorCode::SUCCESS, pipeline->Start());
+
+    FrameRef record = MakeTestFrameRef(0u, 0u, 7u, 64, 48, 0x40);
+    std::weak_ptr<const FrameRecord> weakRecord(record);
+
+    DetectionAttr attr;
+    attr.frameId = 7;
+    attr.cameraId = 0;
+    attr.streamId = 0;
+    attr.stamp = record->stamp;
+    attr.frameRef = record;
+    attr.hasPrimary = true;
+    attr.primary.box = {4.0f, 4.0f, 32.0f, 32.0f};
+    attr.primary.classId = 0;
+    attr.primary.score = 0.9f;
+
+    DetectionAttrBatch batch;
+    batch.push_back(attr);
+    attr.ReleaseImageRef();
+    record.reset();
+    ASSERT_EQ(PushResult::kOk, pipeline->Push("src", MakeMessage(std::move(batch))));
+    ASSERT_TRUE(sink->WaitFrames(1u, std::chrono::milliseconds(2000)));
+
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    while (!weakRecord.expired() && std::chrono::steady_clock::now() < deadline) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    EXPECT_TRUE(weakRecord.expired());
+
+    ASSERT_EQ(ErrorCode::SUCCESS, pipeline->Stop());
+    ASSERT_EQ(ErrorCode::SUCCESS, pipeline->DeInit());
 }
 
 // -----------------------------------------------------------------------------

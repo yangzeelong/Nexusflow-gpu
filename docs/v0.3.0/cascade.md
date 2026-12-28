@@ -72,7 +72,7 @@ src = offset + dst * scale
 
 - `tests/GpuCascadeTypesTest.cpp`：vector 别名、`DetectionAttr` 字段/标记、图像引用释放、`CoordTransform` 与半开 ROI 语义。
 - `tests/GpuRoiPreprocessTest.cpp`：0 ROI 不触碰 pool/stream/事件、非法索引/矩形在分配前拒绝、多帧多 ROI 像素/步长/通道/布局/transform，以及 CUDA ROI 路径与参考全帧路径对照。
-- `tests/GpuModelInferCascadeTest.cpp`：角色校验、一级输出、二级输入输出/零检测标记、分类/姿态/子检测与成功空结果、单帧多 ROI、多帧混批、非法框跳过、坐标只映射一次、缺失/矛盾 `FrameRef` 硬错误、0 ROI 无 GPU 提交、多 context 乱序分块、控制信号、`maxPendingCascadeBatches` 等待与超时、热切换旧批归属。
+- `tests/GpuModelInferCascadeTest.cpp`：角色校验、一级输出、二级输入输出/零检测标记、分类/姿态/子检测与成功空结果、单帧多 ROI、多帧混批、非法框跳过、坐标只映射一次、缺失/矛盾 `FrameRef` 硬错误、0 ROI 无 GPU 提交、多 context 乱序分块、控制信号（含控制信号流下热切换不被饿死）、`maxPendingCascadeBatches` 等待与超时、热切换旧批归属。
 - `tests/GpuCascadeSinkTest.cpp`：最终载荷分派、源坐标保持、`streamId`/`cameraId` 路由、0 ROI 主检测/标记、缺失 `FrameRef` 告警、内部及未知载荷告警、同类型多 sink 实例、分组 `FrameRef` 回归、完整 cascade JSONL 字段。
 
 限制：Stop 仍遵守既有 Option B（不等待 GPU 在飞任务，资源在 DeInit 回收）；`maxPendingCascadeBatches` 等待只能由 `Process` 轮询，不新增取消/唤醒线程；一级输入本身仍需带可用的 `FrameRef` 才能形成后续可消费的二级帧；子检测/姿态/分类结果不支持多级递归，也不向 `Detection` 增加跟踪 ID。未运行基准前不给出性能数字。

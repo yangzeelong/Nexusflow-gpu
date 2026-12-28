@@ -355,6 +355,49 @@ TEST(GpuModelInferHotSwitchTest, ReloadOnIdlePipelineSwitchesActiveVersion) {
     ASSERT_EQ(ErrorCode::SUCCESS, pipeline->DeInit());
 }
 
+TEST(GpuModelInferHotSwitchTest, ReloadUsesCandidateMaxBatchSize) {
+    Config cfg = MakeBaseConfig();
+    cfg.Add("maxBufferedFramesPerCamera", 2);
+    cfg.Add("maxBatchWaitMs", 50);
+    auto source = std::make_shared<HotSwitchSource>("src");
+    auto module = std::make_shared<GpuModelInferModule>("infer");
+    auto sink = std::make_shared<HotSwitchSink>("sink");
+    ASSERT_EQ(ErrorCode::SUCCESS, module->Configure(cfg));
+
+    PipelineBuilder builder;
+    builder.AddModules(source, module, sink).Connect(source, module).Connect(module, sink);
+    auto pipeline = builder.Build(8);
+    ASSERT_NE(nullptr, pipeline);
+    ASSERT_EQ(ErrorCode::SUCCESS, pipeline->Init());
+    ASSERT_EQ(ErrorCode::SUCCESS, pipeline->Start());
+    EXPECT_EQ("v-old", module->GetActiveModelVersion());
+
+    ModelEngineConfig candidate = MakeEngineConfig("v-batch2");
+    candidate.maxBatchSize = 2;
+    candidate.backendOptions["mock.input.shape"] = "2,3,64,64";
+    GpuModelInferModule::ReloadStatus status = GpuModelInferModule::ReloadStatus::kError;
+    std::string error;
+    std::thread loader([&]() {
+        status = module->ReloadModel(candidate, &error);
+    });
+    loader.join();
+
+    EXPECT_EQ(GpuModelInferModule::ReloadStatus::kOk, status) << error;
+    EXPECT_EQ("v-batch2", module->GetActiveModelVersion());
+    EXPECT_FALSE(module->IsFailed());
+
+    ASSERT_EQ(PushResult::kOk, pipeline->Push("src", MakeMessage(MakeFrame(4, 1))));
+    ASSERT_EQ(PushResult::kOk, pipeline->Push("src", MakeMessage(MakeFrame(4, 2))));
+    ASSERT_TRUE(sink->WaitForCount(2, std::chrono::seconds(5)));
+    const std::vector<ClassifyResult> results = sink->Snapshot();
+    ASSERT_EQ(2u, results.size());
+    EXPECT_EQ("v-batch2", results[0].modelVersion);
+    EXPECT_EQ("v-batch2", results[1].modelVersion);
+
+    ASSERT_EQ(ErrorCode::SUCCESS, pipeline->Stop());
+    ASSERT_EQ(ErrorCode::SUCCESS, pipeline->DeInit());
+}
+
 TEST(GpuModelInferHotSwitchTest, ReloadDrainsOldGroupAndRejectsSecondReload) {
     Config cfg = MakeBaseConfig();
     cfg.Add("maxBatchWaitMs", 0);
