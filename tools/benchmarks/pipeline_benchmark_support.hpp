@@ -71,7 +71,7 @@ struct AbResult {
     int channels = 0;
     int batch = 0;
     int exitCode = static_cast<int>(kExitRuntime);
-    double durationMs = 0.001;
+    double durationMs = 0.0;
     std::string status = "failed";
     std::string log;
     std::uint64_t framesIn = 0;

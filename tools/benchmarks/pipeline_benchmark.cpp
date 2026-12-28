@@ -1621,7 +1621,7 @@ int main(int argc, char** argv) {
         "NF_AB_ENGINE",        "NF_AB_ONNX",           "NF_AB_CHANNELS",
         "NF_AB_BATCH",         "NF_AB_PATTERN",        "NF_AB_FORMAT",
         "NF_AB_WARMUP_SEC",    "NF_AB_MEASURE_SEC",    "NF_AB_BURST_BUSY_MS",
-        "NF_AB_BURST_IDLE_MS", "NF_AB_OUT_DIR",
+        "NF_AB_BURST_IDLE_MS", "NF_AB_THREADS",        "NF_AB_OUT_DIR",
     };
 
     AbEnv env;
@@ -1648,7 +1648,7 @@ int main(int argc, char** argv) {
     result.channels = options.channels;
     result.batch = options.batch;
     result.log = kRawLogName;
-    result.durationMs = 0.001;
+    result.durationMs = 0.0;
 
     const std::string outDir = options.outDir.empty() ? std::string(".") : options.outDir;
     std::string directoryError;

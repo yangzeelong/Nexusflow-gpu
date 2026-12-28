@@ -25,10 +25,10 @@ Windows 测试 PATH 前缀：
 | 步骤 | 命令/说明 | 退出码 | 证据 |
 |---|---|---:|---|
 | Windows 增量重建 | `cmake --build build --config Release --parallel 16` | 0 | `.tmp/build-after-cleanup.log` |
-| 全量 gtest（真实 fixture env） | `build\tests\Release\nexusflow_gpu_tests.exe --gtest_output=xml:.tmp\full-tests-cleanup.xml` | 0 | `.tmp/full-tests-cleanup.log`、`.tmp/full-tests-cleanup.xml` |
+| 全量 gtest（真实 fixture env） | `build\tests\Release\nexusflow_gpu_tests.exe --gtest_output=xml:.tmp\fixer-tests.xml` | 0 | `.tmp/fixer-tests.log`、`.tmp/fixer-tests.xml` |
 | WSL driver 构建 | `cmake --build build-linux-ab --target nexusflow_gpu_pipeline_benchmark -j 28` | 0 | `.tmp/verify-reports/final/linux/build.log`、`configure.log` |
 
-结果：**206 tests / 24 suites，206 passed，0 failed，exit 0**（移除 Task7 专用测试后从 208 降为 206；新增/保留的 `GpuPipelineBenchmarkTest` 全部通过）。日志中的 `ERROR` 行是负向配置/错误路径测试的预期输出。
+结果：**207 tests / 24 suites，207 passed，0 failed，exit 0**（移除 Task7 专用测试后为 206；交叉评审修复新增 `ThreadsEnvironmentFallbackAndCliOverride` 后为 207）。日志中的 `ERROR` 行是负向配置/错误路径测试的预期输出。
 
 ## 3. 代表性 A/B 对照（已执行）
 
@@ -81,4 +81,4 @@ Windows 测试 PATH 前缀：
 
 ## 5. 结论
 
-在最小闭环范围内：Windows 构建 exit 0；全量单测 206/206（24 suites，exit 0）；Windows 与 WSL Linux 代表格 staged/fused 四臂均 exit 0/passed/帧计数一致/0 drop/0 error；`NexusFlow/` 未修改。全量性能矩阵、长稳、RTSP、TSAN/valgrind、SDL 实机、逐框 golden 为明确未验证项。
+在最小闭环范围内：Windows 构建 exit 0；全量单测 207/207（24 suites，exit 0）；Windows 与 WSL Linux 代表格 staged/fused 四臂均 exit 0/passed/帧计数一致/0 drop/0 error；`NexusFlow/` 未修改。全量性能矩阵、长稳、RTSP、TSAN/valgrind、SDL 实机、逐框 golden 为明确未验证项。

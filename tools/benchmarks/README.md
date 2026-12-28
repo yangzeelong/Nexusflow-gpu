@@ -62,6 +62,9 @@ python scripts\pipeline_stats.py compare .tmp\staged\stats.json .tmp\fused\stats
 
 For a comparison across two versions, run the same commands after building
 each checkout separately, then pass both `stats.json` files to `compare`.
+`compare` always prints the table and warnings, and exits non-zero when any
+run is not `passed`, has a non-zero `exit_code`, or when configuration keys
+(including `engine` and `format`) differ across runs.
 
 Defaults: warmup 1.0 s, measure 10.0 s, channels 16, batch 16, pattern steady,
 threads 0, format auto.

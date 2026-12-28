@@ -2,6 +2,7 @@
 
 #include <nexusflow/Logging.hpp>
 #include <nexusflow/PipelineContext.hpp>
+#include <nexusflow_gpu/core/GpuDevice.hpp>
 #include <nexusflow_gpu/core/GpuStream.hpp>
 #include <nexusflow_gpu/inference/InferContext.hpp>
 #include <nexusflow_gpu/ops/CascadeTypes.hpp>
@@ -100,12 +101,19 @@ public:
         if (!stream.IsValid() || stream.NativeHandle() == nullptr) {
             return;
         }
+        // cudaLaunchHostFunc requires the calling thread's current device to
+        // match the device that owns the stream.
+        ScopedDeviceGuard deviceGuard(stream.DeviceId());
         Envelope* envelope = new Envelope(m_state);
         const cudaError_t err = cudaLaunchHostFunc(
             static_cast<cudaStream_t>(stream.NativeHandle()), &StreamCompletionNotifier::OnDone,
             envelope);
         if (err != cudaSuccess) {
             (void)cudaGetLastError();
+            LOG_WARN("GpuModelInferModule: cudaLaunchHostFunc failed on device " +
+                     std::to_string(stream.DeviceId()) + ": " +
+                     std::string(cudaGetErrorString(err)) +
+                     "; falling back to polling wait");
             delete envelope;
         }
 #else

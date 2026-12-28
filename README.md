@@ -66,13 +66,17 @@ cmake --build build --parallel 16
 | `NF_GPU_ENABLE_TENSORRT` | `OFF` | 启用 TensorRT 推理后端（依赖 `NF_GPU_ENABLE_CUDA=ON`） |
 | `NF_GPU_BUILD_TESTS` | `ON` | 构建单元测试 `nexusflow_gpu_tests` |
 | `NF_GPU_BUILD_EXAMPLES` | `ON` | 构建示例程序 |
-| `NF_GPU_BUILD_TOOLS` | `ON` | 构建工具程序（`nexusflow_gpu_nms_benchmark`） |
+| `NF_GPU_BUILD_TOOLS` | `ON` | 构建工具程序（`nexusflow_gpu_pipeline_benchmark`，见 `tools/benchmarks/README.md`） |
 | `NEXUSFLOW_SOURCE_DIR` | `./NexusFlow` | NexusFlow 源码路径（缺省时回退 `find_package(Nexusflow)`） |
 
-`GpuPostprocessModule` 的 `nmsBackend` 配置项支持 `cpu`、`gpu`（默认 `cpu`；配置 `gpu` 后 CUDA 构建下 device tensor 在 GPU 执行，非 CUDA 或非 device buffer 自动回退 CPU）。CPU/GPU NMS 对比可运行：
+`GpuPostprocessModule` 的 `nmsBackend` 配置项支持 `cpu`、`gpu`（默认 `cpu`；配置 `gpu` 后 CUDA 构建下 device tensor 在 GPU 执行，非 CUDA 或非 device buffer 自动回退 CPU）。旧 v0.2.0 的 `nexusflow_gpu_nms_benchmark` 已从 v0.3.0 移除（NMS 数据见 `docs/BENCHMARK.md` 历史记录）；当前可复现基准为 `nexusflow_gpu_pipeline_benchmark`：
 
 ```powershell
-.\build-cuda\tools\Release\nexusflow_gpu_nms_benchmark.exe
+build\tools\Release\nexusflow_gpu_pipeline_benchmark.exe `
+  --mode staged --model yolov8n --task detection `
+  --engine third_party\yolov8n_dynamic_b32.engine `
+  --channels 16 --batch 16 --pattern steady `
+  --warmup-sec 1 --measure-sec 10 --out-dir .tmp\run-staged
 ```
 
 ## TensorRT 推理后端

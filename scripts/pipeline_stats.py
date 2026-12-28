@@ -9,6 +9,10 @@ can compare two or more stats.json files produced by separate builds.
 Examples:
   python scripts/pipeline_stats.py run --mode staged --engine model.engine --out-dir .tmp/run-staged
   python scripts/pipeline_stats.py compare .tmp/a/stats.json .tmp/b/stats.json
+
+The compare command prints the comparison table and warnings, and exits
+non-zero when any run is not passed, has a non-zero exit_code, or when the
+compared configuration (including engine/format) differs across runs.
 """
 from __future__ import annotations
 
@@ -50,6 +54,7 @@ STAT_KEYS = [
     "warmup_sec",
     "measure_sec",
     "engine",
+    "format",
     "status",
     "exit_code",
     "frames_in",
@@ -142,6 +147,7 @@ def build_stats(
         "warmup_sec": args.warmup_sec,
         "measure_sec": args.measure_sec,
         "engine": args.engine,
+        "format": args.format,
         "status": row.get("status", "failed"),
         "exit_code": parse_int(row.get("exit_code"), 1),
         "frames_in": frames_in,
@@ -247,7 +253,18 @@ def load_stats(path: Path) -> Dict[str, Any]:
 
 
 def compare_config_keys() -> List[str]:
-    return ["model", "task", "pattern", "channels", "batch", "threads", "warmup_sec", "measure_sec"]
+    return [
+        "model",
+        "task",
+        "pattern",
+        "channels",
+        "batch",
+        "threads",
+        "warmup_sec",
+        "measure_sec",
+        "engine",
+        "format",
+    ]
 
 
 def cmd_compare(args: argparse.Namespace) -> int:
@@ -298,10 +315,25 @@ def cmd_compare(args: argparse.Namespace) -> int:
     for row in rows:
         print(fmt(row))
 
+    failed = False
+    for name, item in entries:
+        status = str(item.get("status", ""))
+        if status != "passed":
+            failed = True
+            print(f"warning: run '{name}' status is '{status}' (expected 'passed')", file=sys.stderr)
+        exit_code = parse_int(item.get("exit_code"), 1)
+        if exit_code != 0:
+            failed = True
+            print(f"warning: run '{name}' exit_code is {exit_code} (expected 0)", file=sys.stderr)
     for key in compare_config_keys():
         values = [str(item.get(key, "")) for item in stats]
         if len(set(values)) > 1:
+            failed = True
             print(f"warning: config '{key}' differs across runs: {', '.join(values)}", file=sys.stderr)
+    if failed:
+        print("compare: FAILED (non-passed run or config mismatch)", file=sys.stderr)
+        return 1
+    print("compare: OK")
     return 0
 
 
@@ -328,7 +360,10 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--out-dir", default=str(REPO_ROOT / ".tmp" / "pipeline-runs"))
     run.set_defaults(func=cmd_run)
 
-    compare = sub.add_parser("compare", help="compare two or more stats.json files")
+    compare = sub.add_parser(
+        "compare",
+        help="compare two or more stats.json files (non-zero exit on failed run or config mismatch)",
+    )
     compare.add_argument("stats", nargs="+", help="stats.json files or result directories")
     compare.set_defaults(func=cmd_compare)
     return parser

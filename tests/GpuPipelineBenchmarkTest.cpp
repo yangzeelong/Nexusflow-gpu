@@ -218,6 +218,26 @@ TEST(GpuPipelineBenchmarkTest, EnvironmentFallbackAndOutDirPrecedence) {
     EXPECT_EQ("explicit", options.outDir);
 }
 
+TEST(GpuPipelineBenchmarkTest, ThreadsEnvironmentFallbackAndCliOverride) {
+    pb::AbEnv env = FullEnv();
+    env.set("NF_AB_THREADS", "6");
+    std::vector<std::string> args(1, "prog");
+    pb::AbOptions options;
+    std::string error;
+    ASSERT_TRUE(ParseArgs(args, env, options, error)) << error;
+    EXPECT_EQ(6, options.threads);
+
+    std::vector<std::string> overrideArgs = {"prog", "--threads", "3"};
+    ASSERT_TRUE(ParseArgs(overrideArgs, env, options, error)) << error;
+    EXPECT_EQ(3, options.threads);
+
+    pb::AbEnv invalidEnv = FullEnv();
+    invalidEnv.set("NF_AB_THREADS", "many");
+    std::vector<std::string> noArgs(1, "prog");
+    EXPECT_FALSE(ParseArgs(noArgs, invalidEnv, options, error));
+    EXPECT_NE(std::string::npos, error.find("NF_AB_THREADS"));
+}
+
 TEST(GpuPipelineBenchmarkTest, DefaultsWhenNothingIsProvided) {
     pb::AbEnv env;
     std::vector<std::string> args = {

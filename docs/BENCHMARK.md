@@ -145,10 +145,14 @@ $env:PATH = "$PWD\third_party\TensorRT-10.14.1.48\bin;$env:PATH"
 | N=8400 classes=1 maxDet=100 | 100 | 2.3660 | 3.2766 | 3.4913 | 0.68x | OK |
 | N=20000 classes=80 maxDet=300 | 300 | 4.3858 | 1.1468 | 1.1396 | 3.85x | OK |
 
-复现命令：
+历史 v0.2.0 的复现工具 `nexusflow_gpu_nms_benchmark` 已从 v0.3.0 仓库移除（可在 v0.2.0 tag 查看）；当前 v0.3.0 可复现基准命令（`tools/benchmarks/README.md`）：
 
 ```powershell
-.\build-cuda\tools\Release\nexusflow_gpu_nms_benchmark.exe
+build\tools\Release\nexusflow_gpu_pipeline_benchmark.exe `
+  --mode staged --model yolov8n --task detection `
+  --engine third_party\yolov8n_dynamic_b32.engine `
+  --channels 16 --batch 16 --pattern steady `
+  --warmup-sec 1 --measure-sec 10 --out-dir .tmp\run-staged
 ```
 
 - 四组配置结果与 CPU 完全一致，GPU 解码路径语义正确。

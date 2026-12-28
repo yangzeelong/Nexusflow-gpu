@@ -227,12 +227,6 @@ if(NF_GPU_BUILD_TESTS)
     include("${NEXUSFLOW_ROOT_DIR}/cmake/3rdparty/gtest.cmake")
   endif()
   add_subdirectory(tests)
-  if(TARGET nexusflow_gpu_tests)
-    # Task 2 sources live here (without editing tests/CMakeLists.txt).
-    target_sources(nexusflow_gpu_tests PRIVATE
-      "${CMAKE_CURRENT_SOURCE_DIR}/tests/GpuModelEngineContextTest.cpp"
-    )
-  endif()
 endif()
 
 # --- Examples ---

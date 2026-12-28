@@ -20,6 +20,7 @@ set(NF_GPU_TEST_SOURCES
   GpuWave2IntegrationTest.cpp
   GpuWave3M1ModulesTest.cpp
   GpuModelInferModuleTest.cpp
+  GpuModelEngineContextTest.cpp
   GpuModelInferHotSwitchTest.cpp
   GpuModelInferCascadeTest.cpp
   GpuCascadeTypesTest.cpp

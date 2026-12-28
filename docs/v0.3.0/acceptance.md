@@ -19,7 +19,7 @@
 | Task 1/2/3/4/6（历史独立验收） | PASS | 本地历史证据（`.tmp/verify-reports/`） |
 | Task 5（历史独立验收） | PASS WITH CONCERNS（无 must-fix） | 本地历史证据 |
 | Windows 构建（最终代码） | PASS（exit 0） | `.tmp/build-after-cleanup.log` |
-| Windows 全量单测（真实 6 个 fixture env） | **PASS：206 tests / 24 suites，206 passed，0 failed，exit 0** | `.tmp/full-tests-cleanup.log/.xml` |
+| Windows 全量单测（真实 6 个 fixture env） | **PASS：207 tests / 24 suites，207 passed，0 failed，exit 0** | `.tmp/fixer-tests.log/.xml` |
 | Windows 代表格 A/B | **PASS**：staged 22498/22498（10558.565 ms，≈2131 fps）、fused 21058/21058（10557.870 ms，≈1995 fps，为 staged 的 93.6%），exit 0/passed/0 drop/0 error | `.tmp/verify-reports/final/win/{staged,fused}/` |
 | WSL Linux 构建/代表格 A/B | **PASS**：configure/build exit 0；staged 23154/23154（10550.945 ms，≈2195 fps）、fused 18594/18594（10195.736 ms，≈1824 fps，为 staged 的 83.1%），exit 0/passed/0 drop/0 error | `.tmp/verify-reports/final/linux/` |
 | 同线程数资源对照（历史实测） | `--threads 1`：staged ≈1668 fps、fused ≈1915 fps（fused 更快）；`--threads 2/4` 下 staged 共享线程池兼容性异常，不作对照 | 本地历史运行日志 |
@@ -29,7 +29,7 @@
 
 ## 3. 验收判定
 
-- **功能验收：通过（最小闭环口径）**。构建、全量单测、两平台代表格 A/B 均有真实日志、CSV、metrics、`stats.json` 与退出码。
+- **功能验收：通过（最小闭环口径）**。构建、全量单测、两平台代表格 A/B 均有真实日志、`results.csv`、`metrics.json` 与退出码（Windows 另含 `scripts/pipeline_stats.py` 生成的 `stats.json`；Linux 证据目录只含 `results.csv`/`metrics.json`/日志，未生成 `stats.json`）。
 - **全量性能矩阵：未验证**。本次未跑 1152 格及长稳/RTSP/sanitizer/SDL/golden；单窗口数值不作正式性能矩阵结论。
 - 四臂均真实走 TensorRT/GPU 链路并满足 `frames_out == frames_in > 0`、0 drop / 0 GPU error；`staged` 与 `fused` 架构不等价（staged 为 4 模块多线程流水线 + 单路 FIFO batcher，fused 为单 worker per-camera batcher，`numContexts=1`）。
 - **资源控制结论补充**：默认多线程下 staged 因流水线并行吞吐更高；在**相同 worker 线程数**（`--threads 1`）下 fused（≈1915 fps）高于 staged（≈1668 fps），说明 fused 单 worker 的资源开销更低。v0.3.0 资源控制包括 worker 线程数（共享线程池）、`numContexts`、`maxBufferedFramesPerCamera`、`Block/DropOldest`、超时/级联积压上限，以及 GPU 完成事件驱动等待（去掉 Windows 1ms sleep 被 tick 放大的性能塌陷与 idle 空转）。
@@ -47,6 +47,7 @@
 ## 5. 本次最终收尾变更
 
 - `GpuModelInferModule` 等待改为 CUDA host callback + condition variable 事件驱动，修复 Windows `sleep_until(1ms)` 被系统 tick 放大约 15.6ms 导致的 fused 性能塌陷；修复 `ActivePartialDue`/`NextIdleDeadline` idle 忙等。
+- 交叉评审修复：`StreamCompletionNotifier::Arm()` 增加 stream device guard 并在 `cudaLaunchHostFunc` 失败时记录告警；基准驱动补回 `NF_AB_THREADS` 环境变量采集与失败路径真实耗时；`scripts/pipeline_stats.py compare` 校验 engine/format 并在非 passed/配置不一致时返回非零；清理过期文档/旧工具命令引用与根 CMake 临时测试挂载。
 - A/B 臂名统一为 `staged` / `fused`；驱动新增 `--threads N` / `NF_AB_THREADS`。
 - C++ 驱动由 `nexusflow_gpu_ab_benchmark` 改名为 `nexusflow_gpu_pipeline_benchmark`（`tools/benchmarks/pipeline_benchmark.cpp`、`pipeline_benchmark_support.hpp`、`tests/GpuPipelineBenchmarkTest.cpp`），移除 Task7 evidence/nonce/ab_report 契约输出。
 - 从仓库及历史移除：`scripts/validation/**`、`scripts/benchmarks/**`、旧 v0.2.0 RTSP/长稳/热插拔脚本与 C++ 基准（保留在 v0.2.0 tag）、`docs/v0.3.0/validation-plan.md`、`docs/v0.3.0/benchmark-driver.md`。
