@@ -1,11 +1,12 @@
 #ifndef NEXUSFLOW_GPU_MODULES_GPU_POSE_POSTPROCESS_MODULE_HPP
 #define NEXUSFLOW_GPU_MODULES_GPU_POSE_POSTPROCESS_MODULE_HPP
 
+#include <nexusflow_gpu/core/GpuMemoryPool.hpp>
 #include <nexusflow_gpu/modules/GpuModuleBase.hpp>
+#include <nexusflow_gpu/ops/PostprocessOp.hpp>
 #include <nexusflow_gpu/payload/GpuPayload.hpp>
 
-#include <cstddef>
-#include <cstdint>
+#include <memory>
 #include <string>
 
 namespace nexusflow {
@@ -40,14 +41,13 @@ public:
     ErrorCode Configure(const Config& config) override;
 
 protected:
+    ErrorCode OnGpuInit() override;
+    ErrorCode OnGpuDeInit() override;
     void ProcessGpu(Message& inputMessage, GpuStream& stream) override;
 
 private:
-    FramePoses DecodeTensor(const GpuTensor& tensor, GpuStream& stream, const FrameStamp& stamp) const;
-
-    float m_scoreThreshold = 0.25f;
-    float m_nmsIouThreshold = 0.45f;
-    std::size_t m_maxDetections = 100;
+    PostprocessOp m_postprocess;
+    std::unique_ptr<GpuMemoryPool> m_scratchPool;
 
     std::string m_metricPoseItemsTotal;
     std::string m_metricPosesTotal;

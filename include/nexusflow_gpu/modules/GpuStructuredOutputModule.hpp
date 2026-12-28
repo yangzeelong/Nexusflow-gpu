@@ -4,6 +4,8 @@
 #include <nexusflow_gpu/modules/ByteTrackModule.hpp>
 #include <nexusflow_gpu/modules/GpuModuleBase.hpp>
 #include <nexusflow_gpu/modules/GpuModuleSchema.hpp>
+#include <nexusflow_gpu/ops/CascadeTypes.hpp>
+#include <nexusflow_gpu/ops/PostprocessTypes.hpp>
 #include <nexusflow_gpu/payload/GpuPayload.hpp>
 
 #include <atomic>
@@ -20,9 +22,18 @@
 namespace nexusflow {
 namespace gpu {
 
-/// Lossless raw GPU frame metadata/handle + source-space structured detections & track IDs.
+/// Lossless raw GPU frame metadata/handle + source-space structured results.
+///
+/// Legacy DetectionBatch/FrameDetections inputs populate detections/trackIds.
+/// A final DetectionAttrBatch populates detectionAttrs and sets cascade=true;
+/// in that mode detections contains every primary detection without scaling or
+/// ByteTrack filtering (trackIds may contain -1), and detectionAttrs is the
+/// authoritative lossless representation of primary and ROI secondary results.
 struct StructuredFrameResult {
     std::uint32_t routeId = 0;
+    std::uint32_t streamId = 0;
+    std::uint32_t cameraId = 0;
+    std::uint64_t frameId = 0;
     FrameStamp stamp;
     int frameWidth = 0;
     int frameHeight = 0;
@@ -31,13 +42,15 @@ struct StructuredFrameResult {
     FrameRef frameRef;
     std::vector<Detection> detections;
     std::vector<int> trackIds;
+    std::vector<DetectionAttr> detectionAttrs;
+    bool cascade = false;
 
     void ReleaseImageRef() { frameRef.reset(); }
 };
 
 /// Formal M1/v0.2.0 structured output sink (ADR-001 / ADR-002).
 ///
-/// Consumes `DetectionBatch`, `FrameDetections`, and in-band
+/// Consumes `DetectionBatch`, `FrameDetections`, final `DetectionAttrBatch`, and in-band
 /// `GpuRouteControlSignal`, reads original frame geometry and optional lossless
 /// pixels strictly via `FrameRef` (zero FrameCache), runs per-route
 /// `ByteTracker` in model space, maps boxes to source coordinates, emits
@@ -49,6 +62,11 @@ struct StructuredFrameResult {
 ///   `closedEpochs` tombstones (`RouteEpochTracker`).
 /// - On `kRouteRemoved(r, E)`: cleans tracker & counts and persists tombstone.
 /// - Drops late `<= closedEpoch` frames immediately and releases their `FrameRef`.
+/// - Raw/internal cascade results (DetectBatchResult, PoseResult/PoseBatchResult,
+///   ClassifyResult/ClassifyBatchResult) are rejected with an explicit warning;
+///   only final DetectionAttrBatch is a public cascade sink input.
+/// - A sink instance belongs to exactly one pipeline. Same-type pipelines need
+///   separate instances or an explicit business tag outside framework metadata.
 class GpuStructuredOutputModule : public GpuModuleBase {
 public:
     using ResultCallback = std::function<void(const StructuredFrameResult&)>;
@@ -90,6 +108,8 @@ private:
     void ResetRouteState();
     void HandleRouteControl(const GpuRouteControlSignal& ctrl);
     void EmitRouteDetections(std::uint32_t routeId, const FrameDetections& dets);
+    void ProcessCascadeAttrs(const DetectionAttrBatch& attrs);
+    void EmitCascadeFrame(const std::vector<DetectionAttr>& attrs);
     std::string FormatJsonLine(const StructuredFrameResult& result) const;
     bool OpenUdpSocket();
     void CloseUdpSocket();

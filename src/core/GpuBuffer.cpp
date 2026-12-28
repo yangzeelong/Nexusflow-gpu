@@ -153,6 +153,29 @@ std::size_t GpuBuffer::CompletionEventCount() const {
     return m_completionEvents.size();
 }
 
+bool GpuBuffer::RemoveCompletionEvent(const std::shared_ptr<GpuEvent>& event) {
+    if (!event) {
+        return false;
+    }
+    std::lock_guard<std::mutex> lock(m_eventsMutex);
+    for (std::vector<std::shared_ptr<GpuEvent>>::iterator it = m_completionEvents.begin();
+         it != m_completionEvents.end();
+         ++it) {
+        if (it->get() != event.get()) {
+            continue;
+        }
+        // Re-check completion while holding the event-list mutex so a pending
+        // event is never dropped. Once ready, omitting the event from later
+        // destruction/recycling checks is safe because the GPU work is done.
+        if (event->QueryStatus() != GpuEventStatus::kReady) {
+            return false;
+        }
+        m_completionEvents.erase(it);
+        return true;
+    }
+    return false;
+}
+
 bool GpuBuffer::CopyFromHost(const void* src, std::size_t bytes, const GpuStream* stream) {
     if (!IsValid() || src == nullptr || bytes > m_sizeBytes) {
         return false;

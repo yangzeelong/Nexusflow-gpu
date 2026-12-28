@@ -8,11 +8,13 @@ cmake_minimum_required(VERSION 3.15 FATAL_ERROR)
 #        cmake -S . -B build -DNEXUSFLOW_EXTENSIONS=gpu
 #      Reuses the already-defined Nexusflow::nexusflow target.
 
+set(NF_GPU_VERSION 0.3.0)
+
 if(TARGET nexusflow)
   set(_NF_GPU_AS_EXTENSION TRUE)
 else()
   set(_NF_GPU_AS_EXTENSION FALSE)
-  project(NexusflowGpu VERSION 0.2.0 LANGUAGES CXX)
+  project(NexusflowGpu VERSION ${NF_GPU_VERSION} LANGUAGES CXX)
 
   if(CMAKE_VERSION VERSION_GREATER_EQUAL "4.0" AND NOT DEFINED CMAKE_POLICY_VERSION_MINIMUM)
     set(CMAKE_POLICY_VERSION_MINIMUM 3.5 CACHE STRING "Compatibility minimum for vendored projects")
@@ -116,11 +118,17 @@ set(NF_GPU_SOURCES
   src/core/GpuOsd.cpp
   src/core/GpuStream.cpp
   src/inference/InferenceEngineFactory.cpp
+  src/inference/InferContext.cpp
   src/inference/MockInferenceEngine.cpp
+  src/inference/ModelEngine.cpp
   src/inference/TensorRtInferenceEngine.cpp
+  src/ops/PostprocessOp.cpp
+  src/ops/PreprocessOp.cpp
+  src/processing/FrameBatcher.cpp
   src/modules/ByteTrackModule.cpp
   src/modules/GpuBatcherModule.cpp
   src/modules/GpuInferModule.cpp
+  src/modules/GpuModelInferModule.cpp
   src/modules/GpuModuleBase.cpp
   src/modules/GpuModuleSchema.cpp
   src/modules/GpuPosePostprocessModule.cpp
@@ -138,6 +146,7 @@ endif()
 add_library(nexusflow_gpu STATIC ${NF_GPU_SOURCES})
 add_library(Nexusflow::gpu ALIAS nexusflow_gpu)
 
+target_compile_definitions(nexusflow_gpu PUBLIC NF_GPU_VERSION="${NF_GPU_VERSION}")
 target_compile_features(nexusflow_gpu PUBLIC cxx_std_14)
 target_include_directories(nexusflow_gpu
   PUBLIC

@@ -39,7 +39,7 @@ private:
 };
 
 TEST(GpuScaffoldTest, ReportsVersionAndLinksCore) {
-    EXPECT_STREQ("0.1.0", nexusflow::gpu::ExtensionVersion());
+    EXPECT_STREQ(NF_GPU_VERSION, nexusflow::gpu::ExtensionVersion());
     EXPECT_FALSE(nexusflow::gpu::CoreReleaseVersion().empty());
 #if NF_GPU_HAS_CUDA
     EXPECT_TRUE(nexusflow::gpu::HasCudaSupport());

@@ -17,6 +17,10 @@ __global__ void PreprocessKernel(const std::uint8_t* __restrict__ src,
                                  float* __restrict__ dst,
                                  int dstWidth,
                                  int dstHeight,
+                                 int roiX,
+                                 int roiY,
+                                 int roiWidth,
+                                 int roiHeight,
                                  float scale,
                                  float mean0,
                                  float mean1,
@@ -30,13 +34,13 @@ __global__ void PreprocessKernel(const std::uint8_t* __restrict__ src,
         return;
     }
 
-    int sx = (dx * srcWidth) / dstWidth;
-    if (sx >= srcWidth) {
-        sx = srcWidth - 1;
+    int sx = roiX + (dx * roiWidth) / dstWidth;
+    if (sx >= roiX + roiWidth) {
+        sx = roiX + roiWidth - 1;
     }
-    int sy = (dy * srcHeight) / dstHeight;
-    if (sy >= srcHeight) {
-        sy = srcHeight - 1;
+    int sy = roiY + (dy * roiHeight) / dstHeight;
+    if (sy >= roiY + roiHeight) {
+        sy = roiY + roiHeight - 1;
     }
 
     const std::uint8_t* px =
@@ -1137,9 +1141,47 @@ cudaError_t LaunchPreprocess(const std::uint8_t* src,
                              const float mean[3],
                              const float invStd[3],
                              cudaStream_t stream) {
+    return LaunchPreprocessRoi(src,
+                               srcWidth,
+                               srcHeight,
+                               srcPitchBytes,
+                               srcChannels,
+                               swapChannels,
+                               dst,
+                               dstWidth,
+                               dstHeight,
+                               0,
+                               0,
+                               srcWidth,
+                               srcHeight,
+                               scale,
+                               mean,
+                               invStd,
+                               stream);
+}
+
+cudaError_t LaunchPreprocessRoi(const std::uint8_t* src,
+                                int srcWidth,
+                                int srcHeight,
+                                std::size_t srcPitchBytes,
+                                int srcChannels,
+                                bool swapChannels,
+                                float* dst,
+                                int dstWidth,
+                                int dstHeight,
+                                int roiX,
+                                int roiY,
+                                int roiWidth,
+                                int roiHeight,
+                                float scale,
+                                const float mean[3],
+                                const float invStd[3],
+                                cudaStream_t stream) {
     if (src == nullptr || dst == nullptr || mean == nullptr || invStd == nullptr ||
         srcWidth <= 0 || srcHeight <= 0 || dstWidth <= 0 || dstHeight <= 0 ||
-        (srcChannels != 3 && srcChannels != 4)) {
+        (srcChannels != 3 && srcChannels != 4) || roiX < 0 || roiY < 0 ||
+        roiWidth <= 0 || roiHeight <= 0 ||
+        roiWidth > srcWidth - roiX || roiHeight > srcHeight - roiY) {
         return cudaErrorInvalidValue;
     }
 
@@ -1155,6 +1197,10 @@ cudaError_t LaunchPreprocess(const std::uint8_t* src,
                                                  dst,
                                                  dstWidth,
                                                  dstHeight,
+                                                 roiX,
+                                                 roiY,
+                                                 roiWidth,
+                                                 roiHeight,
                                                  scale,
                                                  mean[0],
                                                  mean[1],

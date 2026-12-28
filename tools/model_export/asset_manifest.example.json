@@ -1,0 +1,70 @@
+{
+  "schemaVersion": 1,
+  "environment": {
+    "gpu": "<GPU model, e.g. NVIDIA GeForce RTX 4090>",
+    "cuda": "<CUDA version, e.g. 12.4>",
+    "tensorrt": "<TensorRT version, e.g. 10.0>",
+    "trtexec": "<trtexec version and path>"
+  },
+  "models": [
+    {
+      "name": "tiny-detection",
+      "task": "detection",
+      "onnx": "assets/models/tiny_detection.onnx",
+      "engine": "assets/models/tiny_detection_dynamic.engine",
+      "onnxSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "profileShapes": {"input": ["-1", "3", "640", "640"], "minBatch": 1, "optBatch": 16, "maxBatch": 32},
+      "trtexecCommand": "trtexec --onnx=assets/models/tiny_detection.onnx --saveEngine=assets/models/tiny_detection_dynamic.engine --fp16 --minShapes=images:1x3x640x640 --optShapes=images:16x3x640x640 --maxShapes=images:32x3x640x640"
+    },
+    {
+      "name": "yolov8n-detection",
+      "task": "detection",
+      "onnx": "assets/models/yolov8n_detection.onnx",
+      "engine": "assets/models/yolov8n_detection_dynamic.engine",
+      "onnxSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "profileShapes": {"input": ["-1", "3", "640", "640"], "minBatch": 1, "optBatch": 16, "maxBatch": 32},
+      "trtexecCommand": "trtexec --onnx=assets/models/yolov8n_detection.onnx --saveEngine=assets/models/yolov8n_detection_dynamic.engine --fp16 --minShapes=images:1x3x640x640 --optShapes=images:16x3x640x640 --maxShapes=images:32x3x640x640"
+    },
+    {
+      "name": "yolov8m-detection",
+      "task": "detection",
+      "onnx": "assets/models/yolov8m_detection.onnx",
+      "engine": "assets/models/yolov8m_detection_dynamic.engine",
+      "onnxSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "profileShapes": {"input": ["-1", "3", "640", "640"], "minBatch": 1, "optBatch": 16, "maxBatch": 32},
+      "trtexecCommand": "trtexec --onnx=assets/models/yolov8m_detection.onnx --saveEngine=assets/models/yolov8m_detection_dynamic.engine --fp16 --minShapes=images:1x3x640x640 --optShapes=images:16x3x640x640 --maxShapes=images:32x3x640x640"
+    },
+    {
+      "name": "tiny-pose",
+      "task": "pose",
+      "onnx": "assets/models/tiny_pose.onnx",
+      "engine": "assets/models/tiny_pose_dynamic.engine",
+      "onnxSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "profileShapes": {"input": ["-1", "3", "640", "640"], "minBatch": 1, "optBatch": 16, "maxBatch": 32},
+      "trtexecCommand": "trtexec --onnx=assets/models/tiny_pose.onnx --saveEngine=assets/models/tiny_pose_dynamic.engine --fp16 --minShapes=images:1x3x640x640 --optShapes=images:16x3x640x640 --maxShapes=images:32x3x640x640"
+    },
+    {
+      "name": "yolov8n-pose",
+      "task": "pose",
+      "onnx": "assets/models/yolov8n_pose.onnx",
+      "engine": "assets/models/yolov8n_pose_dynamic.engine",
+      "onnxSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "profileShapes": {"input": ["-1", "3", "640", "640"], "minBatch": 1, "optBatch": 16, "maxBatch": 32},
+      "trtexecCommand": "trtexec --onnx=assets/models/yolov8n_pose.onnx --saveEngine=assets/models/yolov8n_pose_dynamic.engine --fp16 --minShapes=images:1x3x640x640 --optShapes=images:16x3x640x640 --maxShapes=images:32x3x640x640"
+    },
+    {
+      "name": "yolov8m-pose",
+      "task": "pose",
+      "onnx": "assets/models/yolov8m_pose.onnx",
+      "engine": "assets/models/yolov8m_pose_dynamic.engine",
+      "onnxSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "profileShapes": {"input": ["-1", "3", "640", "640"], "minBatch": 1, "optBatch": 16, "maxBatch": 32},
+      "trtexecCommand": "trtexec --onnx=assets/models/yolov8m_pose.onnx --saveEngine=assets/models/yolov8m_pose_dynamic.engine --fp16 --minShapes=images:1x3x640x640 --optShapes=images:16x3x640x640 --maxShapes=images:32x3x640x640"
+    }
+  ],
+  "cases": {
+    "batchSizes": [1, 2, 4, 8, 16, 32],
+    "channels": [1, 16, 64],
+    "patterns": ["steady", "burst"]
+  }
+}

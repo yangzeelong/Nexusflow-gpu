@@ -3,6 +3,7 @@
 
 #include <nexusflow_gpu/core/GpuMemoryPool.hpp>
 #include <nexusflow_gpu/modules/GpuModuleBase.hpp>
+#include <nexusflow_gpu/ops/PostprocessOp.hpp>
 #include <nexusflow_gpu/payload/GpuPayload.hpp>
 
 #include <cstddef>
@@ -61,20 +62,11 @@ protected:
     void ProcessGpu(Message& inputMessage, GpuStream& stream) override;
 
 private:
-    std::vector<FrameDetections> DecodeXyxy6Tensor(const GpuTensor& tensor,
-                                                   GpuStream& stream,
-                                                   const std::vector<FrameStamp>& stamps) const;
-    std::vector<FrameDetections> DecodeYoloV8Tensor(const GpuTensor& tensor,
-                                                    GpuStream& stream,
-                                                    const std::vector<FrameStamp>& stamps) const;
-    std::shared_ptr<GpuBuffer> AcquirePinnedHost(std::size_t bytes) const;
-    bool ShouldUseGpuNms() const;
-
-    std::string m_format = "xyxy6";
-    float m_scoreThreshold = 0.25f;
-    float m_nmsIouThreshold = 0.45f;
-    std::size_t m_maxDetections = 100;
-    std::string m_nmsBackend = "cpu";
+    /// Shared asynchronous operator. The legacy module stays synchronous at its
+    /// own boundary: it submits and immediately harvests so that Process() emits
+    /// exactly one output, while the conversion work is now reusable by the
+    /// fused module.
+    PostprocessOp m_postprocess;
 
     std::unique_ptr<GpuMemoryPool> m_scratchPool;
 

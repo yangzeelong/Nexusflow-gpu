@@ -32,6 +32,121 @@ struct StreamSyncGuard {
     void Dismiss() { active = false; }
 };
 
+std::uint32_t CascadeRouteId(const DetectionAttr& attr) {
+    return attr.streamId != 0 ? attr.streamId : attr.cameraId;
+}
+
+bool SameCascadeFrame(const DetectionAttr& a, const DetectionAttr& b) {
+    if (a.frameId != b.frameId || a.cameraId != b.cameraId || a.streamId != b.streamId ||
+        a.stamp != b.stamp) {
+        return false;
+    }
+    return !a.frameRef || !b.frameRef || a.frameRef.get() == b.frameRef.get();
+}
+
+/// Maps final DetectionAttr geometry directly from complete-source pixels into
+/// the display rectangle. There is no model-input resize on this path: ROI
+/// transforms were already applied exactly once by the cascade producer.
+void AppendCascadeOsd(const std::vector<DetectionAttr>& attrs,
+                      const std::vector<int>& attrTrackIds,
+                      int srcWidth,
+                      int srcHeight,
+                      int dstX,
+                      int dstY,
+                      int drawW,
+                      int drawH,
+                      int labelClipY,
+                      std::vector<OsdRect>& rects,
+                      std::vector<OsdLine>& lines,
+                      std::vector<OsdText>& texts,
+                      std::vector<Detection>& outDetections,
+                      std::vector<int>& outTrackIds,
+                      std::vector<PoseDetection>& outPoses,
+                      std::vector<int>& outPoseTrackIds,
+                      std::vector<DetectionAttr>& outAttrs) {
+    const double sx = static_cast<double>(drawW) / static_cast<double>(std::max(1, srcWidth));
+    const double sy = static_cast<double>(drawH) / static_cast<double>(std::max(1, srcHeight));
+    auto mapBox = [&](BoundingBox box) -> BoundingBox {
+        box.x1 = static_cast<float>(dstX + box.x1 * sx);
+        box.y1 = static_cast<float>(dstY + box.y1 * sy);
+        box.x2 = static_cast<float>(dstX + box.x2 * sx);
+        box.y2 = static_cast<float>(dstY + box.y2 * sy);
+        return box;
+    };
+    auto mapPose = [&](const PoseDetection& input) {
+        PoseDetection pose = input;
+        pose.box = mapBox(pose.box);
+        for (std::size_t k = 0; k < pose.keypoints.size(); ++k) {
+            pose.keypoints[k].x = static_cast<float>(dstX + pose.keypoints[k].x * sx);
+            pose.keypoints[k].y = static_cast<float>(dstY + pose.keypoints[k].y * sy);
+        }
+        return pose;
+    };
+
+    for (std::size_t a = 0; a < attrs.size(); ++a) {
+        const DetectionAttr& attr = attrs[a];
+        const int tid = a < attrTrackIds.size() ? attrTrackIds[a] : -1;
+
+        DetectionAttr retained = attr;
+        retained.ReleaseImageRef();
+        outAttrs.push_back(std::move(retained));
+
+        Detection primary;
+        bool hasPrimaryBox = false;
+        if (attr.hasPrimary) {
+            primary = attr.primary;
+            primary.box = mapBox(primary.box);
+            const std::size_t before = texts.size();
+            AppendDetectionOsd(primary, tid, rects, texts);
+            if (texts.size() > before && texts.back().y < labelClipY) {
+                texts.back().y = labelClipY;
+            }
+            if (primary.box.x2 > primary.box.x1 && primary.box.y2 > primary.box.y1) {
+                hasPrimaryBox = true;
+            }
+            outDetections.push_back(primary);
+            outTrackIds.push_back(tid);
+        }
+        if (!attr.hasSecondary) {
+            continue;
+        }
+        if (attr.kind == DetectionAttrKind::kClassification && hasPrimaryBox) {
+            char label[96];
+            std::snprintf(label, sizeof(label), "attr:%d %.2f", attr.classId,
+                          std::isfinite(attr.score) ? attr.score : 0.0f);
+            OsdText summary;
+            summary.x = static_cast<int>(primary.box.x1);
+            summary.y = std::max(labelClipY, static_cast<int>(primary.box.y1) - 36);
+            summary.utf8Text = label;
+            summary.textColor = OsdColor{255, 255, 255, 255};
+            summary.bgColor = OsdColor{255, 128, 64, 180};
+            summary.drawBg = true;
+            texts.push_back(std::move(summary));
+        } else if (attr.kind == DetectionAttrKind::kPose) {
+            // Preserve the primary track id for all poses attached to it.
+            for (std::size_t p = 0; p < attr.poses.size(); ++p) {
+                PoseDetection pose = mapPose(attr.poses[p]);
+                const std::size_t before = texts.size();
+                AppendPoseOsd(pose, tid, rects, lines, texts);
+                if (texts.size() > before && texts.back().y < labelClipY) {
+                    texts.back().y = labelClipY;
+                }
+                outPoses.push_back(pose);
+                outPoseTrackIds.push_back(tid);
+            }
+        } else if (attr.kind == DetectionAttrKind::kSubDetection) {
+            for (std::size_t s = 0; s < attr.subDetections.size(); ++s) {
+                Detection sub = attr.subDetections[s];
+                sub.box = mapBox(sub.box);
+                AppendDetectionOsd(sub, tid, rects, texts);
+                if (!texts.empty() && texts.back().y < labelClipY) {
+                    texts.back().y = labelClipY;
+                }
+            }
+        }
+    }
+}
+
 }  // namespace
 
 MultiDisplaySink::MultiDisplaySink(std::string name,
@@ -328,10 +443,14 @@ ErrorCode MultiDisplaySink::OnGpuInit() {
             m_pinnedCanvas.reset();
             return ErrorCode::FAILURE;
         }
-        m_routeModelDetections.assign(m_routeCount, std::vector<Detection>());
-        m_routeTrackIds.assign(m_routeCount, std::vector<int>());
-        m_routeSrcWidth.assign(m_routeCount, 0);
-        m_routeSrcHeight.assign(m_routeCount, 0);
+    m_routeModelDetections.assign(m_routeCount, std::vector<Detection>());
+    m_routeTrackIds.assign(m_routeCount, std::vector<int>());
+    m_routeSrcWidth.assign(m_routeCount, 0);
+    m_routeSrcHeight.assign(m_routeCount, 0);
+    m_routeCascadeAttrs.assign(m_routeCount, std::vector<DetectionAttr>());
+    m_routeCascadeTrackIds.assign(m_routeCount, std::vector<int>());
+    m_cascadeSrcWidth.assign(m_routeCount, 0);
+    m_cascadeSrcHeight.assign(m_routeCount, 0);
         m_viewState.store(PackViewState(0, -1), std::memory_order_relaxed);
         m_hasRenderedLayout = false;
         m_lastRenderedPage = 0;
@@ -359,12 +478,32 @@ ErrorCode MultiDisplaySink::OnGpuDeInit() {
     m_routeTrackIds.clear();
     m_routeSrcWidth.clear();
     m_routeSrcHeight.clear();
+    m_routeCascadeAttrs.clear();
+    m_routeCascadeTrackIds.clear();
+    m_cascadeSrcWidth.clear();
+    m_cascadeSrcHeight.clear();
     return ErrorCode::SUCCESS;
 }
 
 void MultiDisplaySink::ProcessGpu(Message& inputMessage, GpuStream& stream) {
+    if (const auto* attrs = inputMessage.BorrowPtr<DetectionAttrBatch>()) {
+        ProcessCascadeAttrs(*attrs, stream);
+        return;
+    }
     const auto* batch = inputMessage.BorrowPtr<DetectionBatch>();
     if (batch == nullptr) {
+        if (inputMessage.HasType<DetectBatchResult>()) {
+            LOG_WARN("MultiDisplaySink '{}': internal DetectBatchResult is not a public sink input; "
+                     "got {}",
+                     GetModuleName(), inputMessage.ToString());
+            return;
+        }
+        if (inputMessage.HasType<PoseResult>() || inputMessage.HasType<PoseBatchResult>() ||
+            inputMessage.HasType<ClassifyResult>() || inputMessage.HasType<ClassifyBatchResult>()) {
+            LOG_WARN("MultiDisplaySink '{}': raw cascade payload is not a public sink input; got {}",
+                     GetModuleName(), inputMessage.ToString());
+            return;
+        }
         LOG_WARN("MultiDisplaySink '{}': expected DetectionBatch, got {}",
                  GetModuleName(), inputMessage.ToString());
         return;
@@ -374,6 +513,465 @@ void MultiDisplaySink::ProcessGpu(Message& inputMessage, GpuStream& stream) {
         ProcessComposite(*batch, stream);
     } else {
         ProcessPerRoute(*batch, stream);
+    }
+}
+
+void MultiDisplaySink::ProcessCascadeAttrs(const DetectionAttrBatch& attrs, GpuStream& stream) {
+    if (attrs.empty()) {
+        return;
+    }
+    if (m_compositeSlot) {
+        ProcessCascadeComposite(attrs, stream);
+    } else {
+        ProcessCascadePerRoute(attrs, stream);
+    }
+}
+
+void MultiDisplaySink::ProcessCascadeComposite(const DetectionAttrBatch& attrs, GpuStream& stream) {
+    if (!m_cleanCanvas || !m_osdCanvas || !m_pinnedCanvas || !m_osdRenderer.IsInitialized()) {
+        LOG_ERROR("MultiDisplaySink '{}': GPU tiling/OSD canvas not initialized", GetModuleName());
+        return;
+    }
+    auto ctx = GetContext();
+    const std::size_t routeCount = m_routeCount;
+    const std::uint64_t viewState = m_viewState.load(std::memory_order_acquire);
+    int currentPage = UnpackPage(viewState);
+    if (currentPage < 0 || currentPage >= m_totalPages) {
+        currentPage = 0;
+    }
+    const int rawFocusedRoute = UnpackFocusedRoute(viewState);
+    const bool focusMode =
+        (rawFocusedRoute >= 0 && static_cast<std::size_t>(rawFocusedRoute) < routeCount);
+    const int effectiveFocusedRoute = focusMode ? rawFocusedRoute : -1;
+    const std::size_t pageStart = static_cast<std::size_t>(currentPage) * m_pageSize;
+    const std::size_t pageEnd = std::min(routeCount, pageStart + m_pageSize);
+
+    std::vector<std::shared_ptr<GpuBuffer>> inFlightBuffers;
+    StreamSyncGuard syncGuard{stream, false};
+    const bool layoutChanged =
+        !m_hasRenderedLayout || currentPage != m_lastRenderedPage ||
+        effectiveFocusedRoute != m_lastRenderedFocusedRoute;
+    if (layoutChanged) {
+        if (!ClearBufferZero(*m_cleanCanvas, stream)) {
+            LOG_ERROR("MultiDisplaySink '{}': failed to clear GPU canvas on layout change",
+                      GetModuleName());
+            return;
+        }
+        m_hasRenderedLayout = true;
+        m_lastRenderedPage = currentPage;
+        m_lastRenderedFocusedRoute = effectiveFocusedRoute;
+        syncGuard.Activate();
+    }
+
+    auto computeLetterboxRect = [](int srcW, int srcH, int cellX, int cellY, int cellW, int cellH,
+                                   int& dstX, int& dstY, int& drawW, int& drawH) {
+        if (srcW <= 0 || srcH <= 0) {
+            dstX = cellX;
+            dstY = cellY;
+            drawW = cellW;
+            drawH = cellH;
+            return;
+        }
+        const double scale = std::min(static_cast<double>(cellW) / static_cast<double>(srcW),
+                                      static_cast<double>(cellH) / static_cast<double>(srcH));
+        drawW = std::max(1, std::min(cellW, static_cast<int>(std::lround(srcW * scale))));
+        drawH = std::max(1, std::min(cellH, static_cast<int>(std::lround(srcH * scale))));
+        dstX = cellX + (cellW - drawW) / 2;
+        dstY = cellY + (cellH - drawH) / 2;
+    };
+
+    std::vector<std::uint32_t> processedRoutes;
+    for (std::size_t first = 0; first < attrs.size();) {
+        std::size_t last = first + 1u;
+        while (last < attrs.size() && SameCascadeFrame(attrs[first], attrs[last])) {
+            ++last;
+        }
+        const std::uint32_t routeId = CascadeRouteId(attrs[first]);
+        if (routeId >= routeCount) {
+            LOG_WARN("MultiDisplaySink '{}': dropping cascade group for unknown route {} ({} routes)",
+                     GetModuleName(), routeId, routeCount);
+            first = last;
+            continue;
+        }
+        const FrameRef ref = FirstValidCascadeFrameRef(attrs, first, last);
+        const int srcW = (ref && ref->width > 0) ? ref->width : attrs[first].transform.srcWidth;
+        const int srcH = (ref && ref->height > 0) ? ref->height : attrs[first].transform.srcHeight;
+        if (srcW > 0 && srcH > 0) {
+            m_cascadeSrcWidth[routeId] = srcW;
+            m_cascadeSrcHeight[routeId] = srcH;
+            m_routeSrcWidth[routeId] = srcW;
+            m_routeSrcHeight[routeId] = srcH;
+        }
+
+        std::vector<Detection> primaries;
+        std::vector<int> attrTrackIds;
+        primaries.reserve(last - first);
+        for (std::size_t a = first; a < last; ++a) {
+            if (attrs[a].hasPrimary) {
+                primaries.push_back(attrs[a].primary);
+            }
+        }
+        const std::vector<int> primaryTrackIds = m_trackers[routeId].Update(primaries);
+        attrTrackIds.assign(last - first, -1);
+        std::size_t primaryIndex = 0;
+        for (std::size_t a = first; a < last; ++a) {
+            if (attrs[a].hasPrimary) {
+                attrTrackIds[a - first] =
+                    primaryIndex < primaryTrackIds.size() ? primaryTrackIds[primaryIndex] : -1;
+                ++primaryIndex;
+            }
+        }
+        m_routeModelDetections[routeId].clear();
+        m_routeTrackIds[routeId].clear();
+        m_routeCascadeAttrs[routeId].assign(attrs.begin() + static_cast<std::ptrdiff_t>(first),
+                                           attrs.begin() + static_cast<std::ptrdiff_t>(last));
+        m_routeCascadeTrackIds[routeId] = std::move(attrTrackIds);
+        for (DetectionAttr& attr : m_routeCascadeAttrs[routeId]) {
+            attr.ReleaseImageRef();
+        }
+
+        const bool visible = focusMode
+                                 ? (static_cast<int>(routeId) == effectiveFocusedRoute)
+                                 : (routeId >= pageStart && routeId < pageEnd);
+        if (!visible) {
+            processedRoutes.push_back(routeId);
+            first = last;
+            continue;
+        }
+        if (!ref || !ref->IsValid() || ref->width <= 0 || ref->height <= 0) {
+            if (ctx) {
+                ctx->GetMetrics().IncrementCounter(m_metricCacheMissTotal, 1);
+            }
+            if (!m_missingFrameReported[routeId]) {
+                m_missingFrameReported[routeId] = true;
+                LOG_WARN("MultiDisplaySink '{}': missing or invalid FrameRef for cascade frame {} on route {}",
+                         GetModuleName(), attrs[first].frameId, routeId);
+            }
+            first = last;
+            continue;
+        }
+        GpuFrame frame;
+        frame.buffer = ref->buffer;
+        frame.readyEvent = ref->readyEvent;
+        frame.stamp = ref->stamp;
+        frame.frameRef = ref;
+        frame.frameId = ref->stamp.key.frameIndex;
+        frame.ptsUs = ref->stamp.ptsUs;
+        frame.streamId = ref->stamp.key.sourceId;
+        frame.width = ref->width;
+        frame.height = ref->height;
+        frame.pitch = ref->pitch;
+        frame.format = ref->format;
+        const int width = frame.width;
+        const int height = frame.height;
+        const std::size_t minRowBytes = static_cast<std::size_t>(width) * 3u;
+        const std::size_t pitchBytes =
+            frame.pitch > 0 ? static_cast<std::size_t>(frame.pitch) : minRowBytes;
+        if (frame.pitch < 0 || pitchBytes < minRowBytes ||
+            static_cast<std::size_t>(height) > std::numeric_limits<std::size_t>::max() / pitchBytes) {
+            LOG_WARN("MultiDisplaySink '{}': invalid geometry for cascade frame {} on route {}",
+                     GetModuleName(), frame.frameId, routeId);
+            first = last;
+            continue;
+        }
+        const std::size_t rawBytes = pitchBytes * static_cast<std::size_t>(height);
+        if (frame.buffer->SizeBytes() < rawBytes) {
+            LOG_WARN("MultiDisplaySink '{}': buffer too small for cascade frame {} on route {}",
+                     GetModuleName(), frame.frameId, routeId);
+            first = last;
+            continue;
+        }
+        int cellX = 0;
+        int cellY = 0;
+        int cellW = m_canvasWidth;
+        int cellH = m_canvasHeight;
+        if (!focusMode) {
+            const std::size_t slot = static_cast<std::size_t>(routeId) - pageStart;
+            cellX = static_cast<int>(slot % static_cast<std::size_t>(m_gridCols)) * m_tileWidth;
+            cellY = static_cast<int>(slot / static_cast<std::size_t>(m_gridCols)) * m_tileHeight;
+            cellW = m_tileWidth;
+            cellH = m_tileHeight;
+        }
+        int dstX = cellX;
+        int dstY = cellY;
+        int drawW = cellW;
+        int drawH = cellH;
+        computeLetterboxRect(width, height, cellX, cellY, cellW, cellH, dstX, dstY, drawW, drawH);
+        WaitInputReady(frame.readyEvent);
+        if (!ResizeBlitBgr24(*frame.buffer, width, height, pitchBytes, *m_cleanCanvas,
+                             m_canvasWidth, m_canvasHeight, m_canvasPitch, dstX, dstY, drawW,
+                             drawH, stream)) {
+            LOG_ERROR("MultiDisplaySink '{}': ResizeBlitBgr24 failed for cascade frame {} on route {}",
+                      GetModuleName(), frame.frameId, routeId);
+            first = last;
+            continue;
+        }
+        inFlightBuffers.push_back(std::move(frame.buffer));
+        syncGuard.Activate();
+        processedRoutes.push_back(routeId);
+        first = last;
+    }
+
+    if (processedRoutes.empty() && !layoutChanged) {
+        return;
+    }
+
+    std::vector<OsdRect> osdRects;
+    std::vector<OsdLine> osdLines;
+    std::vector<OsdText> osdTexts;
+    std::vector<Detection> visibleDets;
+    std::vector<int> visibleTrackIds;
+    std::vector<PoseDetection> visiblePoses;
+    std::vector<int> visiblePoseTrackIds;
+    std::vector<DetectionAttr> visibleAttrs;
+    auto appendRoute = [&](std::size_t r, int cellX, int cellY, int cellW, int cellH) {
+        int dstX = cellX;
+        int dstY = cellY;
+        int drawW = cellW;
+        int drawH = cellH;
+        computeLetterboxRect(m_cascadeSrcWidth[r], m_cascadeSrcHeight[r], cellX, cellY, cellW,
+                             cellH, dstX, dstY, drawW, drawH);
+        AppendCascadeOsd(m_routeCascadeAttrs[r], m_routeCascadeTrackIds[r], m_cascadeSrcWidth[r],
+                         m_cascadeSrcHeight[r], dstX, dstY, drawW, drawH, cellY, osdRects, osdLines,
+                         osdTexts, visibleDets, visibleTrackIds, visiblePoses, visiblePoseTrackIds,
+                         visibleAttrs);
+    };
+    if (focusMode) {
+        const std::size_t r = static_cast<std::size_t>(effectiveFocusedRoute);
+        appendRoute(r, 0, 0, m_canvasWidth, m_canvasHeight);
+    } else {
+        for (std::size_t r = pageStart; r < pageEnd; ++r) {
+            const std::size_t slot = r - pageStart;
+            const int col = static_cast<int>(slot % static_cast<std::size_t>(m_gridCols));
+            const int row = static_cast<int>(slot / static_cast<std::size_t>(m_gridCols));
+            appendRoute(r, col * m_tileWidth, row * m_tileHeight, m_tileWidth, m_tileHeight);
+        }
+    }
+
+    if (!m_osdCanvas->CopyFrom(*m_cleanCanvas, &stream) ||
+        !m_osdRenderer.Render(*m_osdCanvas, m_canvasWidth, m_canvasHeight, m_canvasPitch,
+                              osdRects, osdLines, osdTexts, stream) ||
+        !m_osdCanvas->CopyToHost(m_pinnedCanvas->Data(), m_canvasBytes, &stream)) {
+        LOG_ERROR("MultiDisplaySink '{}': cascade GPU OSD pass failed", GetModuleName());
+        return;
+    }
+    if (!stream.Synchronize()) {
+        LOG_ERROR("MultiDisplaySink '{}': cascade stream synchronization failed", GetModuleName());
+        return;
+    }
+    syncGuard.Dismiss();
+
+    for (std::uint32_t routeId : processedRoutes) {
+        m_routeFrameCounts[routeId]->fetch_add(1, std::memory_order_relaxed);
+        m_totalDisplayedFrames.fetch_add(1, std::memory_order_relaxed);
+    }
+    if (ctx) {
+        ctx->GetMetrics().IncrementCounter(m_metricDisplayedTotal,
+                                           static_cast<std::uint64_t>(processedRoutes.size()));
+    }
+    DisplayFrame out;
+    out.frameId = ++m_compositeFrameId;
+    out.width = m_canvasWidth;
+    out.height = m_canvasHeight;
+    out.rgb.resize(m_canvasBytes);
+    std::memcpy(out.rgb.data(), m_pinnedCanvas->Data(), m_canvasBytes);
+    out.detections = std::move(visibleDets);
+    out.trackIds = std::move(visibleTrackIds);
+    out.poses = std::move(visiblePoses);
+    out.poseTrackIds = std::move(visiblePoseTrackIds);
+    out.detectionAttrs = std::move(visibleAttrs);
+    m_compositeSlot->Publish(std::move(out));
+}
+
+void MultiDisplaySink::ProcessCascadePerRoute(const DetectionAttrBatch& attrs, GpuStream& stream) {
+    struct Pending {
+        std::uint32_t routeId = 0;
+        std::vector<DetectionAttr> attrs;
+        std::shared_ptr<GpuBuffer> device;
+        std::shared_ptr<GpuBuffer> pinned;
+        std::size_t rawBytes = 0;
+        int width = 0;
+        int height = 0;
+        std::size_t pitchBytes = 0;
+    };
+    auto ctx = GetContext();
+    std::vector<Pending> pending;
+    StreamSyncGuard syncGuard{stream, false};
+    for (std::size_t first = 0; first < attrs.size();) {
+        std::size_t last = first + 1u;
+        while (last < attrs.size() && SameCascadeFrame(attrs[first], attrs[last])) {
+            ++last;
+        }
+        const std::uint32_t routeId = CascadeRouteId(attrs[first]);
+        if (routeId >= m_slots.size()) {
+            LOG_WARN("MultiDisplaySink '{}': dropping cascade group for unknown route {} ({} routes)",
+                     GetModuleName(), routeId, m_slots.size());
+            first = last;
+            continue;
+        }
+        const FrameRef ref = FirstValidCascadeFrameRef(attrs, first, last);
+        if (!ref || !ref->IsValid() || ref->width <= 0 || ref->height <= 0) {
+            if (ctx) {
+                ctx->GetMetrics().IncrementCounter(m_metricCacheMissTotal, 1);
+            }
+            if (!m_missingFrameReported[routeId]) {
+                m_missingFrameReported[routeId] = true;
+                LOG_WARN("MultiDisplaySink '{}': missing or invalid FrameRef for cascade frame {} on route {}",
+                         GetModuleName(), attrs[first].frameId, routeId);
+            }
+            first = last;
+            continue;
+        }
+        GpuFrame frame;
+        frame.buffer = ref->buffer;
+        frame.readyEvent = ref->readyEvent;
+        frame.stamp = ref->stamp;
+        frame.frameRef = ref;
+        frame.frameId = ref->stamp.key.frameIndex;
+        frame.ptsUs = ref->stamp.ptsUs;
+        frame.streamId = ref->stamp.key.sourceId;
+        frame.width = ref->width;
+        frame.height = ref->height;
+        frame.pitch = ref->pitch;
+        frame.format = ref->format;
+        const int width = frame.width;
+        const int height = frame.height;
+        const std::size_t minRowBytes = static_cast<std::size_t>(width) * 3u;
+        const std::size_t pitchBytes =
+            frame.pitch > 0 ? static_cast<std::size_t>(frame.pitch) : minRowBytes;
+        if (frame.pitch < 0 || pitchBytes < minRowBytes ||
+            static_cast<std::size_t>(height) > std::numeric_limits<std::size_t>::max() / pitchBytes) {
+            LOG_WARN("MultiDisplaySink '{}': invalid geometry for cascade frame {} on route {}",
+                     GetModuleName(), frame.frameId, routeId);
+            first = last;
+            continue;
+        }
+        const std::size_t rawBytes = pitchBytes * static_cast<std::size_t>(height);
+        if (frame.buffer->SizeBytes() < rawBytes) {
+            LOG_WARN("MultiDisplaySink '{}': buffer too small for cascade frame {} on route {}",
+                     GetModuleName(), frame.frameId, routeId);
+            first = last;
+            continue;
+        }
+        auto pinned = GpuBuffer::Allocate(rawBytes, GetDeviceId(), MemoryType::kPinnedHost);
+        if (!pinned || !pinned->IsValid()) {
+            LOG_ERROR("MultiDisplaySink '{}': failed to allocate pinned host memory on route {}",
+                      GetModuleName(), routeId);
+            first = last;
+            continue;
+        }
+        WaitInputReady(frame.readyEvent);
+        if (!frame.buffer->CopyToHost(pinned->Data(), rawBytes, &stream)) {
+            LOG_ERROR("MultiDisplaySink '{}': failed to download cascade frame {} on route {}",
+                      GetModuleName(), frame.frameId, routeId);
+            first = last;
+            continue;
+        }
+        Pending work;
+        work.routeId = routeId;
+        work.attrs.assign(attrs.begin() + static_cast<std::ptrdiff_t>(first),
+                          attrs.begin() + static_cast<std::ptrdiff_t>(last));
+        work.device = std::move(frame.buffer);
+        work.pinned = std::move(pinned);
+        work.rawBytes = rawBytes;
+        work.width = width;
+        work.height = height;
+        work.pitchBytes = pitchBytes;
+        pending.push_back(std::move(work));
+        syncGuard.Activate();
+        first = last;
+    }
+    if (pending.empty()) {
+        return;
+    }
+    if (!stream.Synchronize()) {
+        LOG_ERROR("MultiDisplaySink '{}': cascade stream synchronization failed", GetModuleName());
+        return;
+    }
+    syncGuard.Dismiss();
+    for (Pending& work : pending) {
+        PublishCascadeRoute(work.routeId, work.attrs,
+                            static_cast<const std::uint8_t*>(work.pinned->Data()), work.rawBytes,
+                            work.width, work.height, work.pitchBytes);
+    }
+}
+
+void MultiDisplaySink::PublishCascadeRoute(std::uint32_t routeId,
+                                           const std::vector<DetectionAttr>& attrs,
+                                           const std::uint8_t* raw,
+                                           std::size_t rawBytes,
+                                           int width,
+                                           int height,
+                                           std::size_t pitchBytes) {
+    if (raw == nullptr || width <= 0 || height <= 0) {
+        return;
+    }
+    const std::size_t rowBytes = static_cast<std::size_t>(width) * 3u;
+    const std::size_t dibStride = (rowBytes + 3u) & ~static_cast<std::size_t>(3u);
+    if (static_cast<std::size_t>(width) > (std::numeric_limits<std::size_t>::max() - 3u) / 3u ||
+        pitchBytes < rowBytes || rawBytes < pitchBytes * static_cast<std::size_t>(height) ||
+        static_cast<std::size_t>(height) > std::numeric_limits<std::size_t>::max() / dibStride) {
+        LOG_WARN("MultiDisplaySink '{}': invalid downloaded cascade frame bounds", GetModuleName());
+        return;
+    }
+    DisplayFrame out;
+    out.width = width;
+    out.height = height;
+    if (!attrs.empty()) {
+        out.frameId = attrs.front().frameId;
+    }
+    const std::size_t dstBytes = dibStride * static_cast<std::size_t>(height);
+    out.rgb.assign(dstBytes, 0);
+    for (int y = 0; y < height; ++y) {
+        std::memcpy(out.rgb.data() + static_cast<std::size_t>(y) * dibStride,
+                    raw + static_cast<std::size_t>(y) * pitchBytes, rowBytes);
+    }
+
+    std::vector<Detection> primaries;
+    for (std::size_t a = 0; a < attrs.size(); ++a) {
+        if (attrs[a].hasPrimary) {
+            primaries.push_back(attrs[a].primary);
+        }
+    }
+    const std::vector<int> primaryTrackIds = m_trackers[routeId].Update(primaries);
+    std::vector<int> attrTrackIds(attrs.size(), -1);
+    std::size_t primaryIndex = 0;
+    for (std::size_t a = 0; a < attrs.size(); ++a) {
+        if (attrs[a].hasPrimary) {
+            attrTrackIds[a] =
+                primaryIndex < primaryTrackIds.size() ? primaryTrackIds[primaryIndex] : -1;
+            ++primaryIndex;
+        }
+    }
+    std::vector<OsdRect> osdRects;
+    std::vector<OsdLine> osdLines;
+    std::vector<OsdText> osdTexts;
+    char badge[32];
+    std::snprintf(badge, sizeof(badge), "CH %02u", routeId);
+    OsdText badgeText;
+    badgeText.x = 6;
+    badgeText.y = 4;
+    badgeText.utf8Text = badge;
+    badgeText.textColor = OsdColor{255, 255, 255, 255};
+    badgeText.bgColor = OsdColor{20, 20, 20, 180};
+    badgeText.drawBg = true;
+    osdTexts.push_back(std::move(badgeText));
+    AppendCascadeOsd(attrs, attrTrackIds, width, height, 0, 0, width, height, 0, osdRects, osdLines,
+                     osdTexts, out.detections, out.trackIds, out.poses, out.poseTrackIds,
+                     out.detectionAttrs);
+    if (m_osdRenderer.IsInitialized() && !out.rgb.empty()) {
+        auto wrapped = GpuBuffer::WrapExternal(
+            out.rgb.data(), dstBytes, GetDeviceId(), MemoryType::kPinnedHost, [](void*) {});
+        if (wrapped) {
+            m_osdRenderer.Render(*wrapped, width, height, dibStride, osdRects, osdLines, osdTexts,
+                                 GetStream());
+        }
+    }
+    m_slots[routeId]->Publish(std::move(out));
+    m_routeFrameCounts[routeId]->fetch_add(1, std::memory_order_relaxed);
+    m_totalDisplayedFrames.fetch_add(1, std::memory_order_relaxed);
+    if (auto ctx = GetContext()) {
+        ctx->GetMetrics().IncrementCounter(m_metricDisplayedTotal, 1);
     }
 }
 
@@ -445,6 +1043,8 @@ void MultiDisplaySink::ProcessComposite(const DetectionBatch& batch, GpuStream& 
         const std::vector<int> trackIds = m_trackers[routeId].Update(dets.detections);
         auto& cachedModelDets = m_routeModelDetections[routeId];
         auto& cachedTrackIds = m_routeTrackIds[routeId];
+        m_routeCascadeAttrs[routeId].clear();
+        m_routeCascadeTrackIds[routeId].clear();
         cachedModelDets.clear();
         cachedTrackIds.clear();
         cachedModelDets.reserve(dets.detections.size());
@@ -617,20 +1217,43 @@ void MultiDisplaySink::ProcessComposite(const DetectionBatch& batch, GpuStream& 
     std::vector<OsdText> osdTexts;
     std::vector<Detection> visibleDets;
     std::vector<int> visibleTrackIds;
+    std::vector<PoseDetection> visiblePoses;
+    std::vector<int> visiblePoseTrackIds;
+    std::vector<DetectionAttr> visibleAttrs;
 
     auto appendMappedRouteDetections = [&](std::size_t r,
                                            int cellX, int cellY, int cellW, int cellH) {
         const auto& modelDets = m_routeModelDetections[r];
         const auto& trackIds = m_routeTrackIds[r];
-        if (modelDets.empty()) {
-            return;
-        }
         int dstX = cellX;
         int dstY = cellY;
         int drawW = cellW;
         int drawH = cellH;
         computeLetterboxRect(
             m_routeSrcWidth[r], m_routeSrcHeight[r], cellX, cellY, cellW, cellH, dstX, dstY, drawW, drawH);
+        if (!m_routeCascadeAttrs[r].empty()) {
+            AppendCascadeOsd(m_routeCascadeAttrs[r],
+                             m_routeCascadeTrackIds[r],
+                             m_cascadeSrcWidth[r],
+                             m_cascadeSrcHeight[r],
+                             dstX,
+                             dstY,
+                             drawW,
+                             drawH,
+                             cellY,
+                             osdRects,
+                             osdLines,
+                             osdTexts,
+                             visibleDets,
+                             visibleTrackIds,
+                             visiblePoses,
+                             visiblePoseTrackIds,
+                             visibleAttrs);
+            return;
+        }
+        if (modelDets.empty()) {
+            return;
+        }
         const double scaleX = static_cast<double>(drawW) / static_cast<double>(m_modelWidth);
         const double scaleY = static_cast<double>(drawH) / static_cast<double>(m_modelHeight);
 
@@ -764,6 +1387,9 @@ void MultiDisplaySink::ProcessComposite(const DetectionBatch& batch, GpuStream& 
     std::memcpy(out.rgb.data(), m_pinnedCanvas->Data(), m_canvasBytes);
     out.detections = std::move(visibleDets);
     out.trackIds = std::move(visibleTrackIds);
+    out.poses = std::move(visiblePoses);
+    out.poseTrackIds = std::move(visiblePoseTrackIds);
+    out.detectionAttrs = std::move(visibleAttrs);
 
     m_compositeSlot->Publish(std::move(out));
 }

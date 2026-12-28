@@ -62,6 +62,23 @@ struct StreamSyncGuard {
     void Dismiss() { active = false; }
 };
 
+bool SameCascadeFrame(const DetectionAttr& a, const DetectionAttr& b) {
+    if (a.frameId != b.frameId || a.cameraId != b.cameraId || a.streamId != b.streamId ||
+        a.stamp != b.stamp) {
+        return false;
+    }
+    return !a.frameRef || !b.frameRef || a.frameRef.get() == b.frameRef.get();
+}
+
+FrameRef FirstValidCascadeRef(const std::vector<DetectionAttr>& attrs) {
+    for (std::size_t i = 0; i < attrs.size(); ++i) {
+        if (attrs[i].frameRef && attrs[i].frameRef->IsValid()) {
+            return attrs[i].frameRef;
+        }
+    }
+    return attrs.empty() ? FrameRef() : attrs.front().frameRef;
+}
+
 } // namespace
 
 GpuTilingOsdModule::GpuTilingOsdModule(std::string name, int defaultDeviceId)
@@ -291,6 +308,9 @@ ErrorCode GpuTilingOsdModule::OnGpuDeInit() {
     m_osdRenderer.Reset();
     m_cleanCanvas.reset();
     m_outputPool.reset();
+    for (std::size_t s = 0; s < m_slots.size(); ++s) {
+        m_slots[s].cascadeAttrs.clear();
+    }
     m_slots.clear();
     m_routeToSlot.clear();
     m_epochTracker.Reset();
@@ -350,6 +370,10 @@ std::size_t GpuTilingOsdModule::AllocateOrResetSlot(std::uint32_t routeId,
     slot.tracker.Reset();
     slot.modelDetections.clear();
     slot.trackIds.clear();
+    slot.cascadeAttrs.clear();
+    slot.cascadeMode = false;
+    slot.sourceWidth = 0;
+    slot.sourceHeight = 0;
     slot.hasCanvasTile = false;
     slot.occupied = true;
     slot.routeId = routeId;
@@ -387,6 +411,10 @@ void GpuTilingOsdModule::HandleRouteControl(const GpuRouteControlSignal& ctrl, G
                     slot.tracker.Reset();
                     slot.modelDetections.clear();
                     slot.trackIds.clear();
+                    slot.cascadeAttrs.clear();
+                    slot.cascadeMode = false;
+                    slot.sourceWidth = 0;
+                    slot.sourceHeight = 0;
                     slot.hasCanvasTile = false;
                     slot.occupied = false;
                     slot.routeEpoch = 0u;
@@ -432,11 +460,62 @@ void GpuTilingOsdModule::ProcessGpu(Message& inputMessage, GpuStream& stream) {
         RenderBatch(wrapped, stream);
         return;
     }
-    LOG_WARN("GpuTilingOsdModule '{}': expected DetectionBatch or FrameDetections, got {}",
+    if (const auto* attrs = inputMessage.BorrowPtr<DetectionAttrBatch>()) {
+        if (attrs->empty()) {
+            return;
+        }
+        DetectionBatch wrapped;
+        std::vector<std::vector<DetectionAttr>> groups;
+        std::size_t start = 0;
+        while (start < attrs->size()) {
+            std::size_t end = start + 1u;
+            while (end < attrs->size() && SameCascadeFrame((*attrs)[start], (*attrs)[end])) {
+                ++end;
+            }
+            std::vector<DetectionAttr> group(
+                attrs->begin() + static_cast<std::ptrdiff_t>(start),
+                attrs->begin() + static_cast<std::ptrdiff_t>(end));
+            const std::uint32_t routeId =
+                group.front().streamId != 0 ? group.front().streamId : group.front().cameraId;
+            FrameDetections frame;
+            frame.frameId = group.front().frameId;
+            frame.streamId = routeId;
+            frame.stamp = group.front().stamp;
+            frame.frameRef = FirstValidCascadeRef(group);
+            for (std::size_t i = 0; i < group.size(); ++i) {
+                if (group[i].hasPrimary) {
+                    frame.detections.push_back(group[i].primary);
+                }
+            }
+            wrapped.items.push_back(std::move(frame));
+            wrapped.routeIds.push_back(routeId);
+            groups.push_back(std::move(group));
+            start = end;
+        }
+        RenderBatch(wrapped, stream, &groups);
+        return;
+    }
+    if (inputMessage.HasType<DetectBatchResult>()) {
+        LOG_WARN("GpuTilingOsdModule '{}': internal DetectBatchResult is not a public sink input; "
+                 "connect the final DetectionAttrBatch (got {})",
+                 GetModuleName(), inputMessage.ToString());
+        return;
+    }
+    if (inputMessage.HasType<PoseResult>() || inputMessage.HasType<PoseBatchResult>() ||
+        inputMessage.HasType<ClassifyResult>() || inputMessage.HasType<ClassifyBatchResult>()) {
+        LOG_WARN("GpuTilingOsdModule '{}': raw cascade payload is not a public sink input; "
+                 "connect the final DetectionAttrBatch (got {})",
+                 GetModuleName(), inputMessage.ToString());
+        return;
+    }
+    LOG_WARN("GpuTilingOsdModule '{}': expected DetectionBatch, FrameDetections or DetectionAttrBatch, got {}",
              GetModuleName(), inputMessage.ToString());
 }
 
-void GpuTilingOsdModule::RenderBatch(const DetectionBatch& batch, GpuStream& stream) {
+void GpuTilingOsdModule::RenderBatch(
+    const DetectionBatch& batch,
+    GpuStream& stream,
+    const std::vector<std::vector<DetectionAttr>>* cascadeGroups) {
     if (!m_cleanCanvas || !m_outputPool || !m_osdRenderer.IsInitialized()) {
         throw std::logic_error("GpuTilingOsdModule '" + GetModuleName() + "' is not initialized");
     }
@@ -570,9 +649,27 @@ void GpuTilingOsdModule::RenderBatch(const DetectionBatch& batch, GpuStream& str
         const std::vector<int> ids = slot.tracker.Update(dets);
         slot.modelDetections.clear();
         slot.trackIds.clear();
+        slot.cascadeAttrs.clear();
+        const bool cascadeMode =
+            cascadeGroups != nullptr && i < cascadeGroups->size();
+        slot.cascadeMode = cascadeMode;
+        if (cascadeMode) {
+            slot.cascadeAttrs = (*cascadeGroups)[i];
+            // The slot only needs detection geometry for subsequent OSD
+            // refreshes; drop the source image reference so long-lived slots
+            // do not retain frame buffers.
+            for (std::size_t a = 0; a < slot.cascadeAttrs.size(); ++a) {
+                slot.cascadeAttrs[a].ReleaseImageRef();
+            }
+            slot.sourceWidth = ref ? ref->width : 0;
+            slot.sourceHeight = ref ? ref->height : 0;
+        } else {
+            slot.sourceWidth = 0;
+            slot.sourceHeight = 0;
+        }
         for (std::size_t j = 0; j < dets.size(); ++j) {
             const int tid = j < ids.size() ? ids[j] : -1;
-            if (tid >= 0) {
+            if (cascadeMode || tid >= 0) {
                 slot.modelDetections.push_back(dets[j]);
                 slot.trackIds.push_back(tid);
             }
@@ -653,6 +750,168 @@ void GpuTilingOsdModule::RenderBatch(const DetectionBatch& batch, GpuStream& str
             offY = (static_cast<int>(relSlot) / m_gridCols) * m_tileHeight;
             regionW = m_tileWidth;
             regionH = m_tileHeight;
+        }
+
+        if (slot.cascadeMode) {
+            const double sx = static_cast<double>(regionW) /
+                              static_cast<double>(std::max(1, slot.sourceWidth));
+            const double sy = static_cast<double>(regionH) /
+                              static_cast<double>(std::max(1, slot.sourceHeight));
+            auto mapRect = [&](const BoundingBox& box, OsdRect& rect) -> bool {
+                int x1 = 0, y1 = 0, x2 = 0, y2 = 0;
+                if (!FiniteCoordToInt(static_cast<float>(offX + box.x1 * sx), x1) ||
+                    !FiniteCoordToInt(static_cast<float>(offY + box.y1 * sy), y1) ||
+                    !FiniteCoordToInt(static_cast<float>(offX + box.x2 * sx), x2) ||
+                    !FiniteCoordToInt(static_cast<float>(offY + box.y2 * sy), y2) ||
+                    x2 <= x1 || y2 <= y1) {
+                    return false;
+                }
+                rect.x = x1;
+                rect.y = y1;
+                rect.width = x2 - x1;
+                rect.height = y2 - y1;
+                rect.thickness = 2;
+                rect.filled = false;
+                return true;
+            };
+            auto appendLabel = [&](int x, int y, const char* label, const OsdColor& color) {
+                OsdText txt;
+                txt.x = x;
+                txt.y = y >= 18 ? (y - 18) : y;
+                txt.utf8Text = label;
+                txt.textColor = OsdColor{255, 255, 255, 255};
+                txt.bgColor = OsdColor{color.b, color.g, color.r, 180};
+                txt.drawBg = true;
+                texts.push_back(std::move(txt));
+            };
+
+            std::size_t primaryIndex = 0;
+            for (std::size_t a = 0; a < slot.cascadeAttrs.size(); ++a) {
+                const DetectionAttr& attr = slot.cascadeAttrs[a];
+                if (!attr.hasPrimary) {
+                    continue;
+                }
+                const int tid = primaryIndex < slot.trackIds.size()
+                                    ? slot.trackIds[primaryIndex]
+                                    : -1;
+                ++primaryIndex;
+                const OsdColor color = PaletteColor(tid);
+                OsdRect primaryRect;
+                const bool hasRect = mapRect(attr.primary.box, primaryRect);
+                if (hasRect) {
+                    primaryRect.color = color;
+                    rects.push_back(primaryRect);
+                    char label[64];
+                    std::snprintf(label, sizeof(label), "cls:%d #%d",
+                                  attr.primary.classId, tid);
+                    appendLabel(primaryRect.x, primaryRect.y, label, color);
+                }
+                if (!attr.hasSecondary) {
+                    continue;
+                }
+                if (attr.kind == DetectionAttrKind::kClassification && hasRect) {
+                    char label[64];
+                    std::snprintf(label, sizeof(label), "attr:%d %.2f",
+                                  attr.classId, std::isfinite(attr.score) ? attr.score : 0.0f);
+                    OsdText txt;
+                    txt.x = primaryRect.x;
+                    txt.y = primaryRect.y >= 36 ? (primaryRect.y - 36) : primaryRect.y;
+                    txt.utf8Text = label;
+                    txt.textColor = OsdColor{255, 255, 255, 255};
+                    txt.bgColor = OsdColor{255, 128, 64, 180};
+                    txt.drawBg = true;
+                    texts.push_back(std::move(txt));
+                } else if (attr.kind == DetectionAttrKind::kPose) {
+                    const OsdColor poseColor = PaletteColor(tid);
+                    for (std::size_t p = 0; p < attr.poses.size(); ++p) {
+                        const PoseDetection& pose = attr.poses[p];
+                        OsdRect poseRect;
+                        int x1 = 0, y1 = 0, x2 = 0, y2 = 0;
+                        if (!FiniteCoordToInt(static_cast<float>(offX + pose.box.x1 * sx), x1) ||
+                            !FiniteCoordToInt(static_cast<float>(offY + pose.box.y1 * sy), y1) ||
+                            !FiniteCoordToInt(static_cast<float>(offX + pose.box.x2 * sx), x2) ||
+                            !FiniteCoordToInt(static_cast<float>(offY + pose.box.y2 * sy), y2) ||
+                            x2 <= x1 || y2 <= y1) {
+                            continue;
+                        }
+                        poseRect.x = x1;
+                        poseRect.y = y1;
+                        poseRect.width = x2 - x1;
+                        poseRect.height = y2 - y1;
+                        poseRect.thickness = 2;
+                        poseRect.color = poseColor;
+                        poseRect.filled = false;
+                        rects.push_back(poseRect);
+
+                        int mappedX[17] = {};
+                        int mappedY[17] = {};
+                        bool mappedValid[17] = {};
+                        const std::size_t count = std::min<std::size_t>(pose.keypoints.size(), 17u);
+                        for (std::size_t k = 0; k < count; ++k) {
+                            const Keypoint& kp = pose.keypoints[k];
+                            const float x = static_cast<float>(offX + kp.x * sx);
+                            const float y = static_cast<float>(offY + kp.y * sy);
+                            mappedValid[k] = FiniteCoordToInt(x, mappedX[k]) &&
+                                             FiniteCoordToInt(y, mappedY[k]);
+                        }
+                        static const int kSkeleton[][2] = {
+                            {0, 1}, {0, 2}, {1, 3}, {2, 4}, {5, 6}, {5, 7}, {7, 9},
+                            {6, 8}, {8, 10}, {5, 11}, {6, 12}, {11, 12}, {11, 13},
+                            {13, 15}, {12, 14}, {14, 16},
+                        };
+                        for (std::size_t b = 0; b < sizeof(kSkeleton) / sizeof(kSkeleton[0]); ++b) {
+                            const std::size_t from = static_cast<std::size_t>(kSkeleton[b][0]);
+                            const std::size_t to = static_cast<std::size_t>(kSkeleton[b][1]);
+                            if (from >= count || to >= count ||
+                                !mappedValid[from] || !mappedValid[to] ||
+                                !std::isfinite(pose.keypoints[from].score) ||
+                                !std::isfinite(pose.keypoints[to].score) ||
+                                pose.keypoints[from].score < 0.3f ||
+                                pose.keypoints[to].score < 0.3f) {
+                                continue;
+                            }
+                            OsdLine line;
+                            line.x1 = mappedX[from];
+                            line.y1 = mappedY[from];
+                            line.x2 = mappedX[to];
+                            line.y2 = mappedY[to];
+                            line.thickness = 2;
+                            line.color = poseColor;
+                            lines.push_back(line);
+                        }
+                        for (std::size_t k = 0; k < count; ++k) {
+                            if (!mappedValid[k] || !std::isfinite(pose.keypoints[k].score) ||
+                                pose.keypoints[k].score < 0.3f) {
+                                continue;
+                            }
+                            OsdRect dot;
+                            dot.x = mappedX[k] - 3;
+                            dot.y = mappedY[k] - 3;
+                            dot.width = 7;
+                            dot.height = 7;
+                            dot.thickness = 1;
+                            dot.color = poseColor;
+                            dot.filled = true;
+                            rects.push_back(dot);
+                        }
+                    }
+                } else if (attr.kind == DetectionAttrKind::kSubDetection) {
+                    for (std::size_t s = 0; s < attr.subDetections.size(); ++s) {
+                        OsdRect subRect;
+                        if (!mapRect(attr.subDetections[s].box, subRect)) {
+                            continue;
+                        }
+                        const OsdColor subColor = PaletteColor(-1);
+                        subRect.color = subColor;
+                        rects.push_back(subRect);
+                        char label[64];
+                        std::snprintf(label, sizeof(label), "sub:%d",
+                                      attr.subDetections[s].classId);
+                        appendLabel(subRect.x, subRect.y, label, subColor);
+                    }
+                }
+            }
+            return;
         }
 
         const double sx = static_cast<double>(regionW) / static_cast<double>(m_modelWidth);

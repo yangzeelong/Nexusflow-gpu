@@ -64,6 +64,13 @@ public:
     /// Returns the number of completion events currently attached to this buffer.
     std::size_t CompletionEventCount() const;
 
+    /// Removes an attached completion event by exact event pointer once that
+    /// event has completed (QueryStatus() reports ready). Pending or errored
+    /// events remain attached so buffer reuse stays blocked. Returns true iff
+    /// the matching event was found and removed. Thread-safe; callers must not
+    /// re-record an event after attaching it.
+    bool RemoveCompletionEvent(const std::shared_ptr<GpuEvent>& event);
+
     /// Copies @p bytes from host memory @p src into this buffer.
     /// When @p stream is non-null, executes asynchronously on @p stream.
     bool CopyFromHost(const void* src, std::size_t bytes, const GpuStream* stream = nullptr);

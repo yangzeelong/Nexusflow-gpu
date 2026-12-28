@@ -48,6 +48,56 @@ void AppendJsonFormatted(std::string& out, const char* fmt, ...) {
     out.append(dynBuf.data(), static_cast<std::size_t>(needed));
 }
 
+std::uint32_t CascadeRouteId(const DetectionAttr& attr) {
+    // streamId is the legacy route selector; cameraId is the stable fallback
+    // when a producer only publishes camera identity. Message metadata is never
+    // consulted for routing.
+    return attr.streamId != 0 ? attr.streamId : attr.cameraId;
+}
+
+void AppendJsonString(std::string& out, const std::string& value) {
+    out.push_back('"');
+    for (std::size_t i = 0; i < value.size(); ++i) {
+        const unsigned char c = static_cast<unsigned char>(value[i]);
+        switch (c) {
+        case '"': out += "\\\""; break;
+        case '\\': out += "\\\\"; break;
+        case '\b': out += "\\b"; break;
+        case '\f': out += "\\f"; break;
+        case '\n': out += "\\n"; break;
+        case '\r': out += "\\r"; break;
+        case '\t': out += "\\t"; break;
+        default:
+            if (c < 0x20u) {
+                AppendJsonFormatted(out, "\\u%04x", static_cast<unsigned int>(c));
+            } else {
+                out.push_back(static_cast<char>(c));
+            }
+            break;
+        }
+    }
+    out.push_back('"');
+}
+
+bool SameCascadeFrame(const DetectionAttr& a, const DetectionAttr& b) {
+    if (a.frameId != b.frameId || a.cameraId != b.cameraId || a.streamId != b.streamId ||
+        a.stamp != b.stamp) {
+        return false;
+    }
+    // Two distinct valid FrameRefs denote two different image instances even
+    // when a producer left the convenience frameId at zero.
+    return !a.frameRef || !b.frameRef || a.frameRef.get() == b.frameRef.get();
+}
+
+FrameRef FirstUsableRef(const std::vector<DetectionAttr>& attrs) {
+    for (std::size_t i = 0; i < attrs.size(); ++i) {
+        if (attrs[i].frameRef && attrs[i].frameRef->IsValid()) {
+            return attrs[i].frameRef;
+        }
+    }
+    return attrs.empty() ? FrameRef() : attrs.front().frameRef;
+}
+
 } // namespace
 
 bool GpuStructuredOutputModule::ParseHostPort(const std::string& endpoint,
@@ -309,6 +359,32 @@ void GpuStructuredOutputModule::ProcessGpu(Message& inputMessage, GpuStream& /*s
         return;
     }
 
+    if (const auto* attrs = inputMessage.BorrowPtr<DetectionAttrBatch>()) {
+        ProcessCascadeAttrs(*attrs);
+        return;
+    }
+
+    // These are raw/intermediate cascade types, not external sink payloads.
+    // Dispatch is by exact C++ payload type; metadata names never select a path.
+    if (inputMessage.HasType<DetectBatchResult>()) {
+        LOG_WARN("GpuStructuredOutputModule '{}': internal DetectBatchResult is not a public sink input; "
+                 "connect the final DetectionAttrBatch (got {})",
+                 GetModuleName(), inputMessage.ToString());
+        return;
+    }
+    const char* unsupportedRaw = nullptr;
+    if (inputMessage.HasType<PoseResult>() || inputMessage.HasType<PoseBatchResult>()) {
+        unsupportedRaw = "PoseResult/PoseBatchResult";
+    } else if (inputMessage.HasType<ClassifyResult>() || inputMessage.HasType<ClassifyBatchResult>()) {
+        unsupportedRaw = "ClassifyResult/ClassifyBatchResult";
+    }
+    if (unsupportedRaw != nullptr) {
+        LOG_WARN("GpuStructuredOutputModule '{}': unsupported raw cascade payload {}; "
+                 "connect the final DetectionAttrBatch (got {})",
+                 GetModuleName(), unsupportedRaw, inputMessage.ToString());
+        return;
+    }
+
     if (const auto* batch = inputMessage.BorrowPtr<DetectionBatch>()) {
         const bool hasRouteIds = batch->routeIds.size() == batch->items.size();
         std::size_t batchDetCount = 0;
@@ -338,8 +414,179 @@ void GpuStructuredOutputModule::ProcessGpu(Message& inputMessage, GpuStream& /*s
         return;
     }
 
-    LOG_WARN("GpuStructuredOutputModule '{}': expected DetectionBatch or FrameDetections, got {}",
+    LOG_WARN("GpuStructuredOutputModule '{}': expected DetectionBatch, FrameDetections or "
+             "DetectionAttrBatch, got {}",
              GetModuleName(), inputMessage.ToString());
+}
+
+void GpuStructuredOutputModule::ProcessCascadeAttrs(const DetectionAttrBatch& attrs) {
+    std::size_t primaryCount = 0;
+    std::size_t start = 0;
+    while (start < attrs.size()) {
+        std::size_t end = start + 1u;
+        while (end < attrs.size() && SameCascadeFrame(attrs[start], attrs[end])) {
+            ++end;
+        }
+        std::vector<DetectionAttr> frameAttrs(attrs.begin() + static_cast<std::ptrdiff_t>(start),
+                                              attrs.begin() + static_cast<std::ptrdiff_t>(end));
+        for (std::size_t i = 0; i < frameAttrs.size(); ++i) {
+            if (frameAttrs[i].hasPrimary) {
+                ++primaryCount;
+            }
+        }
+        EmitCascadeFrame(frameAttrs);
+        start = end;
+    }
+    m_lastDetectionCount.store(primaryCount, std::memory_order_relaxed);
+}
+
+void GpuStructuredOutputModule::EmitCascadeFrame(const std::vector<DetectionAttr>& attrs) {
+    if (attrs.empty()) {
+        return;
+    }
+    auto ctx = GetContext();
+    const std::uint32_t routeId = CascadeRouteId(attrs.front());
+    FrameRef ref = FirstUsableRef(attrs);
+    std::uint64_t routeEpoch = attrs.front().stamp.key.routeEpoch;
+    if (routeEpoch == 0 && ref) {
+        routeEpoch = ref->stamp.key.routeEpoch;
+    }
+
+    if (m_epochTracker.IsClosedOrStale(routeId, routeEpoch)) {
+        ref.reset();
+        if (ctx) {
+            ctx->GetMetrics().IncrementCounter(m_metricStaleRouteEpochDroppedTotal, 1);
+        }
+        return;
+    }
+    if (!m_dynamicMode && routeEpoch == 0 && m_activeRoutes.find(routeId) == m_activeRoutes.end()) {
+        ref.reset();
+        LOG_WARN("GpuStructuredOutputModule '{}': dropping cascade item for unknown route {} ({} routes)",
+                 GetModuleName(), routeId, m_routeCount);
+        return;
+    }
+
+    std::uint64_t prevEpoch = 0;
+    const RouteEpochVerdict verdict = m_epochTracker.EvaluateFrame(routeId, routeEpoch, &prevEpoch);
+    if (verdict == RouteEpochVerdict::kDropStale) {
+        ref.reset();
+        if (ctx) {
+            ctx->GetMetrics().IncrementCounter(m_metricStaleRouteEpochDroppedTotal, 1);
+        }
+        return;
+    }
+    if (verdict == RouteEpochVerdict::kImplicitAdvance) {
+        LOG_WARN("GpuStructuredOutputModule '{}': implicit routeEpoch advance for route {} ({} -> {})",
+                 GetModuleName(), routeId, prevEpoch, routeEpoch);
+        if (ctx) {
+            ctx->GetMetrics().IncrementCounter(m_metricImplicitRouteEpochAdvanceTotal, 1);
+        }
+        m_activeRoutes[routeId] = RouteState();
+        std::lock_guard<std::mutex> lock(m_countsMutex);
+        m_routeFrameCounts[routeId] = 0u;
+    }
+
+    auto routeIt = m_activeRoutes.find(routeId);
+    if (routeIt == m_activeRoutes.end()) {
+        routeIt = m_activeRoutes.emplace(routeId, RouteState()).first;
+        std::lock_guard<std::mutex> lock(m_countsMutex);
+        m_routeFrameCounts.emplace(routeId, 0u);
+    }
+    RouteState& routeState = routeIt->second;
+
+    if (!ref || !ref->IsValid() || ref->width <= 0 || ref->height <= 0) {
+        ref.reset();
+        if (ctx) {
+            ctx->GetMetrics().IncrementCounter(m_metricMissingFrameRefTotal, 1);
+        }
+        if (!routeState.missingFrameReported) {
+            routeState.missingFrameReported = true;
+            LOG_WARN("GpuStructuredOutputModule '{}': missing or invalid FrameRef for frame {} on route {}",
+                     GetModuleName(), attrs.front().frameId, routeId);
+        }
+        return;
+    }
+
+    ResultCallback cb;
+    {
+        std::lock_guard<std::mutex> lock(m_callbackMutex);
+        cb = m_callback;
+    }
+    if (cb) {
+        if (ref->readyEvent) {
+            RequireInputReady(ref->readyEvent);
+            if (!ref->readyEvent->Synchronize()) {
+                throw std::runtime_error("GpuStructuredOutputModule '" + GetModuleName() +
+                                         "' failed to synchronize input readyEvent before CPU callback");
+            }
+        } else if (ref->buffer && ref->buffer->Type() == MemoryType::kDevice) {
+            throw std::runtime_error("GpuStructuredOutputModule '" + GetModuleName() +
+                                     "' requires readyEvent on device FrameRef before invoking CPU callback (ADR-001)");
+        }
+    }
+
+    std::vector<Detection> primaries;
+    primaries.reserve(attrs.size());
+    for (std::size_t i = 0; i < attrs.size(); ++i) {
+        if (attrs[i].hasPrimary) {
+            primaries.push_back(attrs[i].primary);
+        }
+    }
+    const std::vector<int> trackIds = routeState.tracker.Update(primaries);
+
+    StructuredFrameResult result;
+    result.routeId = routeId;
+    result.streamId = attrs.front().streamId;
+    result.cameraId = attrs.front().cameraId;
+    result.frameId = attrs.front().frameId;
+    // The payload stamp is authoritative for cascade results. Do not replace
+    // it with ref->stamp: callers may carry a resolved stamp that is richer.
+    result.stamp = attrs.front().stamp;
+    result.frameWidth = ref->width;
+    result.frameHeight = ref->height;
+    result.cascade = true;
+    result.detectionAttrs = attrs;
+    if (cb) {
+        result.frameRef = ref;
+    }
+    ref.reset();
+
+    result.detections.reserve(primaries.size());
+    result.trackIds.reserve(primaries.size());
+    for (std::size_t i = 0; i < primaries.size(); ++i) {
+        // Source coordinates are final. There is deliberately no
+        // frameWidth/modelWidth multiplication on this branch.
+        result.detections.push_back(primaries[i]);
+        result.trackIds.push_back(i < trackIds.size() ? trackIds[i] : -1);
+    }
+
+    if (cb) {
+        cb(result);
+        result.ReleaseImageRef();
+        for (std::size_t i = 0; i < result.detectionAttrs.size(); ++i) {
+            result.detectionAttrs[i].ReleaseImageRef();
+        }
+    }
+
+    const bool needJson = m_jsonlFile.is_open() || (m_udpSocket != -1);
+    if (needJson) {
+        const std::string line = FormatJsonLine(result);
+        if (m_jsonlFile.is_open()) {
+            m_jsonlFile << line << '\n';
+        }
+        if (m_udpSocket != -1) {
+            SendUdpLine(line);
+        }
+    }
+
+    {
+        std::lock_guard<std::mutex> lock(m_countsMutex);
+        m_routeFrameCounts[routeId] += 1u;
+    }
+    m_totalEmittedFrames.fetch_add(1, std::memory_order_relaxed);
+    if (ctx) {
+        ctx->GetMetrics().IncrementCounter(m_metricEmittedTotal, 1);
+    }
 }
 
 void GpuStructuredOutputModule::EmitRouteDetections(std::uint32_t routeId,
@@ -524,6 +771,86 @@ std::string GpuStructuredOutputModule::FormatJsonLine(const StructuredFrameResul
                             finiteOrZero(d.box.y2));
     }
     out += "]}";
+    if (result.cascade) {
+        // The authoritative lossless cascade data is appended under "attrs".
+        // The top-level "dets" remains the primary-only convenience list.
+        AppendJsonFormatted(out,
+                            ",\"stream\":%u,\"camera\":%u,\"frameId\":%llu,\"attrs\":[",
+                            result.streamId,
+                            result.cameraId,
+                            static_cast<unsigned long long>(result.frameId));
+        auto appendDetection = [&](const Detection& d) {
+            out.push_back('{');
+            AppendJsonFormatted(out,
+                                "\"cls\":%d,\"score\":%.3f,\"box\":[%.1f,%.1f,%.1f,%.1f]",
+                                d.classId, finiteOrZero(d.score),
+                                finiteOrZero(d.box.x1), finiteOrZero(d.box.y1),
+                                finiteOrZero(d.box.x2), finiteOrZero(d.box.y2));
+            out.push_back('}');
+        };
+        for (std::size_t i = 0; i < result.detectionAttrs.size(); ++i) {
+            const DetectionAttr& a = result.detectionAttrs[i];
+            if (i > 0) out.push_back(',');
+            out.push_back('{');
+            AppendJsonFormatted(out,
+                                "\"frame\":%llu,\"camera\":%u,\"stream\":%u,\"hasPrimary\":%s,"
+                                "\"primaryIndex\":%u,\"hasSecondary\":%s,\"kind\":%d,"
+                                "\"classId\":%d,\"score\":%.3f,\"transform\":{\"srcW\":%d,"
+                                "\"srcH\":%d,\"dstW\":%d,\"dstH\":%d,\"sx\":%.6f,"
+                                "\"sy\":%.6f,\"ox\":%.3f,\"oy\":%.3f},\"primaryVersion\":",
+                                static_cast<unsigned long long>(a.frameId),
+                                a.cameraId, a.streamId,
+                                a.hasPrimary ? "true" : "false",
+                                a.detectionIndex,
+                                a.hasSecondary ? "true" : "false",
+                                static_cast<int>(a.kind),
+                                a.classId,
+                                finiteOrZero(a.score),
+                                a.transform.srcWidth, a.transform.srcHeight,
+                                a.transform.dstWidth, a.transform.dstHeight,
+                                finiteOrZero(a.transform.scaleX),
+                                finiteOrZero(a.transform.scaleY),
+                                finiteOrZero(a.transform.offsetX),
+                                finiteOrZero(a.transform.offsetY));
+            AppendJsonString(out, a.primaryModelVersion);
+            out += ",\"secondaryVersion\":";
+            AppendJsonString(out, a.secondaryModelVersion);
+            if (a.hasPrimary) {
+                out += ",\"primary\":";
+                appendDetection(a.primary);
+            }
+            out += ",\"classScores\":[";
+            for (std::size_t k = 0; k < a.classScores.size(); ++k) {
+                AppendJsonFormatted(out, "%s%.6f", k > 0 ? "," : "",
+                                    finiteOrZero(a.classScores[k]));
+            }
+            out += "],\"poses\":[";
+            for (std::size_t k = 0; k < a.poses.size(); ++k) {
+                const PoseDetection& p = a.poses[k];
+                if (k > 0) out.push_back(',');
+                AppendJsonFormatted(out,
+                                    "{\"score\":%.3f,\"box\":[%.1f,%.1f,%.1f,%.1f],"
+                                    "\"keypoints\":[",
+                                    finiteOrZero(p.score),
+                                    finiteOrZero(p.box.x1), finiteOrZero(p.box.y1),
+                                    finiteOrZero(p.box.x2), finiteOrZero(p.box.y2));
+                for (std::size_t q = 0; q < p.keypoints.size(); ++q) {
+                    AppendJsonFormatted(out, "%s[%.1f,%.1f,%.3f]", q > 0 ? "," : "",
+                                        finiteOrZero(p.keypoints[q].x),
+                                        finiteOrZero(p.keypoints[q].y),
+                                        finiteOrZero(p.keypoints[q].score));
+                }
+                out += "]}";
+            }
+            out += "],\"subDets\":[";
+            for (std::size_t k = 0; k < a.subDetections.size(); ++k) {
+                if (k > 0) out.push_back(',');
+                appendDetection(a.subDetections[k]);
+            }
+            out += "]}";
+        }
+        out.push_back(']');
+    }
     return out;
 }
 

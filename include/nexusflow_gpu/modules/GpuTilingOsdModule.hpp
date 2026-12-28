@@ -6,6 +6,7 @@
 #include <nexusflow_gpu/modules/ByteTrackModule.hpp>
 #include <nexusflow_gpu/modules/GpuModuleBase.hpp>
 #include <nexusflow_gpu/modules/GpuModuleSchema.hpp>
+#include <nexusflow_gpu/ops/CascadeTypes.hpp>
 #include <nexusflow_gpu/payload/GpuPayload.hpp>
 
 #include <atomic>
@@ -21,7 +22,8 @@ namespace gpu {
 
 /// Formal M1/v0.2.0 GPU tiling + GPU OSD composite module (ADR-001 / ADR-002).
 ///
-/// Consumes `DetectionBatch` (or `FrameDetections`) and in-band
+/// Consumes `DetectionBatch` (or `FrameDetections`), final `DetectionAttrBatch`
+/// and in-band
 /// `GpuRouteControlSignal`, reads original BGR24 frames strictly from `FrameRef`
 /// (zero FrameCache), blits visible routes onto a GPU-tiled canvas with
 /// `ResizeBlitBgr24()`, renders boxes/labels/grid lines via `GpuOsdRenderer`,
@@ -36,6 +38,13 @@ namespace gpu {
 ///   removed tile in-place without shifting remaining routes.
 /// - Cleans slot state before slot reuse and drops late `<= closedEpoch` frames so
 ///   stale epochs never overwrite a reused slot.
+/// - `DetectionAttrBatch` geometry is already in complete-source-frame pixels.
+///   It is mapped only by the tile/region size and source frame dimensions, never
+///   by the legacy modelWidth/modelHeight path. Secondary classification labels,
+///   poses and sub-detections are rendered from that source-coordinate branch.
+/// - One module instance belongs to one pipeline. Independent same-type
+///   pipelines must own separate instances (or a caller-provided business tag
+///   outside framework metadata); messageId/sourceName never select a sink.
 class GpuTilingOsdModule : public GpuModuleBase {
 public:
     explicit GpuTilingOsdModule(std::string name, int defaultDeviceId = 0);
@@ -76,6 +85,10 @@ private:
         ByteTracker tracker;
         std::vector<Detection> modelDetections;
         std::vector<int> trackIds;
+        bool cascadeMode = false;
+        std::vector<DetectionAttr> cascadeAttrs;
+        int sourceWidth = 0;
+        int sourceHeight = 0;
         bool hasCanvasTile = false;
     };
 
@@ -95,7 +108,10 @@ private:
     void ClearVisibleSlotOnCanvas(std::size_t slotIdx, GpuStream& stream);
     std::size_t AllocateOrResetSlot(std::uint32_t routeId, std::uint64_t routeEpoch, GpuStream& stream);
     void HandleRouteControl(const GpuRouteControlSignal& ctrl, GpuStream& stream);
-    void RenderBatch(const DetectionBatch& batch, GpuStream& stream);
+    void RenderBatch(
+        const DetectionBatch& batch,
+        GpuStream& stream,
+        const std::vector<std::vector<DetectionAttr>>* cascadeGroups = nullptr);
 
     std::size_t m_routeCount = 1;
     bool m_dynamicMode = false;

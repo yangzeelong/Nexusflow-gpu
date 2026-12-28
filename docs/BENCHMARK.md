@@ -134,7 +134,7 @@ $env:PATH = "$PWD\third_party\TensorRT-10.14.1.48\bin;$env:PATH"
 
 ## 4. CPU/GPU NMS A/B
 
-数据来源：README 实测记录与 [tools/nms_ab_benchmark.cpp](../tools/nms_ab_benchmark.cpp)。
+历史数据来源：v0.2.0 的 NMS CPU/GPU A/B 基准（已从 v0.3.0 仓库移除，可在 v0.2.0 tag 查看）。当前复现工具见 [tools/benchmarks/README.md](../tools/benchmarks/README.md)。
 
 `scoreThreshold=0.25`、`nmsIouThreshold=0.45`，每配置预热 10 次后取平均；`parity` 为逐框、逐分数与 CPU 结果严格比对：
 
@@ -145,10 +145,14 @@ $env:PATH = "$PWD\third_party\TensorRT-10.14.1.48\bin;$env:PATH"
 | N=8400 classes=1 maxDet=100 | 100 | 2.3660 | 3.2766 | 3.4913 | 0.68x | OK |
 | N=20000 classes=80 maxDet=300 | 300 | 4.3858 | 1.1468 | 1.1396 | 3.85x | OK |
 
-复现命令：
+历史 v0.2.0 的复现工具 `nexusflow_gpu_nms_benchmark` 已从 v0.3.0 仓库移除（可在 v0.2.0 tag 查看）；当前 v0.3.0 可复现基准命令（`tools/benchmarks/README.md`）：
 
 ```powershell
-.\build-cuda\tools\Release\nexusflow_gpu_nms_benchmark.exe
+build\tools\Release\nexusflow_gpu_pipeline_benchmark.exe `
+  --mode staged --model yolov8n --task detection `
+  --engine third_party\yolov8n_dynamic_b32.engine `
+  --channels 16 --batch 16 --pattern steady `
+  --warmup-sec 1 --measure-sec 10 --out-dir .tmp\run-staged
 ```
 
 - 四组配置结果与 CPU 完全一致，GPU 解码路径语义正确。
@@ -209,6 +213,6 @@ $env:NF_GPU_TENSORRT_MULTI_ENGINE   = "C:\Code\Nexusflow-gpu\third_party\tiny_mu
 | `GpuTensorRtTest.MultiOutputEngineProducesNamedTensors` | 双输出按名称（`mul_out`/`add_out`）分别校验 |
 | `GpuTensorRtTest.GpuInferModulePipelineWithTensorRtBackend` | `GpuInferModule` 以 `backend=tensorrt` 在 Pipeline 中端到端流转 |
 
-参考环境实测：TensorRT 10.14.1.48 + RTX 4070 SUPER，TensorRT 后端用例 8/8 通过；全量回归 35 个用例通过（无 SKIP）。
+参考环境实测：TensorRT 10.14.1.48 + RTX 4070 SUPER，TensorRT 后端用例 8/8 通过；全量回归 35 个用例通过（无 SKIP）为 **v0.2.0 时期记录**。v0.3.0 当前全量单测为 **210 tests / 24 suites（210 passed，exit 0）**，见 `docs/v0.3.0/test-report.md`。
 
 

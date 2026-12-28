@@ -3,9 +3,9 @@
 
 #include <nexusflow_gpu/core/GpuMemoryPool.hpp>
 #include <nexusflow_gpu/modules/GpuModuleBase.hpp>
+#include <nexusflow_gpu/ops/PreprocessOp.hpp>
 #include <nexusflow_gpu/payload/GpuPayload.hpp>
 
-#include <array>
 #include <memory>
 #include <string>
 
@@ -41,13 +41,9 @@ protected:
     void ProcessGpu(Message& inputMessage, GpuStream& stream) override;
 
 private:
-    int m_targetWidth = 640;
-    int m_targetHeight = 640;
-    bool m_swapRB = false;
-    float m_scale = 1.0f / 255.0f;
-    std::array<float, 3> m_mean{{0.0f, 0.0f, 0.0f}};
-    std::array<float, 3> m_std{{1.0f, 1.0f, 1.0f}};
-    std::string m_outputName = "input";
+    /// The split module delegates conversion to the shared operator; only the
+    /// memory pool and module readiness bookkeeping remain here.
+    PreprocessOp m_preprocess;
 
     std::unique_ptr<GpuMemoryPool> m_outputPool;
     std::string m_metricPreprocessedTotal;
