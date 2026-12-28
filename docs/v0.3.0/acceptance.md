@@ -31,8 +31,8 @@
 
 - **功能验收：通过（最小闭环口径）**。构建、全量单测、两平台代表格 A/B 均有真实日志、`results.csv`、`metrics.json` 与退出码（Windows 另含 `scripts/pipeline_stats.py` 生成的 `stats.json`；Linux 证据目录只含 `results.csv`/`metrics.json`/日志，未生成 `stats.json`）。
 - **全量性能矩阵：未验证**。本次未跑 1152 格及长稳/RTSP/sanitizer/SDL/golden；单窗口数值不作正式性能矩阵结论。
-- 四臂均真实走 TensorRT/GPU 链路并满足 `frames_out == frames_in > 0`、0 drop / 0 GPU error；`staged` 与 `fused` 架构不等价（staged 为 4 模块多线程流水线 + 单路 FIFO batcher，fused 为单 worker per-camera batcher，`numContexts=1`）。
-- **资源控制结论补充**：默认多线程下 staged 因流水线并行吞吐更高；在**相同 worker 线程数**（`--threads 1`）下 fused（≈1915 fps）高于 staged（≈1668 fps），说明 fused 单 worker 的资源开销更低。v0.3.0 资源控制包括 worker 线程数（共享线程池）、`numContexts`、`maxBufferedFramesPerCamera`、`Block/DropOldest`、超时/级联积压上限，以及 GPU 完成事件驱动等待（去掉 Windows 1ms sleep 被 tick 放大的性能塌陷与 idle 空转）。
+- 四臂均真实走 TensorRT/GPU 链路并满足 `frames_out == frames_in > 0`、0 drop / 0 GPU error；`staged` 与 `fused` 架构不等价：staged 为 **6 个模块**（`src → pre → batch → infer → post → sink`；默认 `--threads 0` 时 6 条模块执行线程，其中 pre/batch/infer/post 为 4 个 GPU 处理阶段），`fused` 为 **3 个模块**（`src → GpuModelInferModule → sink`；默认 3 条模块执行线程，GPU 处理全部在 infer 模块的 1 条模块执行线程内串行完成，`numContexts=1`）。
+- **资源控制结论补充**：默认多线程下 staged 因多模块线程流水线并行吞吐更高；在**相同模块执行线程预算**（`--threads 1`，全部模块共享 1 条 `ThreadPool` 工作线程）下 fused（≈1915 fps）高于 staged（≈1668 fps），说明 fused 在单线程预算下资源开销更低。v0.3.0 资源控制包括模块执行线程数（共享线程池 `--threads N`）、`numContexts`、`maxBufferedFramesPerCamera`、`Block/DropOldest`、超时/级联积压上限，以及 GPU 完成事件驱动等待（去掉 Windows 1ms sleep 被 tick 放大的性能塌陷与 idle 空转）。
 - Linux 使用 TensorRT 10.7.0.23 + `/root/work/trt_engines/yolov8n_dynamic.engine`（max batch 16），Windows 使用 TensorRT 10.14.1.48 + `third_party/yolov8n_dynamic_b32.engine`；同一 ONNX/GPU 架构/输入输出形状，但不是同一 engine 二进制。
 
 ## 4. 未验证项与已知限制

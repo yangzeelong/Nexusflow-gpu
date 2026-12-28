@@ -8,7 +8,7 @@
 - `DetectBatchResult`、`PoseBatchResult`、`ClassifyBatchResult`、`DetectionAttrBatch` 都是精确的 `std::vector` 别名，不新增批次包装类。
 - 一级只做检测并输出 `DetectBatchResult`；二级只接 `DetectBatchResult`，由每条 `DetectResult::frameRef` 恢复 `GpuFrame`，以 GPU ROI 预处理运行分类、姿态或子检测，不增加第二条原帧边。外部 sink 只接最终 `DetectionAttrBatch`，由 C++ 载荷类型分派；旧 sink 需显式增加新载荷分支并对未知类型告警。
 - 同一类型多实例不依赖 `messageId`/`sourceName` 区分，不跨独立 Pipeline 共用 sink 实例；须用独立 sink 或显式业务标签。旧 `GpuRouteControlSignal` 语义必须兼容。
-- 不使用 `Embedding`，不新增 epoch、`ReorderBuffer`、lease 或消息队列；使用 `GpuModelInferModule` 单 worker、现有 `FrameBatcher` 与现有同步机制。
+- 不使用 `Embedding`，不新增 epoch、`ReorderBuffer`、lease 或消息队列；使用 `GpuModelInferModule` 的 1 条模块执行线程、现有 `FrameBatcher` 与现有同步机制。
 
 ## 2. `DetectionAttr` 与最终结果
 

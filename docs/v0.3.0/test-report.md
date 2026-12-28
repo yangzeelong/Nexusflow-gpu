@@ -58,8 +58,8 @@ Windows 测试 PATH 前缀：
 ### 3.3 结果解读
 
 - 两平台四臂均真实通过 TensorRT/GPU 执行，帧计数一致、0 drop / 0 GPU error；验证的是功能与计数闭环，不是全量性能矩阵通过。
-- 默认多线程下 staged 略高：Windows fused/staged ≈ 93.6%，Linux ≈ 83.1%；staged 为 4 模块多线程流水线并行，fused 为单 worker 串行（`numContexts=1`）。
-- 同线程数历史实测：`--threads 1` 下 staged ≈1668 fps、fused ≈1915 fps（fused 更快，单 worker 省掉跨模块队列/调度开销）；`--threads 2/4` staged 出现严重卡慢/超时，未作为对照结论。
+- 默认多线程下 staged 略高：Windows fused/staged ≈ 93.6%，Linux ≈ 83.1%；staged 为 6 个模块（默认 6 条模块执行线程，4 个 GPU 处理阶段可流水并行），fused 为 3 个模块（GPU 处理在 infer 模块的 1 条模块执行线程内串行，`numContexts=1`）。
+- 同线程预算历史实测：`--threads 1` 下 staged ≈1668 fps、fused ≈1915 fps（fused 更快，省掉跨模块队列/调度开销）；`--threads 2/4` staged 在共享线程池下出现严重卡慢/超时，未作为对照结论。
 - Linux/Windows 使用不同 TensorRT 版本及各自平台重建引擎（同一 ONNX/GPU 架构/IO 形状），不能直接横向比较 engine 性能。
 - 合成帧 `detections_total=0`；未做逐检测框 golden 对比。
 
