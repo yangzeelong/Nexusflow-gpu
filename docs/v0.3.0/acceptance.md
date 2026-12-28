@@ -18,9 +18,9 @@
 |---|---|---|
 | Task 1/2/3/4/6（历史独立验收） | PASS | 本地历史证据（`.tmp/verify-reports/`） |
 | Task 5（历史独立验收） | PASS WITH CONCERNS（无 must-fix） | 本地历史证据 |
-| Windows 构建（最终代码） | PASS（exit 0） | `.tmp/build-after-cleanup.log` |
-| Windows 全量单测（真实 6 个 fixture env） | **PASS：208 tests / 24 suites，208 passed，0 failed，exit 0** | `.tmp/review2-fix-tests.log/.xml`（此前 `.tmp/fixer-tests.log/.xml`） |
-| Windows 代表格 A/B | **PASS**：staged 22498/22498（10558.565 ms，≈2131 fps）、fused 21058/21058（10557.870 ms，≈1995 fps，为 staged 的 93.6%），exit 0/passed/0 drop/0 error | `.tmp/verify-reports/final/win/{staged,fused}/` |
+| Windows 构建（最终代码） | PASS（exit 0） | `.tmp/p1-fix-build.log`（此前 `.tmp/build-after-cleanup.log`） |
+| Windows 全量单测（真实 6 个 fixture env） | **PASS：210 tests / 24 suites，210 passed，0 failed，exit 0** | `.tmp/p1-fix-tests.log/.xml`（此前 `.tmp/review2-fix-tests.log/.xml`、`.tmp/fixer-tests.log/.xml`） |
+| Windows 代表格 A/B | **PASS**：staged 24594/24594（10554.369 ms，≈2330 fps）、fused 22850/22850（10569.847 ms，≈2162 fps，为 staged 的 92.8%），exit 0/passed/0 drop/0 error | `.tmp/verify-reports/final/win/{staged,fused}/`（review3 复跑，旧 `stats.json` 备份为 `stats.pre-review3.json`） |
 | WSL Linux 构建/代表格 A/B | **PASS**：configure/build exit 0；staged 23154/23154（10550.945 ms，≈2195 fps）、fused 18594/18594（10195.736 ms，≈1824 fps，为 staged 的 83.1%），exit 0/passed/0 drop/0 error | `.tmp/verify-reports/final/linux/` |
 | 同线程数资源对照（历史实测） | `--threads 1`：staged ≈1668 fps、fused ≈1915 fps（fused 更快）；`--threads 2/4` 下 staged 共享线程池兼容性异常，不作对照 | 本地历史运行日志 |
 | Task7 验收脚手架 | **已从 v0.3.0 仓库移除**（脚本/矩阵/证据契约/文档），不再作为交付或验收入口 | `git ls-files scripts` 仅 `scripts/pipeline_stats.py` |
@@ -29,7 +29,7 @@
 
 ## 3. 验收判定
 
-- **功能验收：通过（最小闭环口径）**。构建、全量单测、两平台代表格 A/B 均有真实日志、`results.csv`、`metrics.json` 与退出码（Windows 另含 `scripts/pipeline_stats.py` 生成的 `stats.json`；Linux 证据目录只含 `results.csv`/`metrics.json`/日志，未生成 `stats.json`）。
+- **功能验收：通过（最小闭环口径）**。构建、全量单测、两平台代表格 A/B 均有真实日志、`results.csv`、`metrics.json` 与退出码。证据目录内容：Windows `.tmp/verify-reports/final/win/{staged,fused}/` 由 `scripts/pipeline_stats.py run` 生成，含 `results.csv`、`metrics.json`、`pipeline_benchmark.json`、`pipeline_benchmark.log`、`stats.json`、`stdout.log`、`stderr.log`、`command.log`（外加上一轮旧脚本生成的 `stats.pre-review3.json` 备份）；Linux `.tmp/verify-reports/final/linux/{staged,fused}/` 只含 `results.csv`、`metrics.json`、`pipeline_benchmark.json`、`pipeline_benchmark.log`，未生成 `stats.json`/stdout/stderr/command 日志（Linux 顶层另有 `configure.log`、`build.log`、`staged.console.log`、`fused.console.log`）。
 - **全量性能矩阵：未验证**。本次未跑 1152 格及长稳/RTSP/sanitizer/SDL/golden；单窗口数值不作正式性能矩阵结论。
 - 四臂均真实走 TensorRT/GPU 链路并满足 `frames_out == frames_in > 0`、0 drop / 0 GPU error；`staged` 与 `fused` 架构不等价：staged 为 **6 个模块**（`src → pre → batch → infer → post → sink`；默认 `--threads 0` 时 6 条模块执行线程，其中 pre/infer/post 为 **3 个 GPU 处理阶段**，batch 为 CPU 侧组批模块），`fused` 为 **3 个模块**（`src → GpuModelInferModule → sink`；默认 3 条模块执行线程，GPU 处理全部在 infer 模块的 1 条模块执行线程内串行完成，`numContexts=1`）。
 - **资源控制结论补充**：默认多线程下 staged 因多模块线程流水线并行吞吐更高；在**相同模块执行线程预算**（`--threads 1`，全部模块共享 1 条 `ThreadPool` 工作线程）下 fused（≈1915 fps）高于 staged（≈1668 fps），说明 fused 在单线程预算下资源开销更低。v0.3.0 资源控制包括模块执行线程数（共享线程池 `--threads N`）、`numContexts`、`maxBufferedFramesPerCamera`、`Block/DropOldest`、超时/级联积压上限，以及 GPU 完成事件驱动等待（去掉 Windows 1ms sleep 被 tick 放大的性能塌陷与 idle 空转）。
@@ -49,7 +49,8 @@
 - `GpuModelInferModule` 等待改为 CUDA host callback + condition variable 事件驱动，修复 Windows `sleep_until(1ms)` 被系统 tick 放大约 15.6ms 导致的 fused 性能塌陷；修复 `ActivePartialDue`/`NextIdleDeadline` idle 忙等。
 - 交叉评审修复：`StreamCompletionNotifier::Arm()` 增加 stream device guard 并在 `cudaLaunchHostFunc` 失败时记录告警；基准驱动补回 `NF_AB_THREADS` 环境变量采集与失败路径真实耗时；`scripts/pipeline_stats.py compare` 校验 engine/format/process_exit_code 并在非 passed/配置不一致时返回非零，兼容旧 stats 中把请求 `auto` 写入 `format` 的文件；清理过期文档/旧工具命令引用与根 CMake 临时测试挂载。
 - 第二轮交叉评审修复：`gpu-model-infer-module.md` 的 `pollIntervalMs` 与 Block 等待流程改为 CUDA host callback + `condition_variable` 事件驱动描述；`scripts/pipeline_stats.py run` 读取 `pipeline_benchmark.json` 记录驱动解析的实际 `format`、`engine_sha256`/`engine_size_bytes`/`engine_max_batch_size` 及 `requested_*`，`compare` 按 `engine_sha256`（旧文件回退 canonical engine path）与实际 `format` 比较并对缺失字段告警跳过；新增 `IdleDeadlineAdvancesWhenPartialBatchDueButAllContextsBusy` 回归测试（208 tests）。
+- P1 修复（交叉评审第三轮）：`PreprocessOp`（`RunSingle`/`RunBatchDirect`/`RunRoiBatch`）在提交 GPU 工作前绑定 `stream.DeviceId()` 对应的设备（`ScopedDeviceGuard`），`GpuModelInferModule` 的 `Process()`/`OnIdleTimeout()` 也绑定配置的 `deviceId`，修复 `deviceId != 0` 时在错误设备上下文提交/分配的问题；错误路径（standalone 预处理提交失败、级联/独立路径丢弃批次）在释放仍被引用的源帧前先同步相关 context stream，避免在途 kernel 访问已释放缓冲；新增 `GpuModelInferModuleTest.PreprocessSubmitValidationFailureSyncsBeforeReleasingFrames` 与 `GpuModelInferCascadeTest.PreprocessSubmitValidationFailureSyncsBeforeReleasingFrames` 两个回归测试，全量单测更新为 **210 tests / 24 suites**（`.tmp/p1-fix-tests.log/.xml`），并用当前 `scripts/pipeline_stats.py` 复跑 Windows staged/fused 代表格（见 §2）。
 - A/B 臂名统一为 `staged` / `fused`；驱动新增 `--threads N` / `NF_AB_THREADS`。
 - C++ 驱动由 `nexusflow_gpu_ab_benchmark` 改名为 `nexusflow_gpu_pipeline_benchmark`（`tools/benchmarks/pipeline_benchmark.cpp`、`pipeline_benchmark_support.hpp`、`tests/GpuPipelineBenchmarkTest.cpp`），移除 Task7 evidence/nonce/ab_report 契约输出。
-- 从仓库及历史移除：`scripts/validation/**`、`scripts/benchmarks/**`、旧 v0.2.0 RTSP/长稳/热插拔脚本与 C++ 基准（保留在 v0.2.0 tag）、`docs/v0.3.0/validation-plan.md`、`docs/v0.3.0/benchmark-driver.md`。
+- 从仓库及历史移除：`scripts/validation/**`、`scripts/benchmarks/**`、旧 v0.2.0 RTSP/长稳/热插拔脚本与 C++ 基准（保留在 v0.2.0 tag）、`docs/v0.3.0/validation-plan.md`、`docs/v0.3.0/benchmark-driver.md`、`docs/v0.3.0/resume-state.md`（历史临时恢复状态文件）。
 - 新增单文件 `scripts/pipeline_stats.py`（`run` / `compare`）；更新 `AGENTS.md` 去掉“同步 Stop() 可中断 / GPU 等待不可无限死等”约束；文档按方案 B 与最小闭环更新。

@@ -1,6 +1,6 @@
 # v0.3.0 级联（Task 5）
 
-状态：基础类型、GPU ROI 预处理、`GpuModelInferModule` 的一级/二级编排、分块聚合、热切换归属和核心 sink 分派均已实现。2026-12-28 在固定 `build/` 的 CUDA 13.4 + TensorRT 10.14.1.48 Release 构建中，`GpuModelInferCascade*` 14 项和 `GpuCascadeSink*` 8 项测试通过；完整结果见交付报告。
+状态：基础类型、GPU ROI 预处理、`GpuModelInferModule` 的一级/二级编排、分块聚合、热切换归属和核心 sink 分派均已实现。2026-12-28 在固定 `build/` 的 CUDA 13.4 + TensorRT 10.14.1.48 Release 构建中首次验证；当前最新全量 XML（`.tmp/p1-fix-tests.xml`，2026-12-29）中 `GpuModelInferCascadeTest` 16 项、`GpuCascadeSinkTest` 8 项、`GpuCascadeTypesTest` 6 项均通过（P1 修复后 `GpuModelInferCascadeTest` 由 15 项增至 16 项）。完整结果见 `docs/v0.3.0/test-report.md` 与 `.tmp/p1-fix-tests.xml`。
 
 ## 1. 约束与命名
 

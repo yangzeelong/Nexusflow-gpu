@@ -213,6 +213,6 @@ $env:NF_GPU_TENSORRT_MULTI_ENGINE   = "C:\Code\Nexusflow-gpu\third_party\tiny_mu
 | `GpuTensorRtTest.MultiOutputEngineProducesNamedTensors` | 双输出按名称（`mul_out`/`add_out`）分别校验 |
 | `GpuTensorRtTest.GpuInferModulePipelineWithTensorRtBackend` | `GpuInferModule` 以 `backend=tensorrt` 在 Pipeline 中端到端流转 |
 
-参考环境实测：TensorRT 10.14.1.48 + RTX 4070 SUPER，TensorRT 后端用例 8/8 通过；全量回归 35 个用例通过（无 SKIP）。
+参考环境实测：TensorRT 10.14.1.48 + RTX 4070 SUPER，TensorRT 后端用例 8/8 通过；全量回归 35 个用例通过（无 SKIP）为 **v0.2.0 时期记录**。v0.3.0 当前全量单测为 **210 tests / 24 suites（210 passed，exit 0）**，见 `docs/v0.3.0/test-report.md`。
 
 

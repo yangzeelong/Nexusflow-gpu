@@ -12,15 +12,20 @@ Nexusflow-gpu/
 ├── NexusFlow/                     # 上游 NexusFlow 核心源码（只读 Submodule，禁止 GPU 专属修改）
 ├── include/nexusflow_gpu/         # 公开头文件
 │   ├── core/                      #   GpuBuffer / GpuDevice / GpuEvent / GpuMemoryPool / GpuStream
-│   ├── inference/                 #   IInferenceEngine / MockInferenceEngine / TensorRtInferenceEngine
-│   ├── modules/                   #   GpuModuleBase / Preprocess / Infer / Batcher / Postprocess
+│   ├── inference/                 #   ModelEngine / InferContext / IInferenceEngine / MockInferenceEngine / TensorRtInferenceEngine
+│   ├── modules/                   #   GpuModuleBase / GpuModelInferModule / Preprocess / Infer / Batcher / Postprocess / StructuredOutput / TilingOsd / PosePostprocess / ByteTrack
+│   ├── ops/                       #   PreprocessOp / PostprocessOp / PostprocessTypes / CascadeTypes（批处理算子）
 │   ├── payload/                   #   GpuPayload（自定义 Payload：张量、批、检测结果）
+│   ├── processing/                #   FrameBatcher（按 cameraId 组批）
+│   ├── types/                     #   CoordTransform 等公共类型
 │   └── GpuExtension.hpp           #   扩展注册入口（版本与后台上报）
 ├── src/                           # GPU 扩展实现
 │   ├── core/                      #   显存池、流、事件、设备查询
 │   ├── cuda/                      #   GpuKernels.cu/.hpp（预处理、YOLOv8 解码、NMS 内核）
-│   ├── inference/                 #   TensorRT 引擎、Mock 引擎、后端工厂
+│   ├── inference/                 #   ModelEngine / InferContext、TensorRT 引擎、Mock 引擎、后端工厂
 │   ├── modules/                   #   各 GPU 模块实现
+│   ├── ops/                       #   PreprocessOp / PostprocessOp 实现
+│   ├── processing/                #   FrameBatcher 实现
 │   ├── payload/                   #   GpuPayload 实现
 │   └── GpuExtension.cpp
 ├── tests/                         # 单元测试（GoogleTest，目标 nexusflow_gpu_tests）
@@ -29,9 +34,12 @@ Nexusflow-gpu/
 │   ├── vision_pipeline/           #   Preprocess → Batcher → Infer(demo) → Postprocess 声明式流水线
 │   └── yolov8_trt/                #   YOLOv8n+TensorRT 端到端流水线与单线程直连基线
 ├── tools/                         # 工具程序
-│   ├── benchmarks/                   #   pipeline benchmark 驱动
+│   ├── benchmarks/                #   pipeline benchmark 驱动（nexusflow_gpu_pipeline_benchmark）
+│   ├── model_export/              #   模型导出脚本与说明
+│   ├── export_yolov8_pose.py      #   动态/静态 YOLOv8 Pose ONNX/engine 导出
 │   └── export_yolov8_trt.py       #   YOLOv8 ONNX → TensorRT engine 导出（封装 trtexec）
 ├── docs/                          # 文档（BENCHMARK.md：端到端实测数据与复现命令）
+│   └── v0.3.0/                    #   v0.3.0 验收/测试报告/级联/实现说明（acceptance、test-report、cascade、gpu-model-infer-module、development-plan）
 ├── third_party/                   # 本地 SDK/模型/测试数据（.gitignore 排除）
 │   ├── TensorRT-10.14.1.48/       #   TensorRT SDK（include/lib/bin/trtexec/python）
 │   └── *.onnx / *.engine / bus*   #   tiny 微模型、YOLOv8n 引擎、基准输入帧
@@ -136,7 +144,7 @@ $env:NF_GPU_TENSORRT_MULTI_ENGINE   = "C:\Code\Nexusflow-gpu\third_party\tiny_mu
 | `GpuTensorRtTest.MultiOutputEngineProducesNamedTensors` | 双输出按名称（`mul_out`/`add_out`）分别校验 |
 | `GpuTensorRtTest.GpuInferModulePipelineWithTensorRtBackend` | `GpuInferModule` 以 `backend=tensorrt` 在 Pipeline 中端到端流转 |
 
-参考环境实测：TensorRT 10.14.1.48 + RTX 4070 SUPER，`GpuTensorRtTest` 8/8 通过，全量回归 35 个用例通过（无 SKIP）。
+参考环境实测：TensorRT 10.14.1.48 + RTX 4070 SUPER，`GpuTensorRtTest` 8/8 通过；全量回归 35 个用例通过（无 SKIP）为 **v0.2.0 时期记录**。v0.3.0 当前全量单测为 **210 tests / 24 suites（210 passed，exit 0）**，见 `docs/v0.3.0/test-report.md`。
 
 ### CPU/GPU NMS A/B 结论
 

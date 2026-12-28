@@ -24,11 +24,11 @@ Windows 测试 PATH 前缀：
 
 | 步骤 | 命令/说明 | 退出码 | 证据 |
 |---|---|---:|---|
-| Windows 增量重建 | `cmake --build build --config Release --parallel 16` | 0 | `.tmp/build-after-cleanup.log` |
-| 全量 gtest（真实 fixture env） | `build\tests\Release\nexusflow_gpu_tests.exe --gtest_output=xml:.tmp\review2-fix-tests.xml` | 0 | `.tmp/review2-fix-tests.log`、`.tmp/review2-fix-tests.xml`（此前 `.tmp/fixer-tests.log`、`.tmp/fixer-tests.xml`） |
+| Windows 增量重建 | `cmake --build build --config Release --parallel 16` | 0 | `.tmp/p1-fix-build.log`（此前 `.tmp/build-after-cleanup.log`） |
+| 全量 gtest（真实 fixture env） | `build\tests\Release\nexusflow_gpu_tests.exe --gtest_output=xml:.tmp\p1-fix-tests.xml` | 0 | `.tmp/p1-fix-tests.log`、`.tmp/p1-fix-tests.xml`（此前 `.tmp/review2-fix-tests.log/.xml`、`.tmp/fixer-tests.log/.xml`） |
 | WSL driver 构建 | `cmake --build build-linux-ab --target nexusflow_gpu_pipeline_benchmark -j 28` | 0 | `.tmp/verify-reports/final/linux/build.log`、`configure.log` |
 
-结果：**208 tests / 24 suites，208 passed，0 failed，exit 0**（移除 Task7 专用测试后为 206；交叉评审修复新增 `ThreadsEnvironmentFallbackAndCliOverride` 后为 207；第二轮交叉评审修复新增 `IdleDeadlineAdvancesWhenPartialBatchDueButAllContextsBusy` 后为 208）。日志中的 `ERROR` 行是负向配置/错误路径测试的预期输出。`scripts/pipeline_stats.py` 冒烟（旧 `stats.json` 兼容、`engine_sha256`/`format` 不匹配与 failed 状态返回非零、`build_stats` 读取 `pipeline_benchmark.json` 实际字段）exit 0，见 `.tmp/review2-fix-smoke.log`。
+结果：**210 tests / 24 suites，210 passed，0 failed，exit 0**（移除 Task7 专用测试后为 206；第一轮交叉评审修复新增 `ThreadsEnvironmentFallbackAndCliOverride` 后为 207；第二轮交叉评审修复新增 `IdleDeadlineAdvancesWhenPartialBatchDueButAllContextsBusy` 后为 208；P1 修复新增 `GpuModelInferModuleTest.PreprocessSubmitValidationFailureSyncsBeforeReleasingFrames` 与 `GpuModelInferCascadeTest.PreprocessSubmitValidationFailureSyncsBeforeReleasingFrames` 后为 210）。日志中的 `ERROR` 行是负向配置/错误路径测试的预期输出。`scripts/pipeline_stats.py` 冒烟（旧 `stats.json` 兼容、`engine_sha256`/`format` 不匹配与 failed 状态返回非零、`build_stats` 读取 `pipeline_benchmark.json` 实际字段）exit 0，见 `.tmp/review2-fix-smoke.log`；P1 修复后用当前脚本重新执行 Windows `staged`/`fused` `run`（均 exit 0）与 `compare`（exit 0，`compare: OK`），`stats.json` 已包含实际 `format=yolov8`、`engine_sha256`、`engine_size_bytes`、`engine_max_batch_size`。
 
 ## 3. 代表性 A/B 对照（已执行）
 
@@ -36,14 +36,14 @@ Windows 测试 PATH 前缀：
 
 ### 3.1 Windows（RTX 4070 SUPER，CUDA 13.4 + TensorRT 10.14.1.48）
 
-执行：通过 `scripts/pipeline_stats.py run` 调用新驱动；engine=`third_party\yolov8n_dynamic_b32.engine`，onnx=`third_party\yolov8n_dynamic_b32.onnx`。证据目录 `.tmp/verify-reports/final/win/`：
+执行：通过 `scripts/pipeline_stats.py run` 调用新驱动；engine=`third_party\yolov8n_dynamic_b32.engine`，onnx=`third_party\yolov8n_dynamic_b32.onnx`。P1 修复后（review3）用当前脚本复跑，证据目录 `.tmp/verify-reports/final/win/`：
 
 | 臂 | exit | status | duration_ms | frames_in/out | fps | drops/errors |
 |---|---:|---|---:|---|---:|---:|
-| staged | 0 | passed | 10558.565 | 22498/22498 | ≈2130.8 | 0/0 |
-| fused | 0 | passed | 10557.870 | 21058/21058 | ≈1994.5 | 0/0 |
+| staged | 0 | passed | 10554.369 | 24594/24594 | ≈2330.2 | 0/0 |
+| fused | 0 | passed | 10569.847 | 22850/22850 | ≈2161.8 | 0/0 |
 
-各目录含 `results.csv`、`pipeline_benchmark.log`、`pipeline_benchmark.json`、`metrics.json`、`stats.json`、`stdout.log`、`stderr.log`、`command.log`。
+Windows 各目录含 `results.csv`、`metrics.json`、`pipeline_benchmark.json`、`pipeline_benchmark.log`、`stats.json`（当前脚本生成，含实际 `format=yolov8` 与 `engine_sha256` 等字段）、`stdout.log`、`stderr.log`、`command.log`，另保留上一轮旧脚本生成的 `stats.pre-review3.json`（缺少 `format`/`engine_sha256`/`requested_*` 字段；旧数值 22498/21058 对应目录备份在 `.tmp/verify-reports/final/win-pre-review3/`）。
 
 ### 3.2 WSL2 Linux（RTX 4070 SUPER，CUDA 12.6 + TensorRT 10.7.0.23）
 
@@ -55,10 +55,12 @@ Windows 测试 PATH 前缀：
 | staged | 0 | passed | 10550.945 | 23154/23154 | ≈2194.5 | 0/0 |
 | fused | 0 | passed | 10195.736 | 18594/18594 | ≈1823.7 | 0/0 |
 
+Linux 各目录（`.tmp/verify-reports/final/linux/{staged,fused}/`）只含 `results.csv`、`metrics.json`、`pipeline_benchmark.json`、`pipeline_benchmark.log`，无 `stats.json`/stdout/stderr/command 日志（`linux/` 顶层另有 `configure.log`、`build.log`、`staged.console.log`、`fused.console.log`）。
+
 ### 3.3 结果解读
 
 - 两平台四臂均真实通过 TensorRT/GPU 执行，帧计数一致、0 drop / 0 GPU error；验证的是功能与计数闭环，不是全量性能矩阵通过。
-- 默认多线程下 staged 略高：Windows fused/staged ≈ 93.6%，Linux ≈ 83.1%；staged 为 6 个模块（默认 6 条模块执行线程，pre/infer/post 3 个 GPU 处理阶段 + CPU 侧 batch 组批可流水并行），fused 为 3 个模块（GPU 处理在 infer 模块的 1 条模块执行线程内串行，`numContexts=1`）。
+- 默认多线程下 staged 略高：Windows fused/staged ≈ 92.8%（review3 复跑），Linux ≈ 83.1%；staged 为 6 个模块（默认 6 条模块执行线程，pre/infer/post 3 个 GPU 处理阶段 + CPU 侧 batch 组批可流水并行），fused 为 3 个模块（GPU 处理在 infer 模块的 1 条模块执行线程内串行，`numContexts=1`）。
 - 同线程预算历史实测：`--threads 1` 下 staged ≈1668 fps、fused ≈1915 fps（fused 更快，省掉跨模块队列/调度开销）；`--threads 2/4` staged 在共享线程池下出现严重卡慢/超时，未作为对照结论。
 - Linux/Windows 使用不同 TensorRT 版本及各自平台重建引擎（同一 ONNX/GPU 架构/IO 形状），不能直接横向比较 engine 性能。
 - 合成帧 `detections_total=0`；未做逐检测框 golden 对比。
@@ -81,4 +83,4 @@ Windows 测试 PATH 前缀：
 
 ## 5. 结论
 
-在最小闭环范围内：Windows 构建 exit 0；全量单测 208/208（24 suites，exit 0）；Windows 与 WSL Linux 代表格 staged/fused 四臂均 exit 0/passed/帧计数一致/0 drop/0 error；`NexusFlow/` 未修改。全量性能矩阵、长稳、RTSP、TSAN/valgrind、SDL 实机、逐框 golden 为明确未验证项。
+在最小闭环范围内：Windows 构建 exit 0；全量单测 210/210（24 suites，exit 0）；Windows 与 WSL Linux 代表格 staged/fused 四臂均 exit 0/passed/帧计数一致/0 drop/0 error；`NexusFlow/` 未修改。全量性能矩阵、长稳、RTSP、TSAN/valgrind、SDL 实机、逐框 golden 为明确未验证项。
