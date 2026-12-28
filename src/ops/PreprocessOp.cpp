@@ -1,5 +1,7 @@
 #include <nexusflow_gpu/ops/PreprocessOp.hpp>
 
+#include <nexusflow_gpu/core/GpuDevice.hpp>
+
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -132,6 +134,11 @@ PreprocessOutput PreprocessOp::RunSingle(const GpuFrame& frame,
                                          GpuMemoryPool& outputPool,
                                          GpuStream& stream) const {
     const SourceGeometry geometry = ValidateFrame(frame);
+    ScopedDeviceGuard deviceGuard(stream.DeviceId());
+    if (!deviceGuard.IsValid()) {
+        throw std::runtime_error("PreprocessOp: failed to bind GPU device " +
+                                 std::to_string(stream.DeviceId()));
+    }
     const std::size_t planeSize =
         CheckedMultiply(static_cast<std::size_t>(m_config.targetWidth),
                         static_cast<std::size_t>(m_config.targetHeight), "output plane");
@@ -249,6 +256,12 @@ PreprocessOutput PreprocessOp::RunBatchDirect(const std::vector<GpuFrame>& frame
     geometries.reserve(frames.size());
     for (const GpuFrame& frame : frames) {
         geometries.push_back(ValidateFrame(frame));
+    }
+
+    ScopedDeviceGuard deviceGuard(stream.DeviceId());
+    if (!deviceGuard.IsValid()) {
+        throw std::runtime_error("PreprocessOp: failed to bind GPU device " +
+                                 std::to_string(stream.DeviceId()));
     }
 
     const std::size_t batchSize = frames.size();
@@ -405,6 +418,12 @@ PreprocessOutput PreprocessOp::RunRoiBatch(const std::vector<GpuFrame>& frames,
             static_cast<long long>(crop.y) + static_cast<long long>(crop.height) > frame.height) {
             throw std::runtime_error("PreprocessOp: ROI rectangle exceeds source frame");
         }
+    }
+
+    ScopedDeviceGuard deviceGuard(stream.DeviceId());
+    if (!deviceGuard.IsValid()) {
+        throw std::runtime_error("PreprocessOp: failed to bind GPU device " +
+                                 std::to_string(stream.DeviceId()));
     }
 
     const std::size_t roiCount = crops.size();

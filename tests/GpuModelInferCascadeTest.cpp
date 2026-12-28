@@ -740,6 +740,28 @@ TEST(GpuModelInferCascadeTest, MissingOrContradictoryFrameRefIsTerminal) {
     }
 }
 
+TEST(GpuModelInferCascadeTest, PreprocessSubmitValidationFailureSyncsBeforeReleasingFrames) {
+    Config cfg = MakeCascadeConfig("secondary", "classification", 2, 1);
+    // Fill mode keeps Load valid; the static output batch of 2 makes Submit
+    // reject the single-ROI chunk after RunRoiBatch enqueued its kernel.
+    cfg.Add("backendOption.mock.output.shape", std::string("2,4"));
+    auto module = std::make_shared<GpuModelInferModule>("infer");
+    ASSERT_EQ(ErrorCode::SUCCESS, module->Configure(cfg));
+    ASSERT_EQ(ErrorCode::SUCCESS, module->Init());
+
+    const GpuFrame frame = MakeFrame(7, 70);
+    DetectBatchResult input;
+    input.push_back(MakePrimaryResult(
+        frame, 7, 7, std::vector<Detection>(1, MakeDetection(1, 2, 20, 30))));
+    Message message = MakeMessage(input);
+    EXPECT_THROW(module->Process(message), std::runtime_error);
+
+    std::string error;
+    EXPECT_TRUE(module->IsFailed(&error));
+    EXPECT_NE(std::string::npos, error.find("static batch 2 does not match input batch size 1"));
+    ASSERT_EQ(ErrorCode::SUCCESS, module->DeInit());
+}
+
 TEST(GpuModelInferCascadeTest, PrimaryForwardsControlSignalWithoutDataOutput) {
     ExpectControlSignalForwarded<DetectBatchResult>(
         MakeCascadeConfig("primary", "detection"));

@@ -470,6 +470,33 @@ TEST(GpuModelInferModuleTest, IdleDeadlineAdvancesWhenPartialBatchDueButAllConte
     ASSERT_EQ(ErrorCode::SUCCESS, module->DeInit());
 }
 
+TEST(GpuModelInferModuleTest, PreprocessSubmitValidationFailureSyncsBeforeReleasingFrames) {
+    Config cfg = MakeBaseConfig();
+    cfg.Add("maxBatchSize", 2);
+    cfg.Add("maxBufferedFramesPerCamera", 4);
+    cfg.Add("maxBatchWaitMs", 20);
+    cfg.Add("pollIntervalMs", 5);
+    cfg.Add("idleWakeMs", 10);
+    // Fill mode keeps Load valid, while the static output batch of 2 makes
+    // InferContext::Submit reject a partial batch of 1 after preprocess has
+    // already enqueued its kernel on the context stream.
+    cfg.Add("backendOption.mock.output.shape", std::string("2,4"));
+
+    auto module = std::make_shared<GpuModelInferModule>("infer");
+    ASSERT_EQ(ErrorCode::SUCCESS, module->Configure(cfg));
+    ASSERT_EQ(ErrorCode::SUCCESS, module->Init());
+
+    Message frame = MakeMessage(MakeFrame(0, 1));
+    ASSERT_NO_THROW(module->Process(frame));
+    std::this_thread::sleep_for(std::chrono::milliseconds(60));
+    EXPECT_THROW(module->OnIdleTimeout(), std::runtime_error);
+
+    std::string error;
+    EXPECT_TRUE(module->IsFailed(&error));
+    EXPECT_NE(std::string::npos, error.find("static batch 2 does not match input batch size 1"));
+    ASSERT_EQ(ErrorCode::SUCCESS, module->DeInit());
+}
+
 TEST(GpuModelInferModuleTest, PipelineStopDoesNotWaitForPendingGpuJob) {
     auto src = std::make_shared<PassiveSource>("src");
     auto module = std::make_shared<GpuModelInferModule>("infer");

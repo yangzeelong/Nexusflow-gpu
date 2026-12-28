@@ -1100,6 +1100,23 @@ struct GpuModelInferModule::Impl {
         cascadeBatches.clear();
     }
 
+    void SynchronizeGroupStreams(ModelGroup* group) {
+        if (!group) {
+            return;
+        }
+        ScopedDeviceGuard guard(config.modelConfig.deviceId);
+        for (std::size_t i = 0; i < group->slots.size(); ++i) {
+            ContextSlot& slot = group->slots[i];
+            if (!slot.context) {
+                continue;
+            }
+            if (!slot.context->GetStream().Synchronize()) {
+                LOG_ERROR(MakeError(
+                    "failed to synchronize context stream before releasing GPU frames"));
+            }
+        }
+    }
+
     void DiscardHostStateAfterError() {
         if (hasPendingInput) {
             Inc("framesDroppedAfterErrorTotal");
@@ -1108,6 +1125,14 @@ struct GpuModelInferModule::Impl {
         DiscardBatcherFrames(active.get(), DropCategory::kAfterError);
         DiscardBatcherFrames(draining.get(), DropCategory::kAfterError);
         CountCompletedForDrop(DropCategory::kAfterError);
+        // Cascade source frames remain referenced by cascadeBatches until the
+        // clear below. Wait for every group stream first so no in-flight
+        // preprocess/inference kernel can still be reading those buffers when
+        // they are released.
+        if (!cascadeBatches.empty()) {
+            SynchronizeGroupStreams(active.get());
+            SynchronizeGroupStreams(draining.get());
+        }
         CountCascadeForDrop(DropCategory::kAfterError);
         PublishGauges();
     }
@@ -1855,51 +1880,66 @@ struct GpuModelInferModule::Impl {
                 InferContext& ctx = *slot.context;
                 PreprocessOutput pre;
                 try {
-                    pre = preprocessOp->RunBatchDirect(frames, ctx.GetMemoryPool(), ctx.GetStream());
-                } catch (const std::exception& e) {
-                    throw HardFailure(std::string("preprocess failed: ") + e.what());
-                }
-                if (!pre.tensor.IsValid()) {
-                    throw HardFailure("PreprocessOp returned an invalid tensor");
-                }
-                if (pre.transforms.size() != batchSize) {
-                    throw HardFailure("PreprocessOp returned a transform count mismatch");
-                }
-                if (!slot.preprocessEvent) {
-                    throw HardFailure("preprocess completion event is missing");
-                }
-                if (!slot.preprocessEvent->Record(ctx.GetStream())) {
-                    throw HardFailure("failed to record preprocess completion event");
-                }
-                pre.tensor.readyEvent = slot.preprocessEvent;
+                    try {
+                        pre = preprocessOp->RunBatchDirect(frames, ctx.GetMemoryPool(),
+                                                           ctx.GetStream());
+                    } catch (const std::exception& e) {
+                        throw HardFailure(std::string("preprocess failed: ") + e.what());
+                    }
+                    if (!pre.tensor.IsValid()) {
+                        throw HardFailure("PreprocessOp returned an invalid tensor");
+                    }
+                    if (pre.transforms.size() != batchSize) {
+                        throw HardFailure("PreprocessOp returned a transform count mismatch");
+                    }
+                    if (!slot.preprocessEvent) {
+                        throw HardFailure("preprocess completion event is missing");
+                    }
+                    if (!slot.preprocessEvent->Record(ctx.GetStream())) {
+                        throw HardFailure("failed to record preprocess completion event");
+                    }
+                    pre.tensor.readyEvent = slot.preprocessEvent;
 
-                std::vector<GpuTensor> inputs;
-                inputs.push_back(pre.tensor);
-                std::vector<GpuTensor> outputs;
-                const ErrorCode submitResult = ctx.Submit(inputs, outputs);
-                if (submitResult != ErrorCode::SUCCESS) {
-                    throw HardFailure(std::string("InferContext::Submit failed: ") +
-                                      ctx.GetLastError());
-                }
-                completionNotifier.Arm(ctx.GetStream());
-                if (outputs.size() != 1 || !outputs[0].IsValid()) {
-                    throw HardFailure("InferContext::Submit returned an invalid output set");
-                }
+                    std::vector<GpuTensor> inputs;
+                    inputs.push_back(pre.tensor);
+                    std::vector<GpuTensor> outputs;
+                    const ErrorCode submitResult = ctx.Submit(inputs, outputs);
+                    if (submitResult != ErrorCode::SUCCESS) {
+                        throw HardFailure(std::string("InferContext::Submit failed: ") +
+                                          ctx.GetLastError());
+                    }
+                    completionNotifier.Arm(ctx.GetStream());
+                    if (outputs.size() != 1 || !outputs[0].IsValid()) {
+                        throw HardFailure("InferContext::Submit returned an invalid output set");
+                    }
 
-                std::unique_ptr<Job> job(new Job());
-                job->jobId = ++nextJobId;
-                job->group = &group;
-                job->slotIndex = slotIndex;
-                job->items = std::move(items);
-                job->frames = std::move(frames);
-                job->preprocessed = pre.tensor;
-                job->phase = JobPhase::kInferPending;
-                for (std::size_t i = 0; i < job->items.size(); ++i) {
-                    job->items[i].transform = pre.transforms[i];
+                    std::unique_ptr<Job> job(new Job());
+                    job->jobId = ++nextJobId;
+                    job->group = &group;
+                    job->slotIndex = slotIndex;
+                    job->items = std::move(items);
+                    job->frames = std::move(frames);
+                    job->preprocessed = pre.tensor;
+                    job->phase = JobPhase::kInferPending;
+                    for (std::size_t i = 0; i < job->items.size(); ++i) {
+                        job->items[i].transform = pre.transforms[i];
+                    }
+                    slot.job = std::move(job);
+                    slot.state = SlotState::kInferPending;
+                    ownershipTransferred = true;
+                } catch (...) {
+                    if (!ownershipTransferred) {
+                        // Preprocess kernels may still be reading source frames
+                        // and writing the pooled output tensor. Wait for the
+                        // context stream before these locals are destroyed.
+                        if (!ctx.GetStream().Synchronize()) {
+                            LOG_ERROR(MakeError(
+                                "failed to synchronize context stream after preprocess "
+                                "submission error; source frames may still be in use"));
+                        }
+                    }
+                    throw;
                 }
-                slot.job = std::move(job);
-                slot.state = SlotState::kInferPending;
-                ownershipTransferred = true;
             } catch (...) {
                 if (!ownershipTransferred) {
                     // The batch was already removed from FrameBatcher and no
@@ -2220,6 +2260,11 @@ struct GpuModelInferModule::Impl {
 
         bool inputAccounted = false;
         try {
+            ScopedDeviceGuard deviceGuard(config.modelConfig.deviceId);
+            if (!deviceGuard.IsValid()) {
+                throw HardFailure("failed to bind GPU device " +
+                                  std::to_string(config.modelConfig.deviceId));
+            }
             if ((config.cascadeRole == CascadeRole::kPrimary ||
                  config.cascadeRole == CascadeRole::kSecondary) &&
                 inputMessage.HasType<GpuRouteControlSignal>()) {
@@ -2375,6 +2420,11 @@ struct GpuModelInferModule::Impl {
             return;
         }
         try {
+            ScopedDeviceGuard deviceGuard(config.modelConfig.deviceId);
+            if (!deviceGuard.IsValid()) {
+                throw HardFailure("failed to bind GPU device " +
+                                  std::to_string(config.modelConfig.deviceId));
+            }
             ApplyPendingSwitch();
             PollAll(false);
             SubmitAll();
@@ -2574,6 +2624,13 @@ struct GpuModelInferModule::Impl {
         DiscardBatcherFrames(active.get(), category);
         DiscardBatcherFrames(draining.get(), category);
         CountCompletedForDrop(category);
+        if (!cascadeBatches.empty()) {
+            // Cascade frames are released by CountCascadeForDrop; wait for the
+            // context streams before releasing them (DeInit is the blocking
+            // GPU cleanup point under scheme B).
+            SynchronizeGroupStreams(active.get());
+            SynchronizeGroupStreams(draining.get());
+        }
         CountCascadeForDrop(category);
 
         if (active) {
