@@ -4,18 +4,17 @@
 
 #include "pipeline_benchmark_support.hpp"
 
-#include <gtest/gtest.h>
-
 #include <limits>
 #include <string>
 #include <vector>
+
+#include <gtest/gtest.h>
 
 namespace pb = nexusflow::gpu::pipelinebench;
 
 namespace {
 
-bool ParseArgs(std::vector<std::string>& storage, const pb::AbEnv& env, pb::AbOptions& options,
-               std::string& error) {
+bool ParseArgs(std::vector<std::string>& storage, const pb::AbEnv& env, pb::AbOptions& options, std::string& error) {
     std::vector<char*> argv;
     argv.reserve(storage.size() + 1);
     for (std::size_t i = 0; i < storage.size(); ++i) {
@@ -56,7 +55,7 @@ pb::AbEnv FullEnv() {
     return env;
 }
 
-} // namespace
+}  // namespace
 
 TEST(GpuPipelineBenchmarkTest, CsvHeaderHasTwelveColumns) {
     const std::string header(pb::kCsvHeader);
@@ -89,10 +88,8 @@ TEST(GpuPipelineBenchmarkTest, CsvEscapesCommasQuotesAndNewlines) {
 }
 
 TEST(GpuPipelineBenchmarkTest, Sha256KnownVectors) {
-    EXPECT_EQ(std::string("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"),
-              pb::Sha256Hex("abc"));
-    EXPECT_EQ(std::string("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"),
-              pb::Sha256Hex(""));
+    EXPECT_EQ(std::string("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"), pb::Sha256Hex("abc"));
+    EXPECT_EQ(std::string("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"), pb::Sha256Hex(""));
     EXPECT_EQ(std::string("248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1"),
               pb::Sha256Hex("abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq"));
 }
@@ -170,10 +167,9 @@ TEST(GpuPipelineBenchmarkTest, CliOverridesEnvironment) {
     pb::AbEnv env = FullEnv();
     env.set("NF_AB_OUT_DIR", "env-out");
     std::vector<std::string> args = {
-        "prog", "--mode", "fused", "--model", "cli-model", "--engine", "cli.engine",
-        "--channels=1", "--batch", "32", "--pattern", "steady", "--warmup-sec", "0.25",
-        "--measure-sec=1.5", "--out-dir", "out dir", "--onnx", "model.onnx",
-        "--task", "detection",
+        "prog",    "--mode", "fused",      "--model", "cli-model",    "--engine", "cli.engine",        "--channels=1",
+        "--batch", "32",     "--pattern",  "steady",  "--warmup-sec", "0.25",     "--measure-sec=1.5", "--out-dir",
+        "out dir", "--onnx", "model.onnx", "--task",  "detection",
     };
     pb::AbOptions options;
     std::string error;
@@ -241,8 +237,21 @@ TEST(GpuPipelineBenchmarkTest, ThreadsEnvironmentFallbackAndCliOverride) {
 TEST(GpuPipelineBenchmarkTest, DefaultsWhenNothingIsProvided) {
     pb::AbEnv env;
     std::vector<std::string> args = {
-        "prog", "--mode", "staged", "--model", "tiny", "--task", "detection",
-        "--engine", "x.engine", "--channels", "1", "--batch", "1", "--pattern", "steady",
+        "prog",
+        "--mode",
+        "staged",
+        "--model",
+        "tiny",
+        "--task",
+        "detection",
+        "--engine",
+        "x.engine",
+        "--channels",
+        "1",
+        "--batch",
+        "1",
+        "--pattern",
+        "steady",
     };
     pb::AbOptions options;
     std::string error;
@@ -257,18 +266,39 @@ TEST(GpuPipelineBenchmarkTest, DefaultsWhenNothingIsProvided) {
 
 TEST(GpuPipelineBenchmarkTest, RejectsInvalidValues) {
     const std::vector<std::string> base = {
-        "prog", "--mode", "staged", "--model", "m", "--task", "detection",
-        "--engine", "x.engine", "--channels", "1", "--batch", "1", "--pattern", "steady",
+        "prog",
+        "--mode",
+        "staged",
+        "--model",
+        "m",
+        "--task",
+        "detection",
+        "--engine",
+        "x.engine",
+        "--channels",
+        "1",
+        "--batch",
+        "1",
+        "--pattern",
+        "steady",
     };
     struct Mutation {
         std::string flag;
         std::string value;
     };
     const std::vector<Mutation> mutations = {
-        {"--mode", "other"}, {"--task", "pose"}, {"--channels", "0"},
-        {"--channels", "65"}, {"--batch", "0"}, {"--batch", "33"},
-        {"--pattern", "random"}, {"--warmup-sec", "0"}, {"--measure-sec", "-1"},
-        {"--warmup-sec", "nan"}, {"--measure-sec", "inf"}, {"--format", "bogus"},
+        {"--mode", "other"},
+        {"--task", "pose"},
+        {"--channels", "0"},
+        {"--channels", "65"},
+        {"--batch", "0"},
+        {"--batch", "33"},
+        {"--pattern", "random"},
+        {"--warmup-sec", "0"},
+        {"--measure-sec", "-1"},
+        {"--warmup-sec", "nan"},
+        {"--measure-sec", "inf"},
+        {"--format", "bogus"},
     };
     pb::AbEnv env;
     for (std::size_t i = 0; i < mutations.size(); ++i) {
@@ -318,14 +348,47 @@ TEST(GpuPipelineBenchmarkTest, RejectsInvalidValues) {
     }
 
     // Missing required options.
-    const std::vector<std::vector<std::string> > incomplete = {
+    const std::vector<std::vector<std::string>> incomplete = {
         {"prog"},
-        {"prog", "--mode", "staged", "--task", "detection", "--engine", "e", "--channels", "1",
-         "--batch", "1", "--pattern", "steady"},
-        {"prog", "--mode", "staged", "--model", "m", "--task", "detection", "--engine", "e",
-         "--channels", "1", "--batch", "1"},
-        {"prog", "--mode", "staged", "--model", "m", "--task", "detection", "--channels", "1",
-         "--batch", "1", "--pattern", "steady"},
+        {"prog",
+         "--mode",
+         "staged",
+         "--task",
+         "detection",
+         "--engine",
+         "e",
+         "--channels",
+         "1",
+         "--batch",
+         "1",
+         "--pattern",
+         "steady"},
+        {"prog",
+         "--mode",
+         "staged",
+         "--model",
+         "m",
+         "--task",
+         "detection",
+         "--engine",
+         "e",
+         "--channels",
+         "1",
+         "--batch",
+         "1"},
+        {"prog",
+         "--mode",
+         "staged",
+         "--model",
+         "m",
+         "--task",
+         "detection",
+         "--channels",
+         "1",
+         "--batch",
+         "1",
+         "--pattern",
+         "steady"},
     };
     for (std::size_t i = 0; i < incomplete.size(); ++i) {
         std::vector<std::string> args = incomplete[i];

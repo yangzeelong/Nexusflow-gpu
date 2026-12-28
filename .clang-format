@@ -1,0 +1,175 @@
+---
+Language: Cpp
+BasedOnStyle: Google
+
+# --- Indentation & width ---
+IndentWidth: 4
+TabWidth: 4
+UseTab: Never
+ColumnLimit: 120
+ContinuationIndentWidth: 4
+ConstructorInitializerIndentWidth: 4
+NamespaceIndentation: None
+AccessModifierOffset: -4
+
+# --- Alignment ---
+AlignAfterOpenBracket: Align
+AlignConsecutiveAssignments: false
+AlignConsecutiveDeclarations: false
+AlignConsecutiveMacros: true
+AlignEscapedNewlines: Left
+AlignOperands: true
+AlignTrailingComments: true
+
+# --- Braces (Attach / K&R) ---
+BreakBeforeBraces: Custom
+BraceWrapping:
+  AfterCaseLabel: false
+  AfterClass: false
+  AfterControlStatement: Never
+  AfterEnum: false
+  AfterFunction: false
+  AfterNamespace: false
+  AfterStruct: false
+  AfterUnion: false
+  AfterExternBlock: false
+  BeforeCatch: false
+  BeforeElse: false
+  BeforeLambdaBody: false
+  BeforeWhile: false
+  IndentBraces: false
+  SplitEmptyFunction: true
+  SplitEmptyRecord: true
+  SplitEmptyNamespace: true
+
+# --- Short statements on single line ---
+AllowShortBlocksOnASingleLine: Never
+AllowShortCaseLabelsOnASingleLine: false
+AllowShortEnumsOnASingleLine: false
+AllowShortFunctionsOnASingleLine: Inline
+AllowShortIfStatementsOnASingleLine: Never
+AllowShortLambdasOnASingleLine: All
+AllowShortLoopsOnASingleLine: false
+
+# --- All-on-one-line options ---
+AllowAllArgumentsOnNextLine: true
+AllowAllParametersOfDeclarationOnNextLine: true
+
+# --- Binary & ternary operators ---
+BreakBeforeBinaryOperators: None
+BreakBeforeTernaryOperators: true
+SpaceBeforeAssignmentOperators: true
+
+# --- Templates ---
+AlwaysBreakTemplateDeclarations: Yes
+SpaceAfterTemplateKeyword: true
+
+# --- Constructor initializers ---
+BreakConstructorInitializers: BeforeColon
+BreakInheritanceList: BeforeColon
+ConstructorInitializerAllOnOneLineOrOnePerLine: true
+SpaceBeforeCtorInitializerColon: true
+SpaceBeforeInheritanceColon: true
+
+# --- Namespaces ---
+CompactNamespaces: false
+FixNamespaceComments: true
+
+# --- Includes ---
+SortIncludes: CaseSensitive
+IncludeBlocks: Regroup
+IncludeCategories:
+  # This project's own public headers (<nexusflow_gpu/...>)
+  - Regex: '^<nexusflow_gpu/'
+    Priority: 0
+  # Local headers included with quotes (same-directory / relative paths)
+  - Regex: '^"'
+    Priority: 1
+  # Upstream NexusFlow framework headers
+  - Regex: '^<nexusflow/'
+    Priority: 2
+  # CUDA runtime / driver headers
+  - Regex: '^<(cuda|curand|cublas|cudnn|nvrtc|nvtx)[A-Za-z0-9_]*\.h>'
+    Priority: 3
+  # C / POSIX system headers
+  - Regex: '^<([a-z_][a-z0-9_]*\.h|sys/|arpa/)'
+    Priority: 4
+  # C++ standard library headers
+  - Regex: '^<[a-z_]+>'
+    Priority: 5
+  # Remaining third-party / external headers
+  - Regex: '^<.*\.h>'
+    Priority: 6
+  - Regex: '^<.*>'
+    Priority: 7
+IncludeIsMainRegex: '([-_](test|unittest))?$'
+
+# --- Spacing ---
+SpaceAfterCStyleCast: false
+SpaceAfterLogicalNot: false
+SpaceBeforeParens: ControlStatements
+SpaceBeforeRangeBasedForLoopColon: true
+SpaceBeforeSquareBrackets: false
+SpaceInEmptyBlock: false
+SpaceInEmptyParentheses: false
+SpacesBeforeTrailingComments: 2
+SpacesInAngles: false
+SpacesInCStyleCastParentheses: false
+SpacesInConditionalStatement: false
+SpacesInContainerLiterals: false
+SpacesInParentheses: false
+SpacesInSquareBrackets: false
+
+# --- Pointer & reference ---
+PointerAlignment: Left
+DerivePointerAlignment: false
+
+# --- Packing ---
+BinPackArguments: false
+BinPackParameters: false
+
+# --- Misc ---
+Cpp11BracedListStyle: true
+IndentCaseLabels: true
+IndentGotoLabels: true
+IndentPPDirectives: None
+IndentWrappedFunctionNames: false
+KeepEmptyLinesAtTheStartOfBlocks: false
+MaxEmptyLinesToKeep: 1
+ReflowComments: true
+SortUsingDeclarations: true
+Standard: c++14
+StatementMacros:
+  - NEXUSFLOW_REGISTER_MODULE
+  - Q_UNUSED
+MacroBlockBegin: ''
+MacroBlockEnd: ''
+ForEachMacros:
+  - foreach
+  - Q_FOREACH
+
+# --- Comments ---
+CommentPragmas: '^ (IWYU pragma|NOLINT|clang-format)'
+
+# --- String literals ---
+AlwaysBreakBeforeMultilineStrings: true
+BreakStringLiterals: true
+
+# --- Return type ---
+AlwaysBreakAfterDefinitionReturnType: None
+AlwaysBreakAfterReturnType: None
+PenaltyReturnTypeOnItsOwnLine: 20
+
+# --- Penalties ---
+PenaltyBreakAssignment: 2
+PenaltyBreakBeforeFirstCallParameter: 1
+PenaltyBreakComment: 300
+PenaltyBreakFirstLessLess: 120
+PenaltyBreakString: 1000
+PenaltyBreakTemplateDeclaration: 10
+PenaltyExcessCharacter: 1000000
+
+# --- Line endings ---
+DeriveLineEnding: true
+UseCRLF: false
+...

@@ -1,10 +1,3 @@
-#include <nexusflow/Config.hpp>
-#include <nexusflow/Message.hpp>
-#include <nexusflow/Metrics.hpp>
-#include <nexusflow/ModuleFactory.hpp>
-#include <nexusflow/Pipeline.hpp>
-#include <nexusflow/PipelineBuilder.hpp>
-#include <nexusflow/PipelineContext.hpp>
 #include <nexusflow_gpu/GpuExtension.hpp>
 #include <nexusflow_gpu/core/GpuDevice.hpp>
 #include <nexusflow_gpu/core/GpuMemoryPool.hpp>
@@ -15,7 +8,13 @@
 #include <nexusflow_gpu/modules/GpuPreprocessModule.hpp>
 #include <nexusflow_gpu/payload/GpuPayload.hpp>
 
-#include <gtest/gtest.h>
+#include <nexusflow/Config.hpp>
+#include <nexusflow/Message.hpp>
+#include <nexusflow/Metrics.hpp>
+#include <nexusflow/ModuleFactory.hpp>
+#include <nexusflow/Pipeline.hpp>
+#include <nexusflow/PipelineBuilder.hpp>
+#include <nexusflow/PipelineContext.hpp>
 
 #include <chrono>
 #include <cstdint>
@@ -24,6 +23,8 @@
 #include <mutex>
 #include <string>
 #include <vector>
+
+#include <gtest/gtest.h>
 
 namespace {
 
@@ -61,9 +62,7 @@ public:
     DetectionBatchSink(std::string name, std::promise<DetectionBatch>& promise)
         : Module(std::move(name)), m_promise(promise) {}
 
-    void Process(Message& inputMessage) override {
-        m_promise.set_value(inputMessage.Borrow<DetectionBatch>());
-    }
+    void Process(Message& inputMessage) override { m_promise.set_value(inputMessage.Borrow<DetectionBatch>()); }
 
 private:
     std::promise<DetectionBatch>& m_promise;
@@ -85,16 +84,15 @@ public:
     std::vector<TensorBindingSpec> GetInputSpecs() const override { return {}; }
     std::vector<TensorBindingSpec> GetOutputSpecs() const override { return {}; }
 
-    ErrorCode InferAsync(const std::vector<GpuTensor>& inputs,
-                         std::vector<GpuTensor>& outputs,
-                         GpuStream& stream) override {
+    ErrorCode
+    InferAsync(const std::vector<GpuTensor>& inputs, std::vector<GpuTensor>& outputs, GpuStream& stream) override {
         outputs.clear();
         for (std::size_t i = 0; i < inputs.size(); ++i) {
             const float rows[4 * 6] = {
-                0.0f,  0.0f,  10.0f, 10.0f, 0.90f, 0.0f, // kept (class 0)
-                1.0f,  1.0f,  10.0f, 10.0f, 0.80f, 0.0f, // high IoU overlap with class 0 -> suppressed
-                1.0f,  1.0f,  10.0f, 10.0f, 0.70f, 1.0f, // different class 1 -> kept
-                20.0f, 20.0f, 30.0f, 30.0f, 0.10f, 0.0f, // below threshold -> filtered
+                0.0f,  0.0f,  10.0f, 10.0f, 0.90f, 0.0f,  // kept (class 0)
+                1.0f,  1.0f,  10.0f, 10.0f, 0.80f, 0.0f,  // high IoU overlap with class 0 -> suppressed
+                1.0f,  1.0f,  10.0f, 10.0f, 0.70f, 1.0f,  // different class 1 -> kept
+                20.0f, 20.0f, 30.0f, 30.0f, 0.10f, 0.0f,  // below threshold -> filtered
             };
             GpuTensor out;
             out.name = "dets";
@@ -144,9 +142,9 @@ TEST(GpuVisionPipelineTest, PreprocessConvertsBgr8ToNormalizedNchwRgb) {
     // 2x2 BGR8 frame with constant pixel (B=51, G=102, R=255) -> RGB = (1.0, 0.4, 0.2)
     std::vector<std::uint8_t> bgr(2u * 2u * 3u);
     for (std::size_t i = 0; i < 4; ++i) {
-        bgr[i * 3u + 0u] = 51;  // B
-        bgr[i * 3u + 1u] = 102; // G
-        bgr[i * 3u + 2u] = 255; // R
+        bgr[i * 3u + 0u] = 51;   // B
+        bgr[i * 3u + 1u] = 102;  // G
+        bgr[i * 3u + 2u] = 255;  // R
     }
 
     GpuFrame frame;
@@ -288,6 +286,7 @@ TEST(GpuVisionPipelineTest, PostprocessDecodesYoloV8TensorShape) {
     public:
         FrameDetSink(std::string name, std::promise<FrameDetections>& p) : Module(std::move(name)), m_p(p) {}
         void Process(Message& msg) override { m_p.set_value(msg.Borrow<FrameDetections>()); }
+
     private:
         std::promise<FrameDetections>& m_p;
     };
@@ -336,4 +335,4 @@ TEST(GpuVisionPipelineTest, PostprocessDecodesYoloV8TensorShape) {
     ASSERT_EQ(ErrorCode::SUCCESS, pipeline->DeInit());
 }
 
-} // namespace
+}  // namespace

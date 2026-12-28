@@ -1,8 +1,8 @@
 #include <nexusflow_gpu/core/GpuBuffer.hpp>
-
 #include <nexusflow_gpu/core/GpuDevice.hpp>
 #include <nexusflow_gpu/core/GpuEvent.hpp>
 #include <nexusflow_gpu/core/GpuStream.hpp>
+
 #include <nexusflow/Logging.hpp>
 
 #include <atomic>
@@ -68,22 +68,16 @@ std::shared_ptr<GpuBuffer> GpuBuffer::Allocate(std::size_t bytes, int deviceId, 
     return std::shared_ptr<GpuBuffer>(new GpuBuffer(ptr, bytes, deviceId, type, std::move(deleter)));
 }
 
-std::shared_ptr<GpuBuffer> GpuBuffer::WrapExternal(void* ptr,
-                                                   std::size_t bytes,
-                                                   int deviceId,
-                                                   MemoryType type,
-                                                   Deleter deleter) {
+std::shared_ptr<GpuBuffer>
+GpuBuffer::WrapExternal(void* ptr, std::size_t bytes, int deviceId, MemoryType type, Deleter deleter) {
     if (ptr == nullptr || bytes == 0 || deviceId < 0) {
         return nullptr;
     }
     return std::shared_ptr<GpuBuffer>(new GpuBuffer(ptr, bytes, deviceId, type, std::move(deleter)));
 }
 
-std::shared_ptr<GpuBuffer> GpuBuffer::WrapExternal(void* ptr,
-                                                   std::size_t bytes,
-                                                   int deviceId,
-                                                   MemoryType type,
-                                                   CompletionDeleter completionDeleter) {
+std::shared_ptr<GpuBuffer> GpuBuffer::WrapExternal(
+    void* ptr, std::size_t bytes, int deviceId, MemoryType type, CompletionDeleter completionDeleter) {
     if (ptr == nullptr || bytes == 0 || deviceId < 0) {
         return nullptr;
     }
@@ -246,8 +240,8 @@ bool GpuBuffer::CopyFrom(const GpuBuffer& src, const GpuStream* stream) {
     cudaMemcpyKind kind = cudaMemcpyDefault;
     cudaError_t err = cudaSuccess;
     if (stream != nullptr && stream->IsValid()) {
-        err = cudaMemcpyAsync(m_ptr, src.Data(), src.SizeBytes(), kind,
-                              static_cast<cudaStream_t>(stream->NativeHandle()));
+        err = cudaMemcpyAsync(
+            m_ptr, src.Data(), src.SizeBytes(), kind, static_cast<cudaStream_t>(stream->NativeHandle()));
     } else {
         err = cudaMemcpy(m_ptr, src.Data(), src.SizeBytes(), kind);
         if (err == cudaSuccess) {
@@ -281,5 +275,5 @@ std::shared_ptr<GpuBuffer> GpuBuffer::Clone(const GpuStream* stream) const {
     return copy;
 }
 
-} // namespace gpu
-} // namespace nexusflow
+}  // namespace gpu
+}  // namespace nexusflow

@@ -1,3 +1,10 @@
+#include <nexusflow_gpu/GpuExtension.hpp>
+#include <nexusflow_gpu/core/GpuDevice.hpp>
+#include <nexusflow_gpu/core/GpuMemoryPool.hpp>
+#include <nexusflow_gpu/modules/GpuBatcherModule.hpp>
+#include <nexusflow_gpu/modules/GpuModuleBase.hpp>
+#include <nexusflow_gpu/payload/GpuPayload.hpp>
+
 #include <nexusflow/Config.hpp>
 #include <nexusflow/Message.hpp>
 #include <nexusflow/Metrics.hpp>
@@ -6,14 +13,6 @@
 #include <nexusflow/PipelineBuilder.hpp>
 #include <nexusflow/PipelineContext.hpp>
 #include <nexusflow/QueueFullPolicy.hpp>
-#include <nexusflow_gpu/GpuExtension.hpp>
-#include <nexusflow_gpu/core/GpuDevice.hpp>
-#include <nexusflow_gpu/core/GpuMemoryPool.hpp>
-#include <nexusflow_gpu/modules/GpuBatcherModule.hpp>
-#include <nexusflow_gpu/modules/GpuModuleBase.hpp>
-#include <nexusflow_gpu/payload/GpuPayload.hpp>
-
-#include <gtest/gtest.h>
 
 #include <atomic>
 #include <chrono>
@@ -24,6 +23,8 @@
 #include <string>
 #include <thread>
 #include <vector>
+
+#include <gtest/gtest.h>
 
 namespace {
 
@@ -115,11 +116,11 @@ TEST(GpuPhase2Test, MemoryPoolReuseCapTrimAndOutlivingBuffer) {
         GTEST_SKIP() << "No GPU device available on this host";
     }
 
-    GpuMemoryPool pool(0, 1024); // cap cache at 1024 bytes
+    GpuMemoryPool pool(0, 1024);  // cap cache at 1024 bytes
     void* firstPtr = nullptr;
 
     {
-        auto b1 = pool.Acquire(300, MemoryType::kDevice); // rounds up to 512 bucket
+        auto b1 = pool.Acquire(300, MemoryType::kDevice);  // rounds up to 512 bucket
         ASSERT_NE(nullptr, b1);
         EXPECT_EQ(300u, b1->SizeBytes());
         firstPtr = b1->Data();
@@ -132,7 +133,7 @@ TEST(GpuPhase2Test, MemoryPoolReuseCapTrimAndOutlivingBuffer) {
 
     // Returned to pool; next acquire of same bucket reuses exact pointer.
     {
-        auto b2 = pool.Acquire(400, MemoryType::kDevice); // also rounds up to 512 bucket
+        auto b2 = pool.Acquire(400, MemoryType::kDevice);  // also rounds up to 512 bucket
         ASSERT_NE(nullptr, b2);
         EXPECT_EQ(firstPtr, b2->Data());
 
@@ -249,7 +250,7 @@ TEST(GpuPhase2Test, BackpressureDropAndStopReclaimAllPooledBuffers) {
 
     PipelineBuilder builder;
     builder.AddModules(src, producer, consumer).Connect(src, producer).Connect(producer, consumer);
-    auto pipeline = builder.Build(2); // intentionally tiny capacity to trigger drops
+    auto pipeline = builder.Build(2);  // intentionally tiny capacity to trigger drops
     ASSERT_NE(nullptr, pipeline);
     pipeline->GetContext()->WithQueueFullPolicy(QueueFullPolicy::kDropOldest);
 
@@ -274,4 +275,4 @@ TEST(GpuPhase2Test, BackpressureDropAndStopReclaimAllPooledBuffers) {
     EXPECT_EQ(stats.allocationsTotal + stats.hitsTotal, stats.recycledTotal + stats.freedTotal);
 }
 
-} // namespace
+}  // namespace

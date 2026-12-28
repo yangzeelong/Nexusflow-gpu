@@ -1,10 +1,3 @@
-#include <nexusflow/Config.hpp>
-#include <nexusflow/Message.hpp>
-#include <nexusflow/Metrics.hpp>
-#include <nexusflow/ModuleFactory.hpp>
-#include <nexusflow/Pipeline.hpp>
-#include <nexusflow/PipelineBuilder.hpp>
-#include <nexusflow/PipelineContext.hpp>
 #include <nexusflow_gpu/GpuExtension.hpp>
 #include <nexusflow_gpu/core/GpuBuffer.hpp>
 #include <nexusflow_gpu/core/GpuDevice.hpp>
@@ -19,7 +12,13 @@
 #include <nexusflow_gpu/modules/GpuPreprocessModule.hpp>
 #include <nexusflow_gpu/payload/GpuPayload.hpp>
 
-#include <gtest/gtest.h>
+#include <nexusflow/Config.hpp>
+#include <nexusflow/Message.hpp>
+#include <nexusflow/Metrics.hpp>
+#include <nexusflow/ModuleFactory.hpp>
+#include <nexusflow/Pipeline.hpp>
+#include <nexusflow/PipelineBuilder.hpp>
+#include <nexusflow/PipelineContext.hpp>
 
 #include <chrono>
 #include <condition_variable>
@@ -30,6 +29,8 @@
 #include <stdexcept>
 #include <string>
 #include <vector>
+
+#include <gtest/gtest.h>
 
 namespace {
 
@@ -120,14 +121,13 @@ public:
     std::vector<TensorBindingSpec> GetInputSpecs() const override { return {}; }
     std::vector<TensorBindingSpec> GetOutputSpecs() const override { return {}; }
 
-    ErrorCode InferAsync(const std::vector<GpuTensor>& inputs,
-                         std::vector<GpuTensor>& outputs,
-                         GpuStream& stream) override {
+    ErrorCode
+    InferAsync(const std::vector<GpuTensor>& inputs, std::vector<GpuTensor>& outputs, GpuStream& stream) override {
         if (!m_loaded || inputs.empty()) {
             return ErrorCode::FAILURE;
         }
         const std::size_t B = inputs.size();
-        const std::size_t C = 5; // 4 box + 1 class
+        const std::size_t C = 5;  // 4 box + 1 class
         const std::size_t A = 1;
         std::vector<float> packedData(B * C * A, 0.0f);
         for (std::size_t b = 0; b < B; ++b) {
@@ -136,11 +136,11 @@ public:
                 return ErrorCode::FAILURE;
             }
             float* base = packedData.data() + b * C * A;
-            base[0] = tag;   // cx = tag
-            base[1] = 20.0f; // cy
-            base[2] = 10.0f; // w
-            base[3] = 10.0f; // h
-            base[4] = 0.90f; // score
+            base[0] = tag;    // cx = tag
+            base[1] = 20.0f;  // cy
+            base[2] = 10.0f;  // w
+            base[3] = 10.0f;  // h
+            base[4] = 0.90f;  // score
         }
 
         GpuTensor out;
@@ -181,9 +181,8 @@ public:
     std::vector<TensorBindingSpec> GetInputSpecs() const override { return {}; }
     std::vector<TensorBindingSpec> GetOutputSpecs() const override { return {}; }
 
-    ErrorCode InferAsync(const std::vector<GpuTensor>& inputs,
-                         std::vector<GpuTensor>& outputs,
-                         GpuStream& stream) override {
+    ErrorCode
+    InferAsync(const std::vector<GpuTensor>& inputs, std::vector<GpuTensor>& outputs, GpuStream& stream) override {
         if (!m_loaded || inputs.size() != 1) {
             return ErrorCode::FAILURE;
         }
@@ -657,9 +656,24 @@ TEST(GpuWave1ContractTest, PostprocessValidatesShape0AndXyxy6BatchStrategy) {
         ASSERT_EQ(ErrorCode::SUCCESS, pipeline->Start());
 
         const std::vector<float> rows = {
-            1.0f, 2.0f, 10.0f, 20.0f, 0.90f, 0.0f,
-            3.0f, 4.0f, 30.0f, 40.0f, 0.85f, 1.0f,
-            5.0f, 6.0f, 50.0f, 60.0f, 0.80f, 2.0f,
+            1.0f,
+            2.0f,
+            10.0f,
+            20.0f,
+            0.90f,
+            0.0f,
+            3.0f,
+            4.0f,
+            30.0f,
+            40.0f,
+            0.85f,
+            1.0f,
+            5.0f,
+            6.0f,
+            50.0f,
+            60.0f,
+            0.80f,
+            2.0f,
         };
         GpuTensor packed;
         packed.shape = {3, 1, 6};
@@ -899,4 +913,4 @@ TEST(GpuWave1ContractTest, MemoryPoolMixedErrorAndPendingWaitsBeforePoison) {
     }
 }
 
-} // namespace
+}  // namespace

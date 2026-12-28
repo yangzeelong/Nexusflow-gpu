@@ -1,14 +1,13 @@
-#include <nexusflow_gpu/inference/ModelEngine.hpp>
-
 #include <nexusflow_gpu/core/GpuDevice.hpp>
 #include <nexusflow_gpu/core/GpuEvent.hpp>
 #include <nexusflow_gpu/core/GpuMemoryPool.hpp>
 #include <nexusflow_gpu/core/GpuStream.hpp>
 #include <nexusflow_gpu/inference/InferContext.hpp>
+#include <nexusflow_gpu/inference/ModelEngine.hpp>
 #include <nexusflow_gpu/payload/GpuPayload.hpp>
 
-#include <cerrno>
 #include <cctype>
+#include <cerrno>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -33,13 +32,11 @@ namespace {
 
 std::string TrimCopy(const std::string& value) {
     std::size_t begin = 0;
-    while (begin < value.size() &&
-           std::isspace(static_cast<unsigned char>(value[begin])) != 0) {
+    while (begin < value.size() && std::isspace(static_cast<unsigned char>(value[begin])) != 0) {
         ++begin;
     }
     std::size_t end = value.size();
-    while (end > begin &&
-           std::isspace(static_cast<unsigned char>(value[end - 1])) != 0) {
+    while (end > begin && std::isspace(static_cast<unsigned char>(value[end - 1])) != 0) {
         --end;
     }
     return value.substr(begin, end - begin);
@@ -59,8 +56,8 @@ bool ParseShapeOption(const std::string& text,
     std::size_t start = 0;
     while (true) {
         const std::size_t comma = trimmed.find(',', start);
-        const std::string token = TrimCopy(
-            trimmed.substr(start, comma == std::string::npos ? std::string::npos : comma - start));
+        const std::string token =
+            TrimCopy(trimmed.substr(start, comma == std::string::npos ? std::string::npos : comma - start));
         if (token.empty()) {
             error = "shape option contains an empty dimension";
             return false;
@@ -105,8 +102,7 @@ bool ParseFloatOption(const std::string& text, float& value, std::string& error)
     errno = 0;
     char* end = nullptr;
     const double parsed = std::strtod(trimmed.c_str(), &end);
-    if (errno == ERANGE || end == trimmed.c_str() || *end != '\0' ||
-        !std::isfinite(parsed)) {
+    if (errno == ERANGE || end == trimmed.c_str() || *end != '\0' || !std::isfinite(parsed)) {
         error = "mock.output.fill must be a finite floating-point constant";
         return false;
     }
@@ -114,9 +110,7 @@ bool ParseFloatOption(const std::string& text, float& value, std::string& error)
     return true;
 }
 
-bool ComputeResolvedShapeBytes(const std::vector<std::int64_t>& shape,
-                               DataType dtype,
-                               std::size_t& bytes) {
+bool ComputeResolvedShapeBytes(const std::vector<std::int64_t>& shape, DataType dtype, std::size_t& bytes) {
     if (shape.empty()) {
         return false;
     }
@@ -133,17 +127,14 @@ bool ComputeResolvedShapeBytes(const std::vector<std::int64_t>& shape,
         elements *= udim;
     }
     const std::size_t elementBytes = DataTypeSizeBytes(dtype);
-    if (elementBytes == 0 ||
-        elements > std::numeric_limits<std::size_t>::max() / elementBytes) {
+    if (elementBytes == 0 || elements > std::numeric_limits<std::size_t>::max() / elementBytes) {
         return false;
     }
     bytes = elements * elementBytes;
     return true;
 }
 
-bool ResolveMockShape(const std::vector<std::int64_t>& spec,
-                      std::int64_t batch,
-                      std::vector<std::int64_t>& resolved) {
+bool ResolveMockShape(const std::vector<std::int64_t>& spec, std::int64_t batch, std::vector<std::int64_t>& resolved) {
     if (spec.empty() || batch <= 0) {
         return false;
     }
@@ -161,9 +152,7 @@ bool ResolveMockShape(const std::vector<std::int64_t>& spec,
     return true;
 }
 
-bool ValidateMockShape(const std::vector<std::int64_t>& shape,
-                       bool allowNonBatchDynamic,
-                       std::string& error) {
+bool ValidateMockShape(const std::vector<std::int64_t>& shape, bool allowNonBatchDynamic, std::string& error) {
     if (shape.empty()) {
         error = "shape must have at least one dimension";
         return false;
@@ -177,36 +166,32 @@ bool ValidateMockShape(const std::vector<std::int64_t>& shape,
             continue;
         }
         if (shape[i] <= 0) {
-            error = allowNonBatchDynamic
-                ? "dimensions must be positive or -1"
-                : "only the leading batch dimension may be dynamic (-1)";
+            error = allowNonBatchDynamic ? "dimensions must be positive or -1"
+                                         : "only the leading batch dimension may be dynamic (-1)";
             return false;
         }
     }
     return true;
 }
 
-std::vector<std::pair<std::int64_t, std::int64_t> > BuildStaticOutputRanges(
-    const std::vector<std::int64_t>& shape) {
-    std::vector<std::pair<std::int64_t, std::int64_t> > ranges(shape.size());
+std::vector<std::pair<std::int64_t, std::int64_t>> BuildStaticOutputRanges(const std::vector<std::int64_t>& shape) {
+    std::vector<std::pair<std::int64_t, std::int64_t>> ranges(shape.size());
     for (std::size_t d = 0; d < shape.size(); ++d) {
         if (shape[d] > 0) {
             ranges[d] = std::make_pair(shape[d], shape[d]);
         } else {
-            ranges[d] = std::make_pair(static_cast<std::int64_t>(-1),
-                                       static_cast<std::int64_t>(-1));
+            ranges[d] = std::make_pair(static_cast<std::int64_t>(-1), static_cast<std::int64_t>(-1));
         }
     }
     return ranges;
 }
 
-bool BuildMockProfileRanges(
-    const TensorBindingSpec& input,
-    int maxBatchSize,
-    const std::vector<std::int64_t>& minShape,
-    const std::vector<std::int64_t>& maxShape,
-    std::vector<std::pair<std::int64_t, std::int64_t> >& ranges,
-    std::string& error) {
+bool BuildMockProfileRanges(const TensorBindingSpec& input,
+                            int maxBatchSize,
+                            const std::vector<std::int64_t>& minShape,
+                            const std::vector<std::int64_t>& maxShape,
+                            std::vector<std::pair<std::int64_t, std::int64_t>>& ranges,
+                            std::string& error) {
     ranges.clear();
     if (minShape.size() != input.shape.size() || maxShape.size() != input.shape.size()) {
         error = "profile min/max shapes must have the same rank as the input";
@@ -225,8 +210,8 @@ bool BuildMockProfileRanges(
         }
         if (input.shape[i] > 0) {
             if (minShape[i] != input.shape[i] || maxShape[i] != input.shape[i]) {
-                error = "profile range for static input dimension " + std::to_string(i) +
-                        " must equal " + std::to_string(input.shape[i]);
+                error = "profile range for static input dimension " + std::to_string(i) + " must equal " +
+                        std::to_string(input.shape[i]);
                 return false;
             }
         } else if (i == 0) {
@@ -244,8 +229,7 @@ bool BuildMockProfileRanges(
     return true;
 }
 
-const std::string& LookupOption(const std::unordered_map<std::string, std::string>& options,
-                                const char* key) {
+const std::string& LookupOption(const std::unordered_map<std::string, std::string>& options, const char* key) {
     static const std::string empty;
     const auto it = options.find(key);
     return it == options.end() ? empty : it->second;
@@ -263,8 +247,7 @@ public:
         if (msg == nullptr) {
             return;
         }
-        if (severity == Severity::kINTERNAL_ERROR || severity == Severity::kERROR ||
-            severity == Severity::kWARNING) {
+        if (severity == Severity::kINTERNAL_ERROR || severity == Severity::kERROR || severity == Severity::kWARNING) {
             std::fprintf(stderr, "[NexusFlowGPU][TRT] %s\n", msg);
         }
     }
@@ -331,9 +314,9 @@ bool ValidateTrtBindingShape(const std::vector<std::int64_t>& shape) {
     return true;
 }
 
-#endif // NF_GPU_HAS_TENSORRT && NF_GPU_HAS_CUDA
+#endif  // NF_GPU_HAS_TENSORRT && NF_GPU_HAS_CUDA
 
-} // namespace
+}  // namespace
 
 void* ModelEngine::Impl::TrtEngineHandle() const {
 #if NF_GPU_HAS_TENSORRT && NF_GPU_HAS_CUDA
@@ -347,8 +330,7 @@ void* ModelEngine::Impl::TrtEngineHandle() const {
 #endif
 }
 
-ModelEngine::ModelEngine()
-    : m_impl(new Impl()) {}
+ModelEngine::ModelEngine() : m_impl(new Impl()) {}
 
 ModelEngine::~ModelEngine() {
     if (!m_impl) {
@@ -366,8 +348,7 @@ ModelEngine::~ModelEngine() {
     m_impl.reset();
 }
 
-ModelEngine::ModelEngine(ModelEngine&& other) noexcept
-    : m_impl(std::move(other.m_impl)) {}
+ModelEngine::ModelEngine(ModelEngine&& other) noexcept : m_impl(std::move(other.m_impl)) {}
 
 ModelEngine& ModelEngine::operator=(ModelEngine&& other) noexcept {
     if (this != &other) {
@@ -416,8 +397,7 @@ ErrorCode ModelEngine::Load(const ModelEngineConfig& config) {
     };
 
     if (config.backend != "mock" && config.backend != "tensorrt") {
-        return fail("ModelEngine::Load: unsupported backend '" + config.backend +
-                    "' (expected 'tensorrt' or 'mock')");
+        return fail("ModelEngine::Load: unsupported backend '" + config.backend + "' (expected 'tensorrt' or 'mock')");
     }
     if (config.maxBatchSize < 1) {
         return fail("ModelEngine::Load: maxBatchSize must be >= 1");
@@ -435,9 +415,7 @@ ErrorCode ModelEngine::Load(const ModelEngineConfig& config) {
 
         std::string error;
         if (HasOption(config.backendOptions, "mock.input.shape")) {
-            if (!ParseShapeOption(LookupOption(config.backendOptions, "mock.input.shape"),
-                                  true,
-                                  input.shape, error)) {
+            if (!ParseShapeOption(LookupOption(config.backendOptions, "mock.input.shape"), true, input.shape, error)) {
                 return fail("ModelEngine::Load: invalid mock.input.shape: " + error);
             }
         }
@@ -451,9 +429,8 @@ ErrorCode ModelEngine::Load(const ModelEngineConfig& config) {
         output.shape = input.shape;
         output.isInput = false;
         if (HasOption(config.backendOptions, "mock.output.shape")) {
-            if (!ParseShapeOption(LookupOption(config.backendOptions, "mock.output.shape"),
-                                  false,
-                                  output.shape, error)) {
+            if (!ParseShapeOption(
+                    LookupOption(config.backendOptions, "mock.output.shape"), false, output.shape, error)) {
                 return fail("ModelEngine::Load: invalid mock.output.shape: " + error);
             }
         }
@@ -463,9 +440,8 @@ ErrorCode ModelEngine::Load(const ModelEngineConfig& config) {
 
         const std::int64_t maxBatch = static_cast<std::int64_t>(config.maxBatchSize);
         if (input.shape[0] > 0 && input.shape[0] != maxBatch) {
-            return fail("ModelEngine::Load: static mock input batch " +
-                        std::to_string(input.shape[0]) + " must equal maxBatchSize " +
-                        std::to_string(maxBatch));
+            return fail("ModelEngine::Load: static mock input batch " + std::to_string(input.shape[0]) +
+                        " must equal maxBatchSize " + std::to_string(maxBatch));
         }
         if (output.shape[0] > 0 && output.shape[0] > maxBatch) {
             return fail("ModelEngine::Load: static mock output batch exceeds maxBatchSize");
@@ -474,31 +450,27 @@ ErrorCode ModelEngine::Load(const ModelEngineConfig& config) {
             return fail("ModelEngine::Load: static mock input and output batches differ");
         }
 
-        std::vector<std::vector<std::pair<std::int64_t, std::int64_t> > > inputProfileRanges;
-        const bool hasMinProfile =
-            HasOption(config.backendOptions, "mock.input.profile.minShape");
-        const bool hasMaxProfile =
-            HasOption(config.backendOptions, "mock.input.profile.maxShape");
+        std::vector<std::vector<std::pair<std::int64_t, std::int64_t>>> inputProfileRanges;
+        const bool hasMinProfile = HasOption(config.backendOptions, "mock.input.profile.minShape");
+        const bool hasMaxProfile = HasOption(config.backendOptions, "mock.input.profile.maxShape");
         if (hasMinProfile != hasMaxProfile) {
-            return fail("ModelEngine::Load: mock.input.profile.minShape and maxShape "
-                        "must be provided together");
+            return fail(
+                "ModelEngine::Load: mock.input.profile.minShape and maxShape "
+                "must be provided together");
         }
         if (hasMinProfile) {
             std::vector<std::int64_t> minShape;
             std::vector<std::int64_t> maxShape;
             if (!ParseShapeOption(
-                    LookupOption(config.backendOptions, "mock.input.profile.minShape"),
-                    false, minShape, error)) {
+                    LookupOption(config.backendOptions, "mock.input.profile.minShape"), false, minShape, error)) {
                 return fail("ModelEngine::Load: invalid mock.input.profile.minShape: " + error);
             }
             if (!ParseShapeOption(
-                    LookupOption(config.backendOptions, "mock.input.profile.maxShape"),
-                    false, maxShape, error)) {
+                    LookupOption(config.backendOptions, "mock.input.profile.maxShape"), false, maxShape, error)) {
                 return fail("ModelEngine::Load: invalid mock.input.profile.maxShape: " + error);
             }
-            std::vector<std::pair<std::int64_t, std::int64_t> > ranges;
-            if (!BuildMockProfileRanges(input, config.maxBatchSize, minShape, maxShape,
-                                        ranges, error)) {
+            std::vector<std::pair<std::int64_t, std::int64_t>> ranges;
+            if (!BuildMockProfileRanges(input, config.maxBatchSize, minShape, maxShape, ranges, error)) {
                 return fail("ModelEngine::Load: invalid mock input profile: " + error);
             }
             inputProfileRanges.push_back(std::move(ranges));
@@ -507,8 +479,7 @@ ErrorCode ModelEngine::Load(const ModelEngineConfig& config) {
         bool fillEnabled = false;
         float fillValue = 0.0f;
         if (HasOption(config.backendOptions, "mock.output.fill")) {
-            if (!ParseFloatOption(LookupOption(config.backendOptions, "mock.output.fill"),
-                                  fillValue, error)) {
+            if (!ParseFloatOption(LookupOption(config.backendOptions, "mock.output.fill"), fillValue, error)) {
                 return fail("ModelEngine::Load: invalid mock.output.fill: " + error);
             }
             fillEnabled = true;
@@ -543,7 +514,7 @@ ErrorCode ModelEngine::Load(const ModelEngineConfig& config) {
             }
         }
 
-        std::vector<std::vector<std::pair<std::int64_t, std::int64_t> > > outputStaticRanges;
+        std::vector<std::vector<std::pair<std::int64_t, std::int64_t>>> outputStaticRanges;
         outputStaticRanges.push_back(BuildStaticOutputRanges(output.shape));
 
         m_impl->backend = "mock";
@@ -584,17 +555,14 @@ ErrorCode ModelEngine::Load(const ModelEngineConfig& config) {
 
     ScopedDeviceGuard deviceGuard(config.deviceId);
     if (!deviceGuard.IsValid()) {
-        return fail("ModelEngine::Load: failed to bind CUDA device " +
-                    std::to_string(config.deviceId));
+        return fail("ModelEngine::Load: failed to bind CUDA device " + std::to_string(config.deviceId));
     }
 
-    std::unique_ptr<nvinfer1::IRuntime> runtime(
-        nvinfer1::createInferRuntime(GetTrtLogger()));
+    std::unique_ptr<nvinfer1::IRuntime> runtime(nvinfer1::createInferRuntime(GetTrtLogger()));
     if (!runtime) {
         return fail("ModelEngine::Load: createInferRuntime failed");
     }
-    std::unique_ptr<nvinfer1::ICudaEngine> engine(
-        runtime->deserializeCudaEngine(serialized.data(), serialized.size()));
+    std::unique_ptr<nvinfer1::ICudaEngine> engine(runtime->deserializeCudaEngine(serialized.data(), serialized.size()));
     if (!engine) {
         return fail("ModelEngine::Load: deserializeCudaEngine failed for '" + config.modelPath + "'");
     }
@@ -621,8 +589,7 @@ ErrorCode ModelEngine::Load(const ModelEngineConfig& config) {
         if (!FromTrtDataType(engine->getTensorDataType(name.c_str()), spec.dtype)) {
             return fail("ModelEngine::Load: unsupported TensorRT data type for tensor '" + name + "'");
         }
-        if (!FromTrtDims(engine->getTensorShape(name.c_str()), spec.shape) ||
-            !ValidateTrtBindingShape(spec.shape)) {
+        if (!FromTrtDims(engine->getTensorShape(name.c_str()), spec.shape) || !ValidateTrtBindingShape(spec.shape)) {
             return fail("ModelEngine::Load: invalid TensorRT shape for tensor '" + name + "'");
         }
 
@@ -643,13 +610,12 @@ ErrorCode ModelEngine::Load(const ModelEngineConfig& config) {
 
     const std::int64_t maxBatch = static_cast<std::int64_t>(config.maxBatchSize);
     const int32_t nbProfiles = engine->getNbOptimizationProfiles();
-    std::vector<std::vector<std::pair<std::int64_t, std::int64_t> > > inputProfileRanges;
+    std::vector<std::vector<std::pair<std::int64_t, std::int64_t>>> inputProfileRanges;
     inputProfileRanges.resize(inputSpecs.size());
     std::int64_t staticInputBatch = 0;
     for (std::size_t i = 0; i < inputSpecs.size(); ++i) {
         const TensorBindingSpec& spec = inputSpecs[i];
-        std::vector<std::pair<std::int64_t, std::int64_t> >& ranges =
-            inputProfileRanges[i];
+        std::vector<std::pair<std::int64_t, std::int64_t>>& ranges = inputProfileRanges[i];
         ranges.resize(spec.shape.size());
         nvinfer1::Dims minProfileDims = {};
         nvinfer1::Dims maxProfileDims = {};
@@ -665,22 +631,24 @@ ErrorCode ModelEngine::Load(const ModelEngineConfig& config) {
                                 "' has a dynamic dimension but the engine exposes no "
                                 "optimization profile");
                 }
-                minProfileDims = engine->getProfileShape(
-                    spec.name.c_str(), 0, nvinfer1::OptProfileSelector::kMIN);
-                maxProfileDims = engine->getProfileShape(
-                    spec.name.c_str(), 0, nvinfer1::OptProfileSelector::kMAX);
+                minProfileDims = engine->getProfileShape(spec.name.c_str(), 0, nvinfer1::OptProfileSelector::kMIN);
+                maxProfileDims = engine->getProfileShape(spec.name.c_str(), 0, nvinfer1::OptProfileSelector::kMAX);
                 if (minProfileDims.nbDims != static_cast<int32_t>(spec.shape.size()) ||
                     maxProfileDims.nbDims != static_cast<int32_t>(spec.shape.size())) {
-                    return fail("ModelEngine::Load: TensorRT profile rank does not match "
-                                "input '" + spec.name + "'");
+                    return fail(
+                        "ModelEngine::Load: TensorRT profile rank does not match "
+                        "input '" +
+                        spec.name + "'");
                 }
                 hasProfileDims = true;
             }
             const std::int64_t minDim = static_cast<std::int64_t>(minProfileDims.d[d]);
             const std::int64_t maxDim = static_cast<std::int64_t>(maxProfileDims.d[d]);
             if (minDim <= 0 || maxDim <= 0 || minDim > maxDim) {
-                return fail("ModelEngine::Load: TensorRT profile kMIN/kMAX range is invalid "
-                            "for input '" + spec.name + "' dimension " + std::to_string(d));
+                return fail(
+                    "ModelEngine::Load: TensorRT profile kMIN/kMAX range is invalid "
+                    "for input '" +
+                    spec.name + "' dimension " + std::to_string(d));
             }
             ranges[d] = std::make_pair(minDim, maxDim);
         }
@@ -692,19 +660,22 @@ ErrorCode ModelEngine::Load(const ModelEngineConfig& config) {
                 return fail("ModelEngine::Load: TensorRT input tensors have differing static batch sizes");
             }
             if (maxBatch != spec.shape[0]) {
-                return fail("ModelEngine::Load: static TensorRT input '" + spec.name +
-                            "' batch " + std::to_string(spec.shape[0]) +
-                            " must equal maxBatchSize " + std::to_string(maxBatch));
+                return fail("ModelEngine::Load: static TensorRT input '" + spec.name + "' batch " +
+                            std::to_string(spec.shape[0]) + " must equal maxBatchSize " + std::to_string(maxBatch));
             }
         } else if (spec.shape[0] == -1) {
             const std::pair<std::int64_t, std::int64_t>& batchRange = ranges[0];
             if (maxBatch > batchRange.second) {
-                return fail("ModelEngine::Load: maxBatchSize exceeds TensorRT profile "
-                            "kMAX batch for '" + spec.name + "'");
+                return fail(
+                    "ModelEngine::Load: maxBatchSize exceeds TensorRT profile "
+                    "kMAX batch for '" +
+                    spec.name + "'");
             }
             if (maxBatch < batchRange.first) {
-                return fail("ModelEngine::Load: maxBatchSize is below TensorRT profile "
-                            "kMIN batch for '" + spec.name + "'");
+                return fail(
+                    "ModelEngine::Load: maxBatchSize is below TensorRT profile "
+                    "kMIN batch for '" +
+                    spec.name + "'");
             }
         }
     }
@@ -720,8 +691,7 @@ ErrorCode ModelEngine::Load(const ModelEngineConfig& config) {
             continue;
         }
         if (spec.shape[0] > maxBatch) {
-            return fail("ModelEngine::Load: static TensorRT output '" + spec.name +
-                        "' batch exceeds maxBatchSize");
+            return fail("ModelEngine::Load: static TensorRT output '" + spec.name + "' batch exceeds maxBatchSize");
         }
         if (staticOutputBatch == 0) {
             staticOutputBatch = spec.shape[0];
@@ -733,7 +703,7 @@ ErrorCode ModelEngine::Load(const ModelEngineConfig& config) {
         }
     }
 
-    std::vector<std::vector<std::pair<std::int64_t, std::int64_t> > > outputStaticRanges;
+    std::vector<std::vector<std::pair<std::int64_t, std::int64_t>>> outputStaticRanges;
     outputStaticRanges.reserve(outputSpecs.size());
     for (std::size_t i = 0; i < outputSpecs.size(); ++i) {
         outputStaticRanges.push_back(BuildStaticOutputRanges(outputSpecs[i].shape));
@@ -758,8 +728,9 @@ ErrorCode ModelEngine::Load(const ModelEngineConfig& config) {
     m_impl->lastError.clear();
     return ErrorCode::SUCCESS;
 #else
-    return fail("ModelEngine::Load: TensorRT backend is unavailable in this build "
-                "(requires NF_GPU_HAS_TENSORRT=1 and NF_GPU_HAS_CUDA=1)");
+    return fail(
+        "ModelEngine::Load: TensorRT backend is unavailable in this build "
+        "(requires NF_GPU_HAS_TENSORRT=1 and NF_GPU_HAS_CUDA=1)");
 #endif
 }
 
@@ -851,5 +822,5 @@ std::string ModelEngine::GetLastError() const {
     return m_impl->lastError;
 }
 
-} // namespace gpu
-} // namespace nexusflow
+}  // namespace gpu
+}  // namespace nexusflow

@@ -57,7 +57,7 @@ ModuleSchema BuildGpuPosePostprocessModuleSchema();
 ModuleSchema BuildGpuPostprocessModuleSchema();
 ModuleSchema BuildGpuPreprocessModuleSchema();
 
-} // namespace gpu
-} // namespace nexusflow
+}  // namespace gpu
+}  // namespace nexusflow
 
-#endif // NEXUSFLOW_GPU_MODULES_GPU_MODULE_SCHEMA_HPP
+#endif  // NEXUSFLOW_GPU_MODULES_GPU_MODULE_SCHEMA_HPP

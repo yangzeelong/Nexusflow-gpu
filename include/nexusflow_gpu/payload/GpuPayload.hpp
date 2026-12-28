@@ -1,10 +1,11 @@
 #ifndef NEXUSFLOW_GPU_PAYLOAD_GPU_PAYLOAD_HPP
 #define NEXUSFLOW_GPU_PAYLOAD_GPU_PAYLOAD_HPP
 
-#include <nexusflow/Message.hpp>
 #include <nexusflow_gpu/core/GpuBuffer.hpp>
 #include <nexusflow_gpu/core/GpuEvent.hpp>
 #include <nexusflow_gpu/payload/FrameIdentity.hpp>
+
+#include <nexusflow/Message.hpp>
 
 #include <cstddef>
 #include <cstdint>
@@ -229,12 +230,10 @@ struct GpuRouteControlSignal {
     std::uint64_t controlSeq = 0;
 
     bool operator==(const GpuRouteControlSignal& other) const {
-        return kind == other.kind && routeId == other.routeId &&
-               routeEpoch == other.routeEpoch && controlSeq == other.controlSeq;
+        return kind == other.kind && routeId == other.routeId && routeEpoch == other.routeEpoch &&
+               controlSeq == other.controlSeq;
     }
-    bool operator!=(const GpuRouteControlSignal& other) const {
-        return !(*this == other);
-    }
+    bool operator!=(const GpuRouteControlSignal& other) const { return !(*this == other); }
 };
 
 /// Axis-aligned 2D bounding box in pixel or normalized coordinates.
@@ -306,7 +305,7 @@ struct FramePoses {
     void ReleaseImageRef() { frameRef.reset(); }
 };
 
-} // namespace gpu
+}  // namespace gpu
 
 // --- Explicit deep-clone specializations for nexusflow::Message::Clone() ---
 
@@ -335,6 +334,6 @@ struct CloneAble<gpu::GpuRouteControlSignal> {
     static gpu::GpuRouteControlSignal Clone(const gpu::GpuRouteControlSignal& src);
 };
 
-} // namespace nexusflow
+}  // namespace nexusflow
 
-#endif // NEXUSFLOW_GPU_PAYLOAD_GPU_PAYLOAD_HPP
+#endif  // NEXUSFLOW_GPU_PAYLOAD_GPU_PAYLOAD_HPP

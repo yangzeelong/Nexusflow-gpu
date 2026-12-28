@@ -8,7 +8,8 @@ namespace gpu {
 ErrorCode MockInferenceEngine::Load(const InferenceEngineConfig& config) {
     if (config.deviceId < 0 || config.maxBatchSize <= 0) {
         LOG_ERROR("MockInferenceEngine::Load invalid config (deviceId={}, maxBatchSize={})",
-                  config.deviceId, config.maxBatchSize);
+                  config.deviceId,
+                  config.maxBatchSize);
         return ErrorCode::FAILURE;
     }
 
@@ -66,8 +67,7 @@ ErrorCode MockInferenceEngine::InferAsync(const std::vector<GpuTensor>& inputs,
         }
 
         GpuTensor outTensor;
-        if (reusePreallocated && outputs[i].buffer &&
-            outputs[i].buffer->SizeBytes() >= inTensor.buffer->SizeBytes()) {
+        if (reusePreallocated && outputs[i].buffer && outputs[i].buffer->SizeBytes() >= inTensor.buffer->SizeBytes()) {
             outTensor = outputs[i];
         } else {
             outTensor.buffer = m_outputPool->Acquire(inTensor.buffer->SizeBytes(), inTensor.buffer->Type());
@@ -99,5 +99,5 @@ ErrorCode MockInferenceEngine::InferAsync(const std::vector<GpuTensor>& inputs,
     return ErrorCode::SUCCESS;
 }
 
-} // namespace gpu
-} // namespace nexusflow
+}  // namespace gpu
+}  // namespace nexusflow

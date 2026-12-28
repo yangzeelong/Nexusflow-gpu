@@ -1,9 +1,9 @@
+#include <nexusflow_gpu/core/GpuImageOps.hpp>
 #include <nexusflow_gpu/modules/GpuTilingOsdModule.hpp>
 
 #include <nexusflow/Logging.hpp>
 #include <nexusflow/Metrics.hpp>
 #include <nexusflow/PipelineContext.hpp>
-#include <nexusflow_gpu/core/GpuImageOps.hpp>
 
 #include <algorithm>
 #include <cmath>
@@ -63,8 +63,7 @@ struct StreamSyncGuard {
 };
 
 bool SameCascadeFrame(const DetectionAttr& a, const DetectionAttr& b) {
-    if (a.frameId != b.frameId || a.cameraId != b.cameraId || a.streamId != b.streamId ||
-        a.stamp != b.stamp) {
+    if (a.frameId != b.frameId || a.cameraId != b.cameraId || a.streamId != b.streamId || a.stamp != b.stamp) {
         return false;
     }
     return !a.frameRef || !b.frameRef || a.frameRef.get() == b.frameRef.get();
@@ -79,7 +78,7 @@ FrameRef FirstValidCascadeRef(const std::vector<DetectionAttr>& attrs) {
     return attrs.empty() ? FrameRef() : attrs.front().frameRef;
 }
 
-} // namespace
+}  // namespace
 
 GpuTilingOsdModule::GpuTilingOsdModule(std::string name, int defaultDeviceId)
     : GpuModuleBase(std::move(name), defaultDeviceId),
@@ -91,7 +90,9 @@ GpuTilingOsdModule::GpuTilingOsdModule(std::string name, int defaultDeviceId)
 ModuleSchema GpuTilingOsdModule::GetSchema() {
     ModuleSchema schema;
     schema.typeName = "GpuTilingOsdModule";
-    schema.description = "GPU-tiled multi-route video compositor with built-in GPU OSD rendering, pagination/focus, and dynamic route hotplug (zero FrameCache, zero UI dependency).";
+    schema.description =
+        "GPU-tiled multi-route video compositor with built-in GPU OSD rendering, pagination/focus, and dynamic route "
+        "hotplug (zero FrameCache, zero UI dependency).";
     schema.params = {
         {"routeCount", ParamType::kInt, "1", "Initial static route count (>= 0; 0 for dynamic-only mode).", false},
         {"gridCols", ParamType::kInt, "1", "Number of columns in the tiling grid (>= 1).", false},
@@ -121,10 +122,17 @@ ErrorCode GpuTilingOsdModule::Configure(const Config& config) {
     const int modelWidth = config.GetValueOrDefault<int>("modelWidth", m_modelWidth);
     const int modelHeight = config.GetValueOrDefault<int>("modelHeight", m_modelHeight);
 
-    if (routeCount < 0 || gridCols < 1 || gridRows < 1 ||
-        tileWidth < 1 || tileHeight < 1 || modelWidth < 1 || modelHeight < 1) {
+    if (routeCount < 0 || gridCols < 1 || gridRows < 1 || tileWidth < 1 || tileHeight < 1 || modelWidth < 1 ||
+        modelHeight < 1) {
         LOG_ERROR("GpuTilingOsdModule '{}': invalid config (routes={}, grid={}x{}, tile={}x{}, model={}x{})",
-                  GetModuleName(), routeCount, gridCols, gridRows, tileWidth, tileHeight, modelWidth, modelHeight);
+                  GetModuleName(),
+                  routeCount,
+                  gridCols,
+                  gridRows,
+                  tileWidth,
+                  tileHeight,
+                  modelWidth,
+                  modelHeight);
         return ErrorCode::FAILURE;
     }
     if (gridCols > std::numeric_limits<int>::max() / gridRows ||
@@ -140,9 +148,8 @@ ErrorCode GpuTilingOsdModule::Configure(const Config& config) {
         LOG_ERROR("GpuTilingOsdModule '{}': invalid pageSize {} (must be >= 0)", GetModuleName(), rawPageSize);
         return ErrorCode::FAILURE;
     }
-    const std::size_t pageSize =
-        (rawPageSize == 0) ? static_cast<std::size_t>(gridCapacity)
-                           : static_cast<std::size_t>(std::min(rawPageSize, gridCapacity));
+    const std::size_t pageSize = (rawPageSize == 0) ? static_cast<std::size_t>(gridCapacity)
+                                                    : static_cast<std::size_t>(std::min(rawPageSize, gridCapacity));
 
     const int canvasWidth = gridCols * tileWidth;
     const int canvasHeight = gridRows * tileHeight;
@@ -342,9 +349,8 @@ void GpuTilingOsdModule::ClearVisibleSlotOnCanvas(std::size_t slotIdx, GpuStream
     }
 }
 
-std::size_t GpuTilingOsdModule::AllocateOrResetSlot(std::uint32_t routeId,
-                                                    std::uint64_t routeEpoch,
-                                                    GpuStream& stream) {
+std::size_t
+GpuTilingOsdModule::AllocateOrResetSlot(std::uint32_t routeId, std::uint64_t routeEpoch, GpuStream& stream) {
     std::size_t slotIdx = 0;
     const auto existingIt = m_routeToSlot.find(routeId);
     if (existingIt != m_routeToSlot.end()) {
@@ -453,9 +459,7 @@ void GpuTilingOsdModule::ProcessGpu(Message& inputMessage, GpuStream& stream) {
         wrapped.batchId = single->frameId;
         wrapped.items.push_back(*single);
         const std::uint32_t routeId =
-            (single->streamId != 0 || single->stamp.key.sourceId == 0)
-                ? single->streamId
-                : single->stamp.key.sourceId;
+            (single->streamId != 0 || single->stamp.key.sourceId == 0) ? single->streamId : single->stamp.key.sourceId;
         wrapped.routeIds.push_back(routeId);
         RenderBatch(wrapped, stream);
         return;
@@ -472,11 +476,9 @@ void GpuTilingOsdModule::ProcessGpu(Message& inputMessage, GpuStream& stream) {
             while (end < attrs->size() && SameCascadeFrame((*attrs)[start], (*attrs)[end])) {
                 ++end;
             }
-            std::vector<DetectionAttr> group(
-                attrs->begin() + static_cast<std::ptrdiff_t>(start),
-                attrs->begin() + static_cast<std::ptrdiff_t>(end));
-            const std::uint32_t routeId =
-                group.front().streamId != 0 ? group.front().streamId : group.front().cameraId;
+            std::vector<DetectionAttr> group(attrs->begin() + static_cast<std::ptrdiff_t>(start),
+                                             attrs->begin() + static_cast<std::ptrdiff_t>(end));
+            const std::uint32_t routeId = group.front().streamId != 0 ? group.front().streamId : group.front().cameraId;
             FrameDetections frame;
             frame.frameId = group.front().frameId;
             frame.streamId = routeId;
@@ -496,26 +498,30 @@ void GpuTilingOsdModule::ProcessGpu(Message& inputMessage, GpuStream& stream) {
         return;
     }
     if (inputMessage.HasType<DetectBatchResult>()) {
-        LOG_WARN("GpuTilingOsdModule '{}': internal DetectBatchResult is not a public sink input; "
-                 "connect the final DetectionAttrBatch (got {})",
-                 GetModuleName(), inputMessage.ToString());
+        LOG_WARN(
+            "GpuTilingOsdModule '{}': internal DetectBatchResult is not a public sink input; "
+            "connect the final DetectionAttrBatch (got {})",
+            GetModuleName(),
+            inputMessage.ToString());
         return;
     }
     if (inputMessage.HasType<PoseResult>() || inputMessage.HasType<PoseBatchResult>() ||
         inputMessage.HasType<ClassifyResult>() || inputMessage.HasType<ClassifyBatchResult>()) {
-        LOG_WARN("GpuTilingOsdModule '{}': raw cascade payload is not a public sink input; "
-                 "connect the final DetectionAttrBatch (got {})",
-                 GetModuleName(), inputMessage.ToString());
+        LOG_WARN(
+            "GpuTilingOsdModule '{}': raw cascade payload is not a public sink input; "
+            "connect the final DetectionAttrBatch (got {})",
+            GetModuleName(),
+            inputMessage.ToString());
         return;
     }
     LOG_WARN("GpuTilingOsdModule '{}': expected DetectionBatch, FrameDetections or DetectionAttrBatch, got {}",
-             GetModuleName(), inputMessage.ToString());
+             GetModuleName(),
+             inputMessage.ToString());
 }
 
-void GpuTilingOsdModule::RenderBatch(
-    const DetectionBatch& batch,
-    GpuStream& stream,
-    const std::vector<std::vector<DetectionAttr>>* cascadeGroups) {
+void GpuTilingOsdModule::RenderBatch(const DetectionBatch& batch,
+                                     GpuStream& stream,
+                                     const std::vector<std::vector<DetectionAttr>>* cascadeGroups) {
     if (!m_cleanCanvas || !m_outputPool || !m_osdRenderer.IsInitialized()) {
         throw std::logic_error("GpuTilingOsdModule '" + GetModuleName() + "' is not initialized");
     }
@@ -529,7 +535,8 @@ void GpuTilingOsdModule::RenderBatch(
         currentPage = 0;
     }
     const int rawFocused = UnpackFocusedRoute(viewState);
-    const bool focusMode = (rawFocused >= 0 && m_routeToSlot.find(static_cast<std::uint32_t>(rawFocused)) != m_routeToSlot.end());
+    const bool focusMode =
+        (rawFocused >= 0 && m_routeToSlot.find(static_cast<std::uint32_t>(rawFocused)) != m_routeToSlot.end());
     const int focusedRoute = focusMode ? rawFocused : -1;
 
     if (!m_hasRenderedLayout || currentPage != m_lastRenderedPage || focusedRoute != m_lastRenderedFocusedRoute) {
@@ -598,7 +605,10 @@ void GpuTilingOsdModule::RenderBatch(
         std::size_t slotIdx = 0;
         if (verdict == RouteEpochVerdict::kImplicitAdvance) {
             LOG_WARN("GpuTilingOsdModule '{}': implicit routeEpoch advance for route {} ({} -> {})",
-                     GetModuleName(), routeId, prevEpoch, routeEpoch);
+                     GetModuleName(),
+                     routeId,
+                     prevEpoch,
+                     routeEpoch);
             if (ctx) {
                 ctx->GetMetrics().IncrementCounter(m_metricImplicitRouteEpochAdvanceTotal, 1);
             }
@@ -621,9 +631,8 @@ void GpuTilingOsdModule::RenderBatch(
         }
 
         const std::size_t dynamicPageEnd = std::min(pageStart + m_pageSize, m_slots.size());
-        const bool isVisible =
-            focusMode ? (static_cast<int>(routeId) == focusedRoute)
-                      : (slotIdx >= pageStart && slotIdx < dynamicPageEnd);
+        const bool isVisible = focusMode ? (static_cast<int>(routeId) == focusedRoute)
+                                         : (slotIdx >= pageStart && slotIdx < dynamicPageEnd);
 
         std::size_t srcPitch = 0;
         bool validVisibleFrame = false;
@@ -650,8 +659,7 @@ void GpuTilingOsdModule::RenderBatch(
         slot.modelDetections.clear();
         slot.trackIds.clear();
         slot.cascadeAttrs.clear();
-        const bool cascadeMode =
-            cascadeGroups != nullptr && i < cascadeGroups->size();
+        const bool cascadeMode = cascadeGroups != nullptr && i < cascadeGroups->size();
         slot.cascadeMode = cascadeMode;
         if (cascadeMode) {
             slot.cascadeAttrs = (*cascadeGroups)[i];
@@ -753,17 +761,14 @@ void GpuTilingOsdModule::RenderBatch(
         }
 
         if (slot.cascadeMode) {
-            const double sx = static_cast<double>(regionW) /
-                              static_cast<double>(std::max(1, slot.sourceWidth));
-            const double sy = static_cast<double>(regionH) /
-                              static_cast<double>(std::max(1, slot.sourceHeight));
+            const double sx = static_cast<double>(regionW) / static_cast<double>(std::max(1, slot.sourceWidth));
+            const double sy = static_cast<double>(regionH) / static_cast<double>(std::max(1, slot.sourceHeight));
             auto mapRect = [&](const BoundingBox& box, OsdRect& rect) -> bool {
                 int x1 = 0, y1 = 0, x2 = 0, y2 = 0;
                 if (!FiniteCoordToInt(static_cast<float>(offX + box.x1 * sx), x1) ||
                     !FiniteCoordToInt(static_cast<float>(offY + box.y1 * sy), y1) ||
                     !FiniteCoordToInt(static_cast<float>(offX + box.x2 * sx), x2) ||
-                    !FiniteCoordToInt(static_cast<float>(offY + box.y2 * sy), y2) ||
-                    x2 <= x1 || y2 <= y1) {
+                    !FiniteCoordToInt(static_cast<float>(offY + box.y2 * sy), y2) || x2 <= x1 || y2 <= y1) {
                     return false;
                 }
                 rect.x = x1;
@@ -791,9 +796,7 @@ void GpuTilingOsdModule::RenderBatch(
                 if (!attr.hasPrimary) {
                     continue;
                 }
-                const int tid = primaryIndex < slot.trackIds.size()
-                                    ? slot.trackIds[primaryIndex]
-                                    : -1;
+                const int tid = primaryIndex < slot.trackIds.size() ? slot.trackIds[primaryIndex] : -1;
                 ++primaryIndex;
                 const OsdColor color = PaletteColor(tid);
                 OsdRect primaryRect;
@@ -802,8 +805,7 @@ void GpuTilingOsdModule::RenderBatch(
                     primaryRect.color = color;
                     rects.push_back(primaryRect);
                     char label[64];
-                    std::snprintf(label, sizeof(label), "cls:%d #%d",
-                                  attr.primary.classId, tid);
+                    std::snprintf(label, sizeof(label), "cls:%d #%d", attr.primary.classId, tid);
                     appendLabel(primaryRect.x, primaryRect.y, label, color);
                 }
                 if (!attr.hasSecondary) {
@@ -811,8 +813,11 @@ void GpuTilingOsdModule::RenderBatch(
                 }
                 if (attr.kind == DetectionAttrKind::kClassification && hasRect) {
                     char label[64];
-                    std::snprintf(label, sizeof(label), "attr:%d %.2f",
-                                  attr.classId, std::isfinite(attr.score) ? attr.score : 0.0f);
+                    std::snprintf(label,
+                                  sizeof(label),
+                                  "attr:%d %.2f",
+                                  attr.classId,
+                                  std::isfinite(attr.score) ? attr.score : 0.0f);
                     OsdText txt;
                     txt.x = primaryRect.x;
                     txt.y = primaryRect.y >= 36 ? (primaryRect.y - 36) : primaryRect.y;
@@ -830,8 +835,8 @@ void GpuTilingOsdModule::RenderBatch(
                         if (!FiniteCoordToInt(static_cast<float>(offX + pose.box.x1 * sx), x1) ||
                             !FiniteCoordToInt(static_cast<float>(offY + pose.box.y1 * sy), y1) ||
                             !FiniteCoordToInt(static_cast<float>(offX + pose.box.x2 * sx), x2) ||
-                            !FiniteCoordToInt(static_cast<float>(offY + pose.box.y2 * sy), y2) ||
-                            x2 <= x1 || y2 <= y1) {
+                            !FiniteCoordToInt(static_cast<float>(offY + pose.box.y2 * sy), y2) || x2 <= x1 ||
+                            y2 <= y1) {
                             continue;
                         }
                         poseRect.x = x1;
@@ -851,22 +856,32 @@ void GpuTilingOsdModule::RenderBatch(
                             const Keypoint& kp = pose.keypoints[k];
                             const float x = static_cast<float>(offX + kp.x * sx);
                             const float y = static_cast<float>(offY + kp.y * sy);
-                            mappedValid[k] = FiniteCoordToInt(x, mappedX[k]) &&
-                                             FiniteCoordToInt(y, mappedY[k]);
+                            mappedValid[k] = FiniteCoordToInt(x, mappedX[k]) && FiniteCoordToInt(y, mappedY[k]);
                         }
                         static const int kSkeleton[][2] = {
-                            {0, 1}, {0, 2}, {1, 3}, {2, 4}, {5, 6}, {5, 7}, {7, 9},
-                            {6, 8}, {8, 10}, {5, 11}, {6, 12}, {11, 12}, {11, 13},
-                            {13, 15}, {12, 14}, {14, 16},
+                            {0, 1},
+                            {0, 2},
+                            {1, 3},
+                            {2, 4},
+                            {5, 6},
+                            {5, 7},
+                            {7, 9},
+                            {6, 8},
+                            {8, 10},
+                            {5, 11},
+                            {6, 12},
+                            {11, 12},
+                            {11, 13},
+                            {13, 15},
+                            {12, 14},
+                            {14, 16},
                         };
                         for (std::size_t b = 0; b < sizeof(kSkeleton) / sizeof(kSkeleton[0]); ++b) {
                             const std::size_t from = static_cast<std::size_t>(kSkeleton[b][0]);
                             const std::size_t to = static_cast<std::size_t>(kSkeleton[b][1]);
-                            if (from >= count || to >= count ||
-                                !mappedValid[from] || !mappedValid[to] ||
+                            if (from >= count || to >= count || !mappedValid[from] || !mappedValid[to] ||
                                 !std::isfinite(pose.keypoints[from].score) ||
-                                !std::isfinite(pose.keypoints[to].score) ||
-                                pose.keypoints[from].score < 0.3f ||
+                                !std::isfinite(pose.keypoints[to].score) || pose.keypoints[from].score < 0.3f ||
                                 pose.keypoints[to].score < 0.3f) {
                                 continue;
                             }
@@ -905,8 +920,7 @@ void GpuTilingOsdModule::RenderBatch(
                         subRect.color = subColor;
                         rects.push_back(subRect);
                         char label[64];
-                        std::snprintf(label, sizeof(label), "sub:%d",
-                                      attr.subDetections[s].classId);
+                        std::snprintf(label, sizeof(label), "sub:%d", attr.subDetections[s].classId);
                         appendLabel(subRect.x, subRect.y, label, subColor);
                     }
                 }
@@ -1004,5 +1018,5 @@ void GpuTilingOsdModule::RenderBatch(
     }
 }
 
-} // namespace gpu
-} // namespace nexusflow
+}  // namespace gpu
+}  // namespace nexusflow

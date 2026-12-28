@@ -130,9 +130,7 @@ public:
     bool IsInitialized() const { return m_initialized; }
 
 private:
-    bool EnsureStagingBuffer(std::shared_ptr<GpuBuffer>& buf,
-                             std::size_t requiredBytes,
-                             GpuStream& stream);
+    bool EnsureStagingBuffer(std::shared_ptr<GpuBuffer>& buf, std::size_t requiredBytes, GpuStream& stream);
 
     bool m_initialized = false;
     int m_deviceId = 0;
@@ -145,7 +143,7 @@ private:
     std::shared_ptr<GpuBuffer> m_glyphStaging;
 };
 
-} // namespace gpu
-} // namespace nexusflow
+}  // namespace gpu
+}  // namespace nexusflow
 
-#endif // NEXUSFLOW_GPU_CORE_GPU_OSD_HPP
+#endif  // NEXUSFLOW_GPU_CORE_GPU_OSD_HPP

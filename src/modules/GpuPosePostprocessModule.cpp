@@ -40,7 +40,10 @@ ErrorCode GpuPosePostprocessModule::Configure(const Config& config) {
         opConfig.nmsIouThreshold < 0.0f || opConfig.nmsIouThreshold > 1.0f ||
         m_postprocess.Configure(opConfig) != ErrorCode::SUCCESS) {
         LOG_ERROR("GpuPosePostprocessModule '{}': invalid config (score={}, nmsIou={}, maxDetections={})",
-                  GetModuleName(), opConfig.scoreThreshold, opConfig.nmsIouThreshold, maxDet);
+                  GetModuleName(),
+                  opConfig.scoreThreshold,
+                  opConfig.nmsIouThreshold,
+                  maxDet);
         return ErrorCode::FAILURE;
     }
     return ErrorCode::SUCCESS;
@@ -71,8 +74,7 @@ void GpuPosePostprocessModule::ProcessGpu(Message& inputMessage, GpuStream& stre
         }
         LOG_ERROR("GpuPosePostprocessModule '{}': GpuBatch input is not supported (single-frame GpuTensor only)",
                   GetModuleName());
-        throw std::runtime_error("GpuPosePostprocessModule '" + GetModuleName() +
-                                 "' does not support GpuBatch input");
+        throw std::runtime_error("GpuPosePostprocessModule '" + GetModuleName() + "' does not support GpuBatch input");
     }
 
     if (inputMessage.HasType<GpuTensor>()) {
@@ -100,8 +102,7 @@ void GpuPosePostprocessModule::ProcessGpu(Message& inputMessage, GpuStream& stre
         const std::shared_ptr<PostprocessJob> job = m_postprocess.Submit(input, stream, *m_scratchPool);
         PostprocessOutput output = m_postprocess.WaitAndComplete(*job);
         if (output.poses.empty()) {
-            throw std::runtime_error("GpuPosePostprocessModule '" + GetModuleName() +
-                                     "' produced no pose result");
+            throw std::runtime_error("GpuPosePostprocessModule '" + GetModuleName() + "' produced no pose result");
         }
 
         PoseResult& poseResult = output.poses[0];
@@ -124,9 +125,9 @@ void GpuPosePostprocessModule::ProcessGpu(Message& inputMessage, GpuStream& stre
         return;
     }
 
-    LOG_WARN("GpuPosePostprocessModule '{}': ignoring unsupported message ({})",
-             GetModuleName(), inputMessage.ToString());
+    LOG_WARN(
+        "GpuPosePostprocessModule '{}': ignoring unsupported message ({})", GetModuleName(), inputMessage.ToString());
 }
 
-} // namespace gpu
-} // namespace nexusflow
+}  // namespace gpu
+}  // namespace nexusflow

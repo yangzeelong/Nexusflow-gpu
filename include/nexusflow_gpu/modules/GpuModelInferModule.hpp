@@ -1,11 +1,12 @@
 #ifndef NEXUSFLOW_GPU_MODULES_GPU_MODEL_INFER_MODULE_HPP
 #define NEXUSFLOW_GPU_MODULES_GPU_MODEL_INFER_MODULE_HPP
 
+#include <nexusflow_gpu/core/GpuEvent.hpp>
+#include <nexusflow_gpu/inference/ModelEngine.hpp>
+
 #include <nexusflow/Config.hpp>
 #include <nexusflow/ErrorCode.hpp>
 #include <nexusflow/Module.hpp>
-#include <nexusflow_gpu/core/GpuEvent.hpp>
-#include <nexusflow_gpu/inference/ModelEngine.hpp>
 
 #include <chrono>
 #include <cstddef>
@@ -59,8 +60,7 @@ public:
     ErrorCode Init() override;
     ErrorCode DeInit() override;
     void Process(nexusflow::Message& inputMessage) override;
-    bool GetNextIdleDeadline(
-        std::chrono::steady_clock::time_point& outDeadline) const override;
+    bool GetNextIdleDeadline(std::chrono::steady_clock::time_point& outDeadline) const override;
     void OnIdleTimeout() override;
 
     /// Load and validate a new ModelEngine + N InferContexts outside the module
@@ -72,8 +72,7 @@ public:
     ///
     /// kLoadFailed/kBusy/kTimeout leave the old group running and lose no
     /// accepted frame. Call from a non-worker thread while the pipeline runs.
-    ReloadStatus ReloadModel(const ModelEngineConfig& modelConfig,
-                             std::string* errorMessage = nullptr);
+    ReloadStatus ReloadModel(const ModelEngineConfig& modelConfig, std::string* errorMessage = nullptr);
 
     /// True when a hard error or Block timeout put the module into its terminal
     /// state. Terminal state persists until DeInit()+Init().
@@ -83,8 +82,7 @@ public:
 
     /// Test-only observability; all accessors are synchronized copies.
     TestGroupCounts GetTestGroupCounts() const;
-    std::shared_ptr<GpuEvent> GetTestActiveCompletionEvent(
-        std::size_t slotIndex) const;
+    std::shared_ptr<GpuEvent> GetTestActiveCompletionEvent(std::size_t slotIndex) const;
 
 private:
     struct Impl;
@@ -92,7 +90,7 @@ private:
     std::unique_ptr<Impl> m_impl;
 };
 
-} // namespace gpu
-} // namespace nexusflow
+}  // namespace gpu
+}  // namespace nexusflow
 
-#endif // NEXUSFLOW_GPU_MODULES_GPU_MODEL_INFER_MODULE_HPP
+#endif  // NEXUSFLOW_GPU_MODULES_GPU_MODEL_INFER_MODULE_HPP

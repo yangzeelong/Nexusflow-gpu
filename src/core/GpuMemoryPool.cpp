@@ -1,7 +1,7 @@
-#include <nexusflow_gpu/core/GpuMemoryPool.hpp>
-
 #include <nexusflow_gpu/core/GpuDevice.hpp>
 #include <nexusflow_gpu/core/GpuEvent.hpp>
+#include <nexusflow_gpu/core/GpuMemoryPool.hpp>
+
 #include <nexusflow/Logging.hpp>
 
 #include <cstdlib>
@@ -57,8 +57,8 @@ void* AllocateRaw(std::size_t bytes, int deviceId, MemoryType type) {
         err = cudaMallocManaged(&ptr, bytes);
     }
     if (err != cudaSuccess) {
-        LOG_ERROR("GpuMemoryPool raw allocate({} bytes, device {}) failed: {}",
-                  bytes, deviceId, cudaGetErrorString(err));
+        LOG_ERROR(
+            "GpuMemoryPool raw allocate({} bytes, device {}) failed: {}", bytes, deviceId, cudaGetErrorString(err));
         return nullptr;
     }
 #else
@@ -124,10 +124,10 @@ void SynchronizePendingEvents(const std::vector<std::shared_ptr<GpuEvent>>& even
     }
 }
 
-} // namespace
+}  // namespace
 
 struct GpuMemoryPool::State {
-    using BucketKey = std::pair<int, std::size_t>; // (static_cast<int>(MemoryType), bucketBytes)
+    using BucketKey = std::pair<int, std::size_t>;  // (static_cast<int>(MemoryType), bucketBytes)
 
     struct RetiringEntry {
         void* ptr = nullptr;
@@ -191,7 +191,8 @@ struct GpuMemoryPool::State {
 
             if (status == GpuEventStatus::kError) {
                 LOG_ERROR("GpuMemoryPool(device={}): poisoning retiring buffer ({} bytes) due to GPU event error",
-                          deviceId, entry.bucketBytes);
+                          deviceId,
+                          entry.bucketBytes);
                 stats.poisonedBuffersTotal += 1;
                 stats.freedTotal += 1;
                 toFree.emplace_back(entry.ptr, entry.type);
@@ -231,10 +232,7 @@ struct GpuMemoryPool::State {
         freeLists.clear();
     }
 
-    void Retire(void* ptr,
-                std::size_t bucketBytes,
-                MemoryType type,
-                std::vector<std::shared_ptr<GpuEvent>>&& events) {
+    void Retire(void* ptr, std::size_t bucketBytes, MemoryType type, std::vector<std::shared_ptr<GpuEvent>>&& events) {
         if (ptr == nullptr) {
             return;
         }
@@ -253,7 +251,8 @@ struct GpuMemoryPool::State {
 
             if (status == GpuEventStatus::kError) {
                 LOG_ERROR("GpuMemoryPool(device={}): poisoning buffer ({} bytes) on retire due to GPU event error",
-                          deviceId, bucketBytes);
+                          deviceId,
+                          bucketBytes);
                 stats.poisonedBuffersTotal += 1;
                 stats.freedTotal += 1;
                 shouldFree = true;
@@ -381,5 +380,5 @@ int GpuMemoryPool::DeviceId() const {
     return m_state->deviceId;
 }
 
-} // namespace gpu
-} // namespace nexusflow
+}  // namespace gpu
+}  // namespace nexusflow

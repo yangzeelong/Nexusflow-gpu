@@ -56,28 +56,41 @@ void AppendJsonString(std::string& out, const std::string& value) {
     for (std::size_t i = 0; i < value.size(); ++i) {
         const unsigned char c = static_cast<unsigned char>(value[i]);
         switch (c) {
-        case '"': out += "\\\""; break;
-        case '\\': out += "\\\\"; break;
-        case '\b': out += "\\b"; break;
-        case '\f': out += "\\f"; break;
-        case '\n': out += "\\n"; break;
-        case '\r': out += "\\r"; break;
-        case '\t': out += "\\t"; break;
-        default:
-            if (c < 0x20u) {
-                AppendJsonFormatted(out, "\\u%04x", static_cast<unsigned int>(c));
-            } else {
-                out.push_back(static_cast<char>(c));
-            }
-            break;
+            case '"':
+                out += "\\\"";
+                break;
+            case '\\':
+                out += "\\\\";
+                break;
+            case '\b':
+                out += "\\b";
+                break;
+            case '\f':
+                out += "\\f";
+                break;
+            case '\n':
+                out += "\\n";
+                break;
+            case '\r':
+                out += "\\r";
+                break;
+            case '\t':
+                out += "\\t";
+                break;
+            default:
+                if (c < 0x20u) {
+                    AppendJsonFormatted(out, "\\u%04x", static_cast<unsigned int>(c));
+                } else {
+                    out.push_back(static_cast<char>(c));
+                }
+                break;
         }
     }
     out.push_back('"');
 }
 
 bool SameCascadeFrame(const DetectionAttr& a, const DetectionAttr& b) {
-    if (a.frameId != b.frameId || a.cameraId != b.cameraId || a.streamId != b.streamId ||
-        a.stamp != b.stamp) {
+    if (a.frameId != b.frameId || a.cameraId != b.cameraId || a.streamId != b.streamId || a.stamp != b.stamp) {
         return false;
     }
     return !a.frameRef || !b.frameRef || a.frameRef.get() == b.frameRef.get();
@@ -92,11 +105,9 @@ FrameRef FirstValidCascadeRef(const std::vector<DetectionAttr>& attrs) {
     return attrs.empty() ? FrameRef() : attrs.front().frameRef;
 }
 
-} // namespace
+}  // namespace
 
-bool StructuredOutputSink::ParseHostPort(const std::string& endpoint,
-                                         std::string& host,
-                                         std::uint16_t& port) {
+bool StructuredOutputSink::ParseHostPort(const std::string& endpoint, std::string& host, std::uint16_t& port) {
     const std::size_t colon = endpoint.rfind(':');
     if (colon == std::string::npos || colon == 0 || colon + 1 >= endpoint.size()) {
         return false;
@@ -109,8 +120,7 @@ bool StructuredOutputSink::ParseHostPort(const std::string& endpoint,
             return false;
         }
         rawHost = rawHost.substr(1, rawHost.size() - 2);
-        if (rawHost.empty() || rawHost.find('[') != std::string::npos ||
-            rawHost.find(']') != std::string::npos) {
+        if (rawHost.empty() || rawHost.find('[') != std::string::npos || rawHost.find(']') != std::string::npos) {
             return false;
         }
     } else {
@@ -144,9 +154,7 @@ bool StructuredOutputSink::ParseHostPort(const std::string& endpoint,
     return true;
 }
 
-StructuredOutputSink::StructuredOutputSink(std::string name,
-                                           std::size_t routeCount,
-                                           int defaultDeviceId)
+StructuredOutputSink::StructuredOutputSink(std::string name, std::size_t routeCount, int defaultDeviceId)
     : GpuModuleBase(std::move(name), defaultDeviceId),
       m_routeCount(routeCount),
       m_trackers(routeCount),
@@ -182,8 +190,7 @@ ErrorCode StructuredOutputSink::Configure(const Config& config) {
         return ErrorCode::FAILURE;
     }
     if (m_modelWidth <= 0 || m_modelHeight <= 0) {
-        LOG_ERROR("StructuredOutputSink '{}': invalid model size {}x{}",
-                  GetModuleName(), m_modelWidth, m_modelHeight);
+        LOG_ERROR("StructuredOutputSink '{}': invalid model size {}x{}", GetModuleName(), m_modelWidth, m_modelHeight);
         return ErrorCode::FAILURE;
     }
     if (!m_metaUdpEndpoint.empty()) {
@@ -191,7 +198,8 @@ ErrorCode StructuredOutputSink::Configure(const Config& config) {
         std::uint16_t port = 0;
         if (!ParseHostPort(m_metaUdpEndpoint, host, port)) {
             LOG_ERROR("StructuredOutputSink '{}': invalid metaUdpEndpoint '{}' (expected host:port)",
-                      GetModuleName(), m_metaUdpEndpoint);
+                      GetModuleName(),
+                      m_metaUdpEndpoint);
             return ErrorCode::FAILURE;
         }
     }
@@ -233,12 +241,10 @@ ErrorCode StructuredOutputSink::OnGpuInit() {
     if (!m_metaJsonlPath.empty()) {
         m_jsonlFile.open(m_metaJsonlPath.c_str(), std::ios::out | std::ios::trunc);
         if (!m_jsonlFile.is_open()) {
-            LOG_ERROR("StructuredOutputSink '{}': failed to open metaJsonlPath '{}'",
-                      GetModuleName(), m_metaJsonlPath);
+            LOG_ERROR("StructuredOutputSink '{}': failed to open metaJsonlPath '{}'", GetModuleName(), m_metaJsonlPath);
             return ErrorCode::FAILURE;
         }
-        LOG_INFO("StructuredOutputSink '{}': writing JSONL metadata to '{}'",
-                 GetModuleName(), m_metaJsonlPath);
+        LOG_INFO("StructuredOutputSink '{}': writing JSONL metadata to '{}'", GetModuleName(), m_metaJsonlPath);
     }
 
     if (!m_metaUdpEndpoint.empty()) {
@@ -248,8 +254,7 @@ ErrorCode StructuredOutputSink::OnGpuInit() {
             }
             return ErrorCode::FAILURE;
         }
-        LOG_INFO("StructuredOutputSink '{}': streaming UDP metadata to '{}'",
-                 GetModuleName(), m_metaUdpEndpoint);
+        LOG_INFO("StructuredOutputSink '{}': streaming UDP metadata to '{}'", GetModuleName(), m_metaUdpEndpoint);
     }
 
     return ErrorCode::SUCCESS;
@@ -280,7 +285,9 @@ void StructuredOutputSink::ProcessGpu(Message& inputMessage, GpuStream& /*stream
             }
             if (routeId >= routeCount) {
                 LOG_WARN("StructuredOutputSink '{}': dropping item for unknown route {} ({} routes)",
-                         GetModuleName(), routeId, routeCount);
+                         GetModuleName(),
+                         routeId,
+                         routeCount);
                 continue;
             }
             batchDetCount += batch->items[i].detections.size();
@@ -291,8 +298,7 @@ void StructuredOutputSink::ProcessGpu(Message& inputMessage, GpuStream& /*stream
     }
 
     if (const auto* single = inputMessage.BorrowPtr<FrameDetections>()) {
-        const std::uint32_t routeId =
-            single->streamId < m_routeCount ? single->streamId : 0u;
+        const std::uint32_t routeId = single->streamId < m_routeCount ? single->streamId : 0u;
         m_lastDetectionCount.store(single->detections.size(), std::memory_order_relaxed);
         EmitRouteDetections(routeId, *single);
         return;
@@ -303,20 +309,25 @@ void StructuredOutputSink::ProcessGpu(Message& inputMessage, GpuStream& /*stream
         return;
     }
     if (inputMessage.HasType<DetectBatchResult>()) {
-        LOG_WARN("StructuredOutputSink '{}': internal DetectBatchResult is not a public sink input; "
-                 "connect the final DetectionAttrBatch (got {})",
-                 GetModuleName(), inputMessage.ToString());
+        LOG_WARN(
+            "StructuredOutputSink '{}': internal DetectBatchResult is not a public sink input; "
+            "connect the final DetectionAttrBatch (got {})",
+            GetModuleName(),
+            inputMessage.ToString());
         return;
     }
     if (inputMessage.HasType<PoseResult>() || inputMessage.HasType<PoseBatchResult>() ||
         inputMessage.HasType<ClassifyResult>() || inputMessage.HasType<ClassifyBatchResult>()) {
-        LOG_WARN("StructuredOutputSink '{}': raw cascade payload is not a public sink input; "
-                 "connect the final DetectionAttrBatch (got {})",
-                 GetModuleName(), inputMessage.ToString());
+        LOG_WARN(
+            "StructuredOutputSink '{}': raw cascade payload is not a public sink input; "
+            "connect the final DetectionAttrBatch (got {})",
+            GetModuleName(),
+            inputMessage.ToString());
         return;
     }
     LOG_WARN("StructuredOutputSink '{}': expected DetectionBatch, FrameDetections or DetectionAttrBatch, got {}",
-             GetModuleName(), inputMessage.ToString());
+             GetModuleName(),
+             inputMessage.ToString());
 }
 
 void StructuredOutputSink::ProcessCascadeAttrs(const DetectionAttrBatch& attrs) {
@@ -329,17 +340,20 @@ void StructuredOutputSink::ProcessCascadeAttrs(const DetectionAttrBatch& attrs) 
         }
         std::vector<DetectionAttr> group(attrs.begin() + static_cast<std::ptrdiff_t>(start),
                                          attrs.begin() + static_cast<std::ptrdiff_t>(end));
-        const std::uint32_t routeId =
-            group.front().streamId != 0 ? group.front().streamId : group.front().cameraId;
+        const std::uint32_t routeId = group.front().streamId != 0 ? group.front().streamId : group.front().cameraId;
         for (std::size_t i = 0; i < group.size(); ++i) {
             if (group[i].hasPrimary) {
                 ++primaryCount;
             }
         }
         if (routeId >= m_routeCount) {
-            LOG_WARN("StructuredOutputSink '{}': dropping final DetectionAttrBatch frame {} "
-                     "for unknown route {} ({} routes)",
-                     GetModuleName(), group.front().frameId, routeId, m_routeCount);
+            LOG_WARN(
+                "StructuredOutputSink '{}': dropping final DetectionAttrBatch frame {} "
+                "for unknown route {} ({} routes)",
+                GetModuleName(),
+                group.front().frameId,
+                routeId,
+                m_routeCount);
             start = end;
             continue;
         }
@@ -349,17 +363,19 @@ void StructuredOutputSink::ProcessCascadeAttrs(const DetectionAttrBatch& attrs) 
     m_lastDetectionCount.store(primaryCount, std::memory_order_relaxed);
 }
 
-void StructuredOutputSink::EmitCascadeGroup(std::uint32_t routeId,
-                                             const std::vector<DetectionAttr>& attrs) {
+void StructuredOutputSink::EmitCascadeGroup(std::uint32_t routeId, const std::vector<DetectionAttr>& attrs) {
     auto ctx = GetContext();
     FrameRef ref = FirstValidCascadeRef(attrs);
     if (!ref || !ref->IsValid() || ref->width <= 0 || ref->height <= 0) {
         if (ctx) {
             ctx->GetMetrics().IncrementCounter(m_metricCacheMissTotal, 1);
         }
-        LOG_WARN("StructuredOutputSink '{}': dropping final DetectionAttrBatch frame {} with "
-                 "missing or invalid FrameRef on route {}",
-                 GetModuleName(), attrs.front().frameId, routeId);
+        LOG_WARN(
+            "StructuredOutputSink '{}': dropping final DetectionAttrBatch frame {} with "
+            "missing or invalid FrameRef on route {}",
+            GetModuleName(),
+            attrs.front().frameId,
+            routeId);
         return;
     }
 
@@ -435,8 +451,7 @@ void StructuredOutputSink::EmitCascadeGroup(std::uint32_t routeId,
     }
 }
 
-void StructuredOutputSink::EmitRouteDetections(std::uint32_t routeId,
-                                               const FrameDetections& dets) {
+void StructuredOutputSink::EmitRouteDetections(std::uint32_t routeId, const FrameDetections& dets) {
     auto ctx = GetContext();
     FrameRef ref = dets.frameRef;
     if (!ref || !ref->IsValid() || ref->width <= 0 || ref->height <= 0) {
@@ -446,7 +461,9 @@ void StructuredOutputSink::EmitRouteDetections(std::uint32_t routeId,
         if (!m_missingFrameReported[routeId]) {
             m_missingFrameReported[routeId] = true;
             LOG_WARN("StructuredOutputSink '{}': missing FrameRef for frame {} on route {}",
-                     GetModuleName(), dets.frameId, routeId);
+                     GetModuleName(),
+                     dets.frameId,
+                     routeId);
         }
         return;
     }
@@ -530,9 +547,7 @@ void StructuredOutputSink::EmitRouteDetections(std::uint32_t routeId,
 }
 
 std::string StructuredOutputSink::FormatJsonLine(const RouteFrameResult& result) const {
-    auto finiteOrZero = [](float v) -> double {
-        return std::isfinite(v) ? static_cast<double>(v) : 0.0;
-    };
+    auto finiteOrZero = [](float v) -> double { return std::isfinite(v) ? static_cast<double>(v) : 0.0; };
 
     std::string out;
     out.reserve(160u + result.detections.size() * 64u);
@@ -564,15 +579,19 @@ std::string StructuredOutputSink::FormatJsonLine(const RouteFrameResult& result)
     AppendJsonFormatted(out,
                         "],\"cascade\":true,\"stream\":%u,\"camera\":%u,\"frameId\":%llu,"
                         "\"attrs\":[",
-                        result.streamId, result.cameraId,
+                        result.streamId,
+                        result.cameraId,
                         static_cast<unsigned long long>(result.frameId));
     auto appendDetection = [&](const Detection& d) {
         AppendJsonFormatted(out,
                             "{\"cls\":%d,\"score\":%.3f,"
                             "\"box\":[%.1f,%.1f,%.1f,%.1f]}",
-                            d.classId, finiteOrZero(d.score),
-                            finiteOrZero(d.box.x1), finiteOrZero(d.box.y1),
-                            finiteOrZero(d.box.x2), finiteOrZero(d.box.y2));
+                            d.classId,
+                            finiteOrZero(d.score),
+                            finiteOrZero(d.box.x1),
+                            finiteOrZero(d.box.y1),
+                            finiteOrZero(d.box.x2),
+                            finiteOrZero(d.box.y2));
     };
     for (std::size_t i = 0; i < result.detectionAttrs.size(); ++i) {
         const DetectionAttr& a = result.detectionAttrs[i];
@@ -585,14 +604,18 @@ std::string StructuredOutputSink::FormatJsonLine(const RouteFrameResult& result)
                             "\"ox\":%.3f,\"oy\":%.3f},\"primaryVersion\":",
                             i > 0 ? "," : "",
                             static_cast<unsigned long long>(a.frameId),
-                            a.cameraId, a.streamId,
+                            a.cameraId,
+                            a.streamId,
                             a.hasPrimary ? "true" : "false",
                             a.detectionIndex,
                             a.hasSecondary ? "true" : "false",
-                            static_cast<int>(a.kind), a.classId,
+                            static_cast<int>(a.kind),
+                            a.classId,
                             finiteOrZero(a.score),
-                            a.transform.srcWidth, a.transform.srcHeight,
-                            a.transform.dstWidth, a.transform.dstHeight,
+                            a.transform.srcWidth,
+                            a.transform.srcHeight,
+                            a.transform.dstWidth,
+                            a.transform.dstHeight,
                             finiteOrZero(a.transform.scaleX),
                             finiteOrZero(a.transform.scaleY),
                             finiteOrZero(a.transform.offsetX),
@@ -606,21 +629,24 @@ std::string StructuredOutputSink::FormatJsonLine(const RouteFrameResult& result)
         }
         out += ",\"classScores\":[";
         for (std::size_t k = 0; k < a.classScores.size(); ++k) {
-            AppendJsonFormatted(out, "%s%.6f", k > 0 ? "," : "",
-                                finiteOrZero(a.classScores[k]));
+            AppendJsonFormatted(out, "%s%.6f", k > 0 ? "," : "", finiteOrZero(a.classScores[k]));
         }
         out += "],\"poses\":[";
         for (std::size_t p = 0; p < a.poses.size(); ++p) {
             const PoseDetection& pose = a.poses[p];
-            if (p > 0) out.push_back(',');
+            if (p > 0)
+                out.push_back(',');
             AppendJsonFormatted(out,
                                 "{\"score\":%.3f,\"box\":[%.1f,%.1f,%.1f,%.1f],"
                                 "\"keypoints\":[",
                                 finiteOrZero(pose.score),
-                                finiteOrZero(pose.box.x1), finiteOrZero(pose.box.y1),
-                                finiteOrZero(pose.box.x2), finiteOrZero(pose.box.y2));
+                                finiteOrZero(pose.box.x1),
+                                finiteOrZero(pose.box.y1),
+                                finiteOrZero(pose.box.x2),
+                                finiteOrZero(pose.box.y2));
             for (std::size_t q = 0; q < pose.keypoints.size(); ++q) {
-                AppendJsonFormatted(out, "%s[%.1f,%.1f,%.3f]",
+                AppendJsonFormatted(out,
+                                    "%s[%.1f,%.1f,%.3f]",
                                     q > 0 ? "," : "",
                                     finiteOrZero(pose.keypoints[q].x),
                                     finiteOrZero(pose.keypoints[q].y),
@@ -630,7 +656,8 @@ std::string StructuredOutputSink::FormatJsonLine(const RouteFrameResult& result)
         }
         out += "],\"subDets\":[";
         for (std::size_t s = 0; s < a.subDetections.size(); ++s) {
-            if (s > 0) out.push_back(',');
+            if (s > 0)
+                out.push_back(',');
             appendDetection(a.subDetections[s]);
         }
         out += "]";
@@ -645,8 +672,7 @@ bool StructuredOutputSink::OpenUdpSocket() {
     std::string host;
     std::uint16_t portNum = 0;
     if (!ParseHostPort(m_metaUdpEndpoint, host, portNum)) {
-        LOG_ERROR("StructuredOutputSink '{}': invalid UDP endpoint '{}'",
-                  GetModuleName(), m_metaUdpEndpoint);
+        LOG_ERROR("StructuredOutputSink '{}': invalid UDP endpoint '{}'", GetModuleName(), m_metaUdpEndpoint);
         return false;
     }
     const std::string port = std::to_string(portNum);
@@ -668,8 +694,8 @@ bool StructuredOutputSink::OpenUdpSocket() {
     struct addrinfo* res = nullptr;
     const int gaiErr = getaddrinfo(host.c_str(), port.c_str(), &hints, &res);
     if (gaiErr != 0 || res == nullptr) {
-        LOG_ERROR("StructuredOutputSink '{}': getaddrinfo('{}', '{}') failed (err={})",
-                  GetModuleName(), host, port, gaiErr);
+        LOG_ERROR(
+            "StructuredOutputSink '{}': getaddrinfo('{}', '{}') failed (err={})", GetModuleName(), host, port, gaiErr);
         CloseUdpSocket();
         return false;
     }
@@ -699,8 +725,7 @@ bool StructuredOutputSink::OpenUdpSocket() {
     freeaddrinfo(res);
 
     if (!opened) {
-        LOG_ERROR("StructuredOutputSink '{}': failed to open UDP socket for '{}'",
-                  GetModuleName(), m_metaUdpEndpoint);
+        LOG_ERROR("StructuredOutputSink '{}': failed to open UDP socket for '{}'", GetModuleName(), m_metaUdpEndpoint);
         CloseUdpSocket();
         return false;
     }
@@ -732,12 +757,8 @@ void StructuredOutputSink::SendUdpLine(const std::string& jsonLine) {
     const auto* addr = reinterpret_cast<const struct sockaddr*>(m_udpTargetAddr.data());
     const int addrLen = static_cast<int>(m_udpTargetAddr.size());
 #ifdef _WIN32
-    const int sent = sendto(static_cast<SOCKET>(m_udpSocket),
-                            jsonLine.data(),
-                            static_cast<int>(jsonLine.size()),
-                            0,
-                            addr,
-                            addrLen);
+    const int sent =
+        sendto(static_cast<SOCKET>(m_udpSocket), jsonLine.data(), static_cast<int>(jsonLine.size()), 0, addr, addrLen);
     const bool failed = (sent == SOCKET_ERROR);
 #else
     const ssize_t sent = sendto(static_cast<int>(m_udpSocket),
@@ -752,11 +773,13 @@ void StructuredOutputSink::SendUdpLine(const std::string& jsonLine) {
         ++m_udpSendErrors;
         if (m_udpSendErrors == 1u || (m_udpSendErrors % 1000u) == 0u) {
             LOG_WARN("StructuredOutputSink '{}': UDP sendto '{}' failed (total errors={})",
-                     GetModuleName(), m_metaUdpEndpoint, m_udpSendErrors);
+                     GetModuleName(),
+                     m_metaUdpEndpoint,
+                     m_udpSendErrors);
         }
     }
 }
 
-} // namespace demo
-} // namespace gpu
-} // namespace nexusflow
+}  // namespace demo
+}  // namespace gpu
+}  // namespace nexusflow

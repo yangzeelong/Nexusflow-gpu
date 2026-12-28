@@ -63,9 +63,8 @@ using DetectionAttrBatch = std::vector<DetectionAttr>;
 /// Returns a valid FrameRef from one frame group only.  Callers that have a
 /// multi-frame DetectionAttrBatch must pass the group slice [first,last), never
 /// search the complete batch (which could borrow another frame's image).
-inline FrameRef FirstValidCascadeFrameRef(const std::vector<DetectionAttr>& attrs,
-                                          std::size_t first,
-                                          std::size_t last) {
+inline FrameRef
+FirstValidCascadeFrameRef(const std::vector<DetectionAttr>& attrs, std::size_t first, std::size_t last) {
     for (std::size_t i = first; i < last && i < attrs.size(); ++i) {
         if (attrs[i].frameRef && attrs[i].frameRef->IsValid()) {
             return attrs[i].frameRef;
@@ -74,7 +73,7 @@ inline FrameRef FirstValidCascadeFrameRef(const std::vector<DetectionAttr>& attr
     return first < last && first < attrs.size() ? attrs[first].frameRef : FrameRef();
 }
 
-} // namespace gpu
-} // namespace nexusflow
+}  // namespace gpu
+}  // namespace nexusflow
 
-#endif // NEXUSFLOW_GPU_OPS_CASCADE_TYPES_HPP
+#endif  // NEXUSFLOW_GPU_OPS_CASCADE_TYPES_HPP

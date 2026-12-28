@@ -1,11 +1,3 @@
-#include <nexusflow/Config.hpp>
-#include <nexusflow/Message.hpp>
-#include <nexusflow/Metrics.hpp>
-#include <nexusflow/ModuleFactory.hpp>
-#include <nexusflow/Pipeline.hpp>
-#include <nexusflow/PipelineBuilder.hpp>
-#include <nexusflow/PipelineContext.hpp>
-#include <nexusflow/QueueFullPolicy.hpp>
 #include <nexusflow_gpu/GpuExtension.hpp>
 #include <nexusflow_gpu/core/GpuBuffer.hpp>
 #include <nexusflow_gpu/core/GpuDevice.hpp>
@@ -25,7 +17,14 @@
 #include <nexusflow_gpu/payload/FrameIdentity.hpp>
 #include <nexusflow_gpu/payload/GpuPayload.hpp>
 
-#include <gtest/gtest.h>
+#include <nexusflow/Config.hpp>
+#include <nexusflow/Message.hpp>
+#include <nexusflow/Metrics.hpp>
+#include <nexusflow/ModuleFactory.hpp>
+#include <nexusflow/Pipeline.hpp>
+#include <nexusflow/PipelineBuilder.hpp>
+#include <nexusflow/PipelineContext.hpp>
+#include <nexusflow/QueueFullPolicy.hpp>
 
 #include <atomic>
 #include <chrono>
@@ -40,6 +39,8 @@
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
+
+#include <gtest/gtest.h>
 
 namespace {
 
@@ -164,9 +165,8 @@ public:
     std::vector<TensorBindingSpec> GetInputSpecs() const override { return {}; }
     std::vector<TensorBindingSpec> GetOutputSpecs() const override { return {}; }
 
-    ErrorCode InferAsync(const std::vector<GpuTensor>& inputs,
-                         std::vector<GpuTensor>& outputs,
-                         GpuStream& stream) override {
+    ErrorCode
+    InferAsync(const std::vector<GpuTensor>& inputs, std::vector<GpuTensor>& outputs, GpuStream& stream) override {
         outputs.clear();
         outputs.reserve(inputs.size());
         const float detRow[6] = {10.0f, 10.0f, 40.0f, 36.0f, 0.92f, 0.0f};
@@ -206,11 +206,7 @@ FrameRef MakeTrackedFrameRef(std::uint32_t routeId,
     if (liveCounter) {
         liveCounter->fetch_add(1, std::memory_order_acq_rel);
         buf = GpuBuffer::WrapExternal(
-            backing->Data(),
-            bytes,
-            0,
-            MemoryType::kDevice,
-            [backing, liveCounter](void*) mutable {
+            backing->Data(), bytes, 0, MemoryType::kDevice, [backing, liveCounter](void*) mutable {
                 backing.reset();
                 liveCounter->fetch_sub(1, std::memory_order_acq_rel);
             });
@@ -237,7 +233,7 @@ FrameRef MakeTrackedFrameRef(std::uint32_t routeId,
     return rec;
 }
 
-} // namespace
+}  // namespace
 
 // -----------------------------------------------------------------------------
 // Task 1: FrameKey trailing routeEpoch, hash, ToString, CloneAble, Tombstone
@@ -281,7 +277,7 @@ TEST(GpuRouteHotplugTest, Task1FrameKeyRouteEpochAndTombstoneTrackerContracts) {
     EXPECT_TRUE(tracker.HasClosedEpoch(0u));
     EXPECT_TRUE(tracker.IsClosedOrStale(0u, 0u));
     EXPECT_EQ(RouteEpochVerdict::kDropStale, tracker.EvaluateFrame(0u, 0u));
-    EXPECT_FALSE(tracker.IsActive(0u)); // Must NOT resurrect!
+    EXPECT_FALSE(tracker.IsActive(0u));  // Must NOT resurrect!
 
     // Re-adding with epoch 1 succeeds; older kRouteRemoved(0, 0) must NOT remove active epoch 1.
     EXPECT_TRUE(tracker.OnRouteAdded(0u, 1u));
@@ -390,13 +386,18 @@ TEST(GpuRouteHotplugTest, Task3GpuBatcherDynamicPurgeFrameRefReleaseAndTombstone
     ASSERT_EQ(ErrorCode::SUCCESS, pipeline->Start());
 
     // Add 3 dynamic routes: 10(epoch 1), 20(epoch 2), 30(epoch 3) -> effectiveTargetBatch = 3.
-    ASSERT_EQ(PushResult::kOk, pipeline->Push("src", MakeMessage(GpuRouteControlSignal{GpuRouteControlKind::kRouteAdded, 10u, 1u, 1u})));
-    ASSERT_EQ(PushResult::kOk, pipeline->Push("src", MakeMessage(GpuRouteControlSignal{GpuRouteControlKind::kRouteAdded, 20u, 2u, 2u})));
-    ASSERT_EQ(PushResult::kOk, pipeline->Push("src", MakeMessage(GpuRouteControlSignal{GpuRouteControlKind::kRouteAdded, 30u, 3u, 3u})));
+    ASSERT_EQ(PushResult::kOk,
+              pipeline->Push("src", MakeMessage(GpuRouteControlSignal{GpuRouteControlKind::kRouteAdded, 10u, 1u, 1u})));
+    ASSERT_EQ(PushResult::kOk,
+              pipeline->Push("src", MakeMessage(GpuRouteControlSignal{GpuRouteControlKind::kRouteAdded, 20u, 2u, 2u})));
+    ASSERT_EQ(PushResult::kOk,
+              pipeline->Push("src", MakeMessage(GpuRouteControlSignal{GpuRouteControlKind::kRouteAdded, 30u, 3u, 3u})));
     ASSERT_TRUE(sink->WaitControls(3u, std::chrono::milliseconds(1500)));
 
     auto route20Refs = std::make_shared<std::atomic<std::int64_t>>(0);
-    auto makeTensor = [](std::uint32_t r, std::uint64_t ep, std::uint64_t idx,
+    auto makeTensor = [](std::uint32_t r,
+                         std::uint64_t ep,
+                         std::uint64_t idx,
                          const std::shared_ptr<std::atomic<std::int64_t>>& counter) {
         GpuTensor t;
         t.name = "x";
@@ -421,12 +422,13 @@ TEST(GpuRouteHotplugTest, Task3GpuBatcherDynamicPurgeFrameRefReleaseAndTombstone
     // Remove route 20(epoch 2):
     // 1) Must purge route 20's 2 buffered tensors and release FrameRefs immediately (NOT emit them!).
     // 2) effectiveTargetBatch shrinks to 2 (routes 10 & 30).
-    ASSERT_EQ(PushResult::kOk, pipeline->Push("src", MakeMessage(GpuRouteControlSignal{GpuRouteControlKind::kRouteRemoved, 20u, 2u, 4u})));
+    ASSERT_EQ(
+        PushResult::kOk,
+        pipeline->Push("src", MakeMessage(GpuRouteControlSignal{GpuRouteControlKind::kRouteRemoved, 20u, 2u, 4u})));
     ASSERT_TRUE(sink->WaitControls(4u, std::chrono::milliseconds(1500)));
 
     const auto relDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
-    while (std::chrono::steady_clock::now() < relDeadline &&
-           route20Refs->load(std::memory_order_acquire) != 0) {
+    while (std::chrono::steady_clock::now() < relDeadline && route20Refs->load(std::memory_order_acquire) != 0) {
         std::this_thread::sleep_for(std::chrono::milliseconds(5));
     }
     EXPECT_EQ(0, route20Refs->load(std::memory_order_acquire));
@@ -439,8 +441,7 @@ TEST(GpuRouteHotplugTest, Task3GpuBatcherDynamicPurgeFrameRefReleaseAndTombstone
     ASSERT_TRUE(sink->WaitGpuBatches(1u, std::chrono::milliseconds(1500)));
 
     const auto relDeadline2 = std::chrono::steady_clock::now() + std::chrono::seconds(2);
-    while (std::chrono::steady_clock::now() < relDeadline2 &&
-           route20Refs->load(std::memory_order_acquire) != 0) {
+    while (std::chrono::steady_clock::now() < relDeadline2 && route20Refs->load(std::memory_order_acquire) != 0) {
         std::this_thread::sleep_for(std::chrono::milliseconds(5));
     }
     EXPECT_EQ(0, route20Refs->load(std::memory_order_acquire));
@@ -500,10 +501,7 @@ TEST(GpuRouteHotplugTest, Task4ByteTrackAndStructuredOutputResetTracksAndDropSta
     });
 
     PipelineBuilder builder;
-    builder.AddModules(src, bt, btSink, structOut)
-        .Connect(src, bt)
-        .Connect(bt, btSink)
-        .Connect(src, structOut);
+    builder.AddModules(src, bt, btSink, structOut).Connect(src, bt).Connect(bt, btSink).Connect(src, structOut);
     auto pipeline = builder.Build(32);
     ASSERT_NE(nullptr, pipeline);
     ASSERT_EQ(ErrorCode::SUCCESS, pipeline->Init());
@@ -514,7 +512,9 @@ TEST(GpuRouteHotplugTest, Task4ByteTrackAndStructuredOutputResetTracksAndDropSta
     Detection d1{{4.0f, 4.0f, 20.0f, 20.0f}, 0, 0.9f};
     Detection d2{{30.0f, 10.0f, 50.0f, 30.0f}, 0, 0.9f};
 
-    auto makeFd = [&](std::uint32_t r, std::uint64_t ep, std::uint64_t idx,
+    auto makeFd = [&](std::uint32_t r,
+                      std::uint64_t ep,
+                      std::uint64_t idx,
                       const std::vector<Detection>& dets,
                       const std::shared_ptr<std::atomic<std::int64_t>>& counter) {
         FrameDetections fd;
@@ -527,19 +527,23 @@ TEST(GpuRouteHotplugTest, Task4ByteTrackAndStructuredOutputResetTracksAndDropSta
     };
 
     // Route 7 epoch 1: 2 objects -> track IDs 1 and 2.
-    ASSERT_EQ(PushResult::kOk, pipeline->Push("src", MakeMessage(GpuRouteControlSignal{GpuRouteControlKind::kRouteAdded, 7u, 1u, 1u})));
+    ASSERT_EQ(PushResult::kOk,
+              pipeline->Push("src", MakeMessage(GpuRouteControlSignal{GpuRouteControlKind::kRouteAdded, 7u, 1u, 1u})));
     ASSERT_EQ(PushResult::kOk, pipeline->Push("src", MakeMessage(makeFd(7u, 1u, 1u, {d1, d2}, nullptr))));
     ASSERT_TRUE(btSink->WaitTrackedSingles(1u, std::chrono::milliseconds(1500)));
 
     // Remove route 7 epoch 1.
-    ASSERT_EQ(PushResult::kOk, pipeline->Push("src", MakeMessage(GpuRouteControlSignal{GpuRouteControlKind::kRouteRemoved, 7u, 1u, 2u})));
+    ASSERT_EQ(
+        PushResult::kOk,
+        pipeline->Push("src", MakeMessage(GpuRouteControlSignal{GpuRouteControlKind::kRouteRemoved, 7u, 1u, 2u})));
     ASSERT_TRUE(btSink->WaitControls(2u, std::chrono::milliseconds(1500)));
 
     // Late stale frame (7, epoch 1): MUST be dropped by both ByteTrack & StructuredOutput and release FrameRef!
     ASSERT_EQ(PushResult::kOk, pipeline->Push("src", MakeMessage(makeFd(7u, 1u, 2u, {d1}, staleRefs))));
 
     // Re-add route 7 with epoch 2: track ID MUST restart at 1!
-    ASSERT_EQ(PushResult::kOk, pipeline->Push("src", MakeMessage(GpuRouteControlSignal{GpuRouteControlKind::kRouteAdded, 7u, 2u, 3u})));
+    ASSERT_EQ(PushResult::kOk,
+              pipeline->Push("src", MakeMessage(GpuRouteControlSignal{GpuRouteControlKind::kRouteAdded, 7u, 2u, 3u})));
     ASSERT_EQ(PushResult::kOk, pipeline->Push("src", MakeMessage(makeFd(7u, 2u, 1u, {d2}, nullptr))));
 
     ASSERT_TRUE(btSink->WaitTrackedSingles(2u, std::chrono::milliseconds(1500)));
@@ -551,8 +555,7 @@ TEST(GpuRouteHotplugTest, Task4ByteTrackAndStructuredOutputResetTracksAndDropSta
     }
 
     const auto relDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
-    while (std::chrono::steady_clock::now() < relDeadline &&
-           staleRefs->load(std::memory_order_acquire) != 0) {
+    while (std::chrono::steady_clock::now() < relDeadline && staleRefs->load(std::memory_order_acquire) != 0) {
         std::this_thread::sleep_for(std::chrono::milliseconds(5));
     }
     EXPECT_EQ(0, staleRefs->load(std::memory_order_acquire));
@@ -569,13 +572,13 @@ TEST(GpuRouteHotplugTest, Task4ByteTrackAndStructuredOutputResetTracksAndDropSta
 
     EXPECT_EQ(2u, btOut[1].stamp.key.routeEpoch);
     ASSERT_EQ(1u, btOut[1].trackIds.size());
-    EXPECT_EQ(1, btOut[1].trackIds[0]); // Restarted at 1!
+    EXPECT_EQ(1, btOut[1].trackIds[0]);  // Restarted at 1!
 
     ASSERT_EQ(2u, structResults.size());
     EXPECT_EQ(1u, structResults[0].stamp.key.routeEpoch);
     EXPECT_EQ(2u, structResults[1].stamp.key.routeEpoch);
     ASSERT_EQ(1u, structResults[1].trackIds.size());
-    EXPECT_EQ(1, structResults[1].trackIds[0]); // Restarted at 1!
+    EXPECT_EQ(1, structResults[1].trackIds[0]);  // Restarted at 1!
 }
 
 TEST(GpuRouteHotplugTest, Task4GpuTilingOsdClearsInPlacePreservesOrderAndBlocksStaleOverwrite) {
@@ -624,19 +627,24 @@ TEST(GpuRouteHotplugTest, Task4GpuTilingOsdClearsInPlacePreservesOrderAndBlocksS
     };
 
     // Add route 10 (slot 0) and route 20 (slot 1).
-    ASSERT_EQ(PushResult::kOk, pipeline->Push("src", MakeMessage(GpuRouteControlSignal{GpuRouteControlKind::kRouteAdded, 10u, 1u, 1u})));
-    ASSERT_EQ(PushResult::kOk, pipeline->Push("src", MakeMessage(GpuRouteControlSignal{GpuRouteControlKind::kRouteAdded, 20u, 2u, 2u})));
+    ASSERT_EQ(PushResult::kOk,
+              pipeline->Push("src", MakeMessage(GpuRouteControlSignal{GpuRouteControlKind::kRouteAdded, 10u, 1u, 1u})));
+    ASSERT_EQ(PushResult::kOk,
+              pipeline->Push("src", MakeMessage(GpuRouteControlSignal{GpuRouteControlKind::kRouteAdded, 20u, 2u, 2u})));
     ASSERT_EQ(PushResult::kOk, pipeline->Push("src", MakeMessage(makeBatch(1, {{10u, 1u, 0x40}, {20u, 2u, 0xA0}}))));
     ASSERT_TRUE(sink->WaitFrames(1u, std::chrono::milliseconds(2000)));
 
     // Remove route 20 (slot 1): right half must clear to pure black while route 10 stays in slot 0!
-    ASSERT_EQ(PushResult::kOk, pipeline->Push("src", MakeMessage(GpuRouteControlSignal{GpuRouteControlKind::kRouteRemoved, 20u, 2u, 3u})));
+    ASSERT_EQ(
+        PushResult::kOk,
+        pipeline->Push("src", MakeMessage(GpuRouteControlSignal{GpuRouteControlKind::kRouteRemoved, 20u, 2u, 3u})));
     // Send batch with live route 10 + late stale route 20 (epoch 2, fill=0xEE).
     ASSERT_EQ(PushResult::kOk, pipeline->Push("src", MakeMessage(makeBatch(2, {{10u, 1u, 0x40}, {20u, 2u, 0xEE}}))));
     ASSERT_TRUE(sink->WaitFrames(2u, std::chrono::milliseconds(2000)));
 
     // Add route 30 (epoch 3): reuses freed slot 1; render route 30 with fill=0x77.
-    ASSERT_EQ(PushResult::kOk, pipeline->Push("src", MakeMessage(GpuRouteControlSignal{GpuRouteControlKind::kRouteAdded, 30u, 3u, 4u})));
+    ASSERT_EQ(PushResult::kOk,
+              pipeline->Push("src", MakeMessage(GpuRouteControlSignal{GpuRouteControlKind::kRouteAdded, 30u, 3u, 4u})));
     ASSERT_EQ(PushResult::kOk, pipeline->Push("src", MakeMessage(makeBatch(3, {{10u, 1u, 0x40}, {30u, 3u, 0x77}}))));
     ASSERT_TRUE(sink->WaitFrames(3u, std::chrono::milliseconds(2000)));
 
@@ -652,7 +660,8 @@ TEST(GpuRouteHotplugTest, Task4GpuTilingOsdClearsInPlacePreservesOrderAndBlocksS
         if (f.readyEvent) {
             f.readyEvent->Synchronize();
         }
-        const std::size_t pitch = f.pitch > 0 ? static_cast<std::size_t>(f.pitch) : static_cast<std::size_t>(f.width) * 3u;
+        const std::size_t pitch =
+            f.pitch > 0 ? static_cast<std::size_t>(f.pitch) : static_cast<std::size_t>(f.width) * 3u;
         std::vector<std::uint8_t> host(pitch * static_cast<std::size_t>(f.height), 0xCC);
         f.buffer->CopyToHost(host.data(), host.size());
         return host[static_cast<std::size_t>(y) * pitch + static_cast<std::size_t>(x) * 3u];
@@ -805,9 +814,7 @@ TEST(GpuRouteHotplugTest, Task5StateMachineBoundarySemanticsAndHungReaderAsyncRe
     // 3. RemoveRoute during Starting returns kRouteBusy without mutating state or emitting signals.
     blockFactory.store(true, std::memory_order_release);
     std::uint64_t ep1 = 0;
-    std::thread addThread([&]() {
-        EXPECT_EQ(RouteOpStatus::kOk, src->AddRoute(1u, validCfg, &ep1));
-    });
+    std::thread addThread([&]() { EXPECT_EQ(RouteOpStatus::kOk, src->AddRoute(1u, validCfg, &ep1)); });
     {
         std::unique_lock<std::mutex> lk(factoryGateMu);
         ASSERT_TRUE(factoryGateCv.wait_for(lk, std::chrono::seconds(2), [&]() { return factoryEntered; }));
@@ -878,7 +885,7 @@ TEST(GpuRouteHotplugTest, Task5StateMachineBoundarySemanticsAndHungReaderAsyncRe
     EXPECT_EQ(RouteOpStatus::kRouteBusy, src->ReloadRoute(4u, validCfg, 20));
     const auto elapsedMs =
         std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
-    EXPECT_LT(elapsedMs, 120); // Must not wait for full 150ms reader exit!
+    EXPECT_LT(elapsedMs, 120);  // Must not wait for full 150ms reader exit!
     makeHung.store(false, std::memory_order_release);
 
     // 9. Monotonic never-reset routeEpoch across 25 consecutive remove/add cycles on route 1.
@@ -1051,7 +1058,8 @@ TEST(GpuRouteHotplugTest, Task6EndToEndPipelineHotplugZeroStaleAndZeroFrameRefAf
         if (closedIt != sinkClosedEpochs.end() && res.stamp.key.routeEpoch <= closedIt->second) {
             staleObserved.fetch_add(1, std::memory_order_relaxed);
         }
-        if (!res.trackIds.empty() && firstTrackIdPerEpoch.find(res.stamp.key.routeEpoch) == firstTrackIdPerEpoch.end()) {
+        if (!res.trackIds.empty() &&
+            firstTrackIdPerEpoch.find(res.stamp.key.routeEpoch) == firstTrackIdPerEpoch.end()) {
             firstTrackIdPerEpoch[res.stamp.key.routeEpoch] = res.trackIds[0];
         }
     });
@@ -1122,13 +1130,15 @@ TEST(GpuRouteHotplugTest, Task6EndToEndPipelineHotplugZeroStaleAndZeroFrameRefAf
     {
         std::unique_lock<std::mutex> lk(sinkMu);
         ASSERT_TRUE(sinkCv.wait_for(lk, std::chrono::seconds(3), [&]() {
-            return sinkClosedEpochs.count(0u) && sinkClosedEpochs[0u] >= epA2 &&
-                   sinkClosedEpochs.count(1u) && sinkClosedEpochs[1u] >= epB1;
+            return sinkClosedEpochs.count(0u) && sinkClosedEpochs[0u] >= epA2 && sinkClosedEpochs.count(1u) &&
+                   sinkClosedEpochs[1u] >= epB1;
         }));
     }
     // Wait for OSD sink to observe both kRouteRemoved signals.
-    ASSERT_TRUE(osdSink->WaitControlMatch(GpuRouteControlKind::kRouteRemoved, 0u, epA2, std::chrono::milliseconds(3000)));
-    ASSERT_TRUE(osdSink->WaitControlMatch(GpuRouteControlKind::kRouteRemoved, 1u, epB1, std::chrono::milliseconds(3000)));
+    ASSERT_TRUE(
+        osdSink->WaitControlMatch(GpuRouteControlKind::kRouteRemoved, 0u, epA2, std::chrono::milliseconds(3000)));
+    ASSERT_TRUE(
+        osdSink->WaitControlMatch(GpuRouteControlKind::kRouteRemoved, 1u, epB1, std::chrono::milliseconds(3000)));
 
     // Wait for GPU completion events of composite frames and drop collector references
     // (exact §3.5 measurement point: after kRouteRemoved processed by all sinks + GPU events kReady).
@@ -1144,8 +1154,7 @@ TEST(GpuRouteHotplugTest, Task6EndToEndPipelineHotplugZeroStaleAndZeroFrameRefAf
     // on Preprocess/Infer/OSD so already-kReady retained input buffers are reaped BEFORE Stop().
     // (Or wait briefly; even better, check after GPU sync + brief tick.)
     const auto drainDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
-    while (std::chrono::steady_clock::now() < drainDeadline &&
-           liveRefs->load(std::memory_order_acquire) != 0) {
+    while (std::chrono::steady_clock::now() < drainDeadline && liveRefs->load(std::memory_order_acquire) != 0) {
         // Trigger reaping of kReady retained inputs if any stage hasn't received another message yet.
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
     }
@@ -1159,7 +1168,8 @@ TEST(GpuRouteHotplugTest, Task6EndToEndPipelineHotplugZeroStaleAndZeroFrameRefAf
         std::uint64_t epDummy = 0;
         ASSERT_EQ(RouteOpStatus::kOk, src->AddRoute(999u, cfg, &epDummy));
         ASSERT_EQ(RouteOpStatus::kOk, src->RemoveRoute(999u, 1000));
-        ASSERT_TRUE(osdSink->WaitControlMatch(GpuRouteControlKind::kRouteRemoved, 999u, epDummy, std::chrono::milliseconds(2000)));
+        ASSERT_TRUE(osdSink->WaitControlMatch(
+            GpuRouteControlKind::kRouteRemoved, 999u, epDummy, std::chrono::milliseconds(2000)));
         osdSink->ClearAll();
     }
     EXPECT_EQ(0, liveRefs->load(std::memory_order_acquire));
@@ -1173,7 +1183,7 @@ TEST(GpuRouteHotplugTest, Task6EndToEndPipelineHotplugZeroStaleAndZeroFrameRefAf
         ASSERT_TRUE(firstTrackIdPerEpoch.count(epA1) > 0);
         ASSERT_TRUE(firstTrackIdPerEpoch.count(epA2) > 0);
         EXPECT_EQ(1, firstTrackIdPerEpoch[epA1]);
-        EXPECT_EQ(1, firstTrackIdPerEpoch[epA2]); // Re-added route restarts ByteTrack ID at 1!
+        EXPECT_EQ(1, firstTrackIdPerEpoch[epA2]);  // Re-added route restarts ByteTrack ID at 1!
     }
     EXPECT_EQ(0, liveRefs->load(std::memory_order_acquire));
 }
@@ -1262,9 +1272,12 @@ TEST(GpuRouteHotplugTest, Task5RetryableDisconnectReconnectsRepeatedlyAndReloads
         }
         if (res.routeId == 10u) {
             if (res.stamp.key.routeEpoch == 1u) {
-                if (res.stamp.key.epoch == 1u) sinkSawEp1Stream1 = true;
-                if (res.stamp.key.epoch == 2u) sinkSawEp1Stream2 = true;
-                if (res.stamp.key.epoch == 3u) sinkSawEp1Stream3 = true;
+                if (res.stamp.key.epoch == 1u)
+                    sinkSawEp1Stream1 = true;
+                if (res.stamp.key.epoch == 2u)
+                    sinkSawEp1Stream2 = true;
+                if (res.stamp.key.epoch == 3u)
+                    sinkSawEp1Stream3 = true;
             } else if (res.stamp.key.routeEpoch > 1u) {
                 sinkSawEp2 = true;
                 if (ep2FirstTrackId < 0 && !res.trackIds.empty()) {
@@ -1335,14 +1348,13 @@ TEST(GpuRouteHotplugTest, Task5RetryableDisconnectReconnectsRepeatedlyAndReloads
 
     {
         std::unique_lock<std::mutex> lk(sinkMu);
-        ASSERT_TRUE(sinkCv.wait_for(lk, std::chrono::seconds(4), [&]() {
-            return sinkSawEp2 && ep2FirstTrackId > 0;
-        }));
+        ASSERT_TRUE(sinkCv.wait_for(lk, std::chrono::seconds(4), [&]() { return sinkSawEp2 && ep2FirstTrackId > 0; }));
     }
     EXPECT_EQ(1, ep2FirstTrackId);
 
     ASSERT_EQ(RouteOpStatus::kOk, src->RemoveRoute(10u, 1000));
-    ASSERT_TRUE(directSink->WaitControlMatch(GpuRouteControlKind::kRouteRemoved, 10u, ep2, std::chrono::milliseconds(2000)));
+    ASSERT_TRUE(
+        directSink->WaitControlMatch(GpuRouteControlKind::kRouteRemoved, 10u, ep2, std::chrono::milliseconds(2000)));
     {
         std::unique_lock<std::mutex> lk(sinkMu);
         ASSERT_TRUE(sinkCv.wait_for(lk, std::chrono::seconds(3), [&]() {

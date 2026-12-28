@@ -1,7 +1,4 @@
 #include <nexusflow_gpu/GpuExtension.hpp>
-
-#include <nexusflow/ModuleFactory.hpp>
-#include <nexusflow/Version.hpp>
 #include <nexusflow_gpu/inference/IInferenceEngine.hpp>
 #include <nexusflow_gpu/inference/MockInferenceEngine.hpp>
 #include <nexusflow_gpu/inference/TensorRtInferenceEngine.hpp>
@@ -16,6 +13,9 @@
 #include <nexusflow_gpu/modules/GpuStructuredOutputModule.hpp>
 #include <nexusflow_gpu/modules/GpuTilingOsdModule.hpp>
 #include <nexusflow_gpu/modules/MultiStreamSourceModule.hpp>
+
+#include <nexusflow/ModuleFactory.hpp>
+#include <nexusflow/Version.hpp>
 
 namespace nexusflow {
 namespace gpu {
@@ -60,15 +60,12 @@ void RegisterBuiltinGpuModules() {
     schemaRegistry.Register(MultiStreamSourceModule::GetSchema());
 
     auto& engineFactory = InferenceEngineFactory::GetInstance();
-    engineFactory.Register("mock", []() {
-        return std::unique_ptr<IInferenceEngine>(new MockInferenceEngine());
-    });
+    engineFactory.Register("mock", []() { return std::unique_ptr<IInferenceEngine>(new MockInferenceEngine()); });
 #if NF_GPU_HAS_TENSORRT
-    engineFactory.Register("tensorrt", []() {
-        return std::unique_ptr<IInferenceEngine>(new TensorRtInferenceEngine());
-    });
+    engineFactory.Register("tensorrt",
+                           []() { return std::unique_ptr<IInferenceEngine>(new TensorRtInferenceEngine()); });
 #endif
 }
 
-} // namespace gpu
-} // namespace nexusflow
+}  // namespace gpu
+}  // namespace nexusflow

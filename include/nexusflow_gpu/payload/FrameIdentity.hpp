@@ -21,18 +21,16 @@ namespace gpu {
 ///
 /// Note: Appending `routeEpoch` increases `sizeof(FrameKey)` (v0.x ABI change).
 struct FrameKey {
-    std::uint32_t sourceId = 0;      // Route ID (may be reused after removal)
-    std::uint64_t epoch = 0;         // NexStream single-instance reconnect/loop streamEpoch
-    std::uint64_t frameIndex = 0;    // NexStream single-instance decoded frameIndex
-    std::uint64_t routeEpoch = 0;    // Appended at end: monotonic never-reset route hotplug epoch (1, 2, 3...)
+    std::uint32_t sourceId = 0;    // Route ID (may be reused after removal)
+    std::uint64_t epoch = 0;       // NexStream single-instance reconnect/loop streamEpoch
+    std::uint64_t frameIndex = 0;  // NexStream single-instance decoded frameIndex
+    std::uint64_t routeEpoch = 0;  // Appended at end: monotonic never-reset route hotplug epoch (1, 2, 3...)
 
     bool operator==(const FrameKey& other) const {
-        return sourceId == other.sourceId && epoch == other.epoch &&
-               frameIndex == other.frameIndex && routeEpoch == other.routeEpoch;
+        return sourceId == other.sourceId && epoch == other.epoch && frameIndex == other.frameIndex &&
+               routeEpoch == other.routeEpoch;
     }
-    bool operator!=(const FrameKey& other) const {
-        return !(*this == other);
-    }
+    bool operator!=(const FrameKey& other) const { return !(*this == other); }
 };
 
 /// Hash functor for FrameKey covering all four identity fields including routeEpoch.
@@ -53,9 +51,7 @@ struct FrameKeyHash {
 /// Formats FrameKey for logging and diagnostics, including routeEpoch.
 inline std::string ToString(const FrameKey& key) {
     std::ostringstream oss;
-    oss << "FrameKey{sourceId=" << key.sourceId
-        << ", epoch=" << key.epoch
-        << ", frameIndex=" << key.frameIndex
+    oss << "FrameKey{sourceId=" << key.sourceId << ", epoch=" << key.epoch << ", frameIndex=" << key.frameIndex
         << ", routeEpoch=" << key.routeEpoch << "}";
     return oss.str();
 }
@@ -73,16 +69,14 @@ struct RouteEpochState {
     bool hasClosedEpoch = false;
     std::uint64_t closedEpoch = 0;
 
-    bool IsStale(std::uint64_t routeEpoch) const {
-        return hasClosedEpoch && routeEpoch <= closedEpoch;
-    }
+    bool IsStale(std::uint64_t routeEpoch) const { return hasClosedEpoch && routeEpoch <= closedEpoch; }
 };
 
 /// Classification of an incoming frame's routeEpoch against active and tombstone tables.
 enum class RouteEpochVerdict {
-    kAccept = 0,          // Matches active epoch (or static routeEpoch==0 never closed)
-    kDropStale = 1,       // Matches tombstone (<= closedEpoch) or older than activeEpoch
-    kImplicitAdvance = 2, // Unexpectedly higher epoch without prior kRouteAdded; reset & advance
+    kAccept = 0,           // Matches active epoch (or static routeEpoch==0 never closed)
+    kDropStale = 1,        // Matches tombstone (<= closedEpoch) or older than activeEpoch
+    kImplicitAdvance = 2,  // Unexpectedly higher epoch without prior kRouteAdded; reset & advance
 };
 
 /// Separates active route epoch state (`activeRoutes`) from persistent tombstone
@@ -181,9 +175,8 @@ public:
     /// - If active and `routeEpoch > activeEpoch` -> advances `activeEpoch` and returns `kImplicitAdvance`.
     /// - If not active and `routeEpoch > 0` -> registers `activeEpoch = routeEpoch` and returns `kImplicitAdvance`.
     /// - If not active and `routeEpoch == 0` -> registers static `activeEpoch = 0` and returns `kAccept`.
-    RouteEpochVerdict EvaluateFrame(std::uint32_t routeId,
-                                    std::uint64_t routeEpoch,
-                                    std::uint64_t* outPrevEpoch = nullptr) {
+    RouteEpochVerdict
+    EvaluateFrame(std::uint32_t routeId, std::uint64_t routeEpoch, std::uint64_t* outPrevEpoch = nullptr) {
         if (IsClosedOrStale(routeId, routeEpoch)) {
             return RouteEpochVerdict::kDropStale;
         }
@@ -229,12 +222,10 @@ struct FrameStamp {
     std::int32_t timeBaseDen = 1000000;
 
     bool operator==(const FrameStamp& other) const {
-        return key == other.key && ptsUs == other.ptsUs &&
-               timeBaseNum == other.timeBaseNum && timeBaseDen == other.timeBaseDen;
+        return key == other.key && ptsUs == other.ptsUs && timeBaseNum == other.timeBaseNum &&
+               timeBaseDen == other.timeBaseDen;
     }
-    bool operator!=(const FrameStamp& other) const {
-        return !(*this == other);
-    }
+    bool operator!=(const FrameStamp& other) const { return !(*this == other); }
 };
 
 /// Resolves a FrameStamp from an explicit stamp plus legacy frameId/streamId/ptsUs
@@ -256,8 +247,8 @@ inline FrameStamp ResolveFrameStamp(const FrameStamp& stamp,
     return out;
 }
 
-} // namespace gpu
-} // namespace nexusflow
+}  // namespace gpu
+}  // namespace nexusflow
 
 namespace std {
 template <>
@@ -266,6 +257,6 @@ struct hash<nexusflow::gpu::FrameKey> {
         return nexusflow::gpu::FrameKeyHash{}(key);
     }
 };
-} // namespace std
+}  // namespace std
 
-#endif // NEXUSFLOW_GPU_PAYLOAD_FRAME_IDENTITY_HPP
+#endif  // NEXUSFLOW_GPU_PAYLOAD_FRAME_IDENTITY_HPP

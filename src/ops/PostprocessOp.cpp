@@ -1,10 +1,10 @@
+#include <nexusflow_gpu/core/GpuBuffer.hpp>
 #include <nexusflow_gpu/ops/PostprocessOp.hpp>
 
-#include <nexusflow_gpu/core/GpuBuffer.hpp>
-
 #if NF_GPU_HAS_CUDA
-#include <cuda_runtime.h>
 #include "../cuda/GpuKernels.hpp"
+
+#include <cuda_runtime.h>
 #endif
 
 #include <algorithm>
@@ -101,8 +101,7 @@ bool IsValidConfig(const PostprocessConfig& config) {
             // Pose uses thresholds and maxDetections, but never detection
             // format or NMS backend. Keep finite-threshold safety without
             // rejecting legacy finite configurations outside [0, 1].
-            return std::isfinite(config.scoreThreshold) &&
-                   std::isfinite(config.nmsIouThreshold) &&
+            return std::isfinite(config.scoreThreshold) && std::isfinite(config.nmsIouThreshold) &&
                    config.maxDetections > 0;
         case PostprocessKind::kClassification:
             // Classification has no tuning fields; ignore all detection/pose
@@ -126,8 +125,7 @@ public:
         }
         err = cudaSetDevice(deviceId);
         if (err != cudaSuccess) {
-            throw std::runtime_error(std::string("PostprocessOp: cudaSetDevice failed: ") +
-                                     cudaGetErrorString(err));
+            throw std::runtime_error(std::string("PostprocessOp: cudaSetDevice failed: ") + cudaGetErrorString(err));
         }
         m_switched = true;
     }
@@ -147,16 +145,12 @@ private:
 };
 
 std::runtime_error CudaStageError(const char* stage, cudaError_t err) {
-    return std::runtime_error(std::string("PostprocessOp: CUDA ") + stage + " failed: " +
-                              cudaGetErrorString(err));
+    return std::runtime_error(std::string("PostprocessOp: CUDA ") + stage + " failed: " + cudaGetErrorString(err));
 }
 #endif
 
-std::shared_ptr<GpuBuffer> AcquireBuffer(GpuMemoryPool& pool,
-                                         int deviceId,
-                                         std::size_t bytes,
-                                         MemoryType type,
-                                         const char* what) {
+std::shared_ptr<GpuBuffer>
+AcquireBuffer(GpuMemoryPool& pool, int deviceId, std::size_t bytes, MemoryType type, const char* what) {
     if (bytes == 0) {
         throw std::runtime_error(std::string("PostprocessOp: zero-sized buffer requested for ") + what);
     }
@@ -223,12 +217,9 @@ std::size_t ResolveXyxy6Rows(const GpuTensor& tensor) {
     return tensor.buffer->SizeBytes() / sizeof(float) / kDetectionRowFloats;
 }
 
-void EnqueueInputToHost(PostprocessJob::State& state,
-                        GpuStream& stream,
-                        GpuMemoryPool& pool,
-                        std::size_t totalBytes) {
-    state.hostData = AcquireJobBuffer(state, pool, stream.DeviceId(), totalBytes,
-                                      MemoryType::kPinnedHost, "postprocess host input");
+void EnqueueInputToHost(PostprocessJob::State& state, GpuStream& stream, GpuMemoryPool& pool, std::size_t totalBytes) {
+    state.hostData =
+        AcquireJobBuffer(state, pool, stream.DeviceId(), totalBytes, MemoryType::kPinnedHost, "postprocess host input");
     state.hostDataFloats = totalBytes / sizeof(float);
     if (!state.tensor.buffer->CopyToHost(state.hostData->Data(), totalBytes, &stream)) {
         throw std::runtime_error("PostprocessOp: failed to enqueue device-to-host input copy");
@@ -329,8 +320,7 @@ void PrepareDetection(PostprocessJob::State& state, GpuStream& stream, GpuMemory
             return;
         }
 
-        const std::size_t perBatchFloats =
-            CheckedMultiply(rows, kDetectionRowFloats, "xyxy6 per-batch floats");
+        const std::size_t perBatchFloats = CheckedMultiply(rows, kDetectionRowFloats, "xyxy6 per-batch floats");
         const std::size_t totalFloats = CheckedMultiply(batchSize, perBatchFloats, "xyxy6 total floats");
         const std::size_t totalBytes = CheckedMultiply(totalFloats, sizeof(float), "xyxy6 total bytes");
         if (tensor.buffer->SizeBytes() < totalBytes) {
@@ -371,8 +361,7 @@ void PrepareDetection(PostprocessJob::State& state, GpuStream& stream, GpuMemory
         throw std::runtime_error("PostprocessOp: yolov8 batch size must match items count");
     }
 
-    const std::size_t perBatchFloats =
-        CheckedMultiply(channels, numAnchors, "yolov8 per-batch floats");
+    const std::size_t perBatchFloats = CheckedMultiply(channels, numAnchors, "yolov8 per-batch floats");
     const std::size_t totalFloats = CheckedMultiply(batchSize, perBatchFloats, "yolov8 total floats");
     const std::size_t totalBytes = CheckedMultiply(totalFloats, sizeof(float), "yolov8 total bytes");
     if (tensor.buffer->SizeBytes() < totalBytes) {
@@ -423,11 +412,11 @@ void PreparePose(PostprocessJob::State& state, GpuStream& stream, GpuMemoryPool&
         throw std::runtime_error("PostprocessOp: pose tensor must be 2D [C, A] or 3D [B, C, A]");
     }
     if (channels < 8 || numAnchors == 0 || ((channels - 5) % 3) != 0) {
-        throw std::runtime_error("PostprocessOp: invalid yolov8-pose dimensions (channels must be 5 + 3 * numKeypoints)");
+        throw std::runtime_error(
+            "PostprocessOp: invalid yolov8-pose dimensions (channels must be 5 + 3 * numKeypoints)");
     }
 
-    const std::size_t perBatchFloats =
-        CheckedMultiply(channels, numAnchors, "pose per-batch floats");
+    const std::size_t perBatchFloats = CheckedMultiply(channels, numAnchors, "pose per-batch floats");
     const std::size_t totalFloats = CheckedMultiply(batchSize, perBatchFloats, "pose total floats");
     const std::size_t totalBytes = CheckedMultiply(totalFloats, sizeof(float), "pose total bytes");
     if (tensor.buffer->SizeBytes() < totalBytes) {
@@ -495,12 +484,9 @@ void DecodeDetections(const PostprocessJob::State& state, PostprocessOutput& out
     output.detections.clear();
     output.detections.reserve(state.batchSize);
 
-    const float* host = state.hostData
-                            ? static_cast<const float*>(state.hostData->Data())
-                            : nullptr;
-    const unsigned int* counts = state.hostCounts
-                                     ? static_cast<const unsigned int*>(state.hostCounts->Data())
-                                     : nullptr;
+    const float* host = state.hostData ? static_cast<const float*>(state.hostData->Data()) : nullptr;
+    const unsigned int* counts =
+        state.hostCounts ? static_cast<const unsigned int*>(state.hostCounts->Data()) : nullptr;
     const PostprocessConfig& config = state.config;
     const float scoreThreshold = config.scoreThreshold;
     const float iouThreshold = config.nmsIouThreshold;
@@ -546,8 +532,7 @@ void DecodeDetections(const PostprocessJob::State& state, PostprocessOutput& out
                 if (!host || !counts) {
                     throw std::runtime_error("PostprocessOp: missing host kept-detection buffer");
                 }
-                const std::size_t keptCount =
-                    std::min<std::size_t>(static_cast<std::size_t>(counts[b]), maxDetections);
+                const std::size_t keptCount = std::min<std::size_t>(static_cast<std::size_t>(counts[b]), maxDetections);
                 const float* base = host + b * state.keptStrideFloats;
                 result.detections.reserve(keptCount);
                 for (std::size_t r = 0; r < keptCount; ++r) {
@@ -634,8 +619,7 @@ void DecodePoses(const PostprocessJob::State& state, PostprocessOutput& output) 
                 if (consumed[r]) {
                     continue;
                 }
-                if (rawPoses[r].detection.score != kept[i].score ||
-                    !SameBox(rawPoses[r].detection.box, kept[i].box)) {
+                if (rawPoses[r].detection.score != kept[i].score || !SameBox(rawPoses[r].detection.box, kept[i].box)) {
                     continue;
                 }
                 consumed[r] = true;
@@ -724,18 +708,14 @@ void PrepareXyxy6Gpu(PostprocessJob::State& state,
     }
     ScopedDeviceGuard guard(stream.DeviceId());
     cudaStream_t rawStream = static_cast<cudaStream_t>(stream.NativeHandle());
-    const std::size_t countBytes =
-        CheckedMultiply(batchSize, sizeof(unsigned int), "xyxy6 candidate count bytes");
+    const std::size_t countBytes = CheckedMultiply(batchSize, sizeof(unsigned int), "xyxy6 candidate count bytes");
 
     std::shared_ptr<GpuBuffer> countBuffer =
-        AcquireJobBuffer(state, pool, stream.DeviceId(), countBytes, MemoryType::kDevice,
-                         "xyxy6 candidate counts");
+        AcquireJobBuffer(state, pool, stream.DeviceId(), countBytes, MemoryType::kDevice, "xyxy6 candidate counts");
     std::shared_ptr<GpuBuffer> candidateBuffer =
-        AcquireJobBuffer(state, pool, stream.DeviceId(), totalBytes, MemoryType::kDevice,
-                         "xyxy6 candidates");
+        AcquireJobBuffer(state, pool, stream.DeviceId(), totalBytes, MemoryType::kDevice, "xyxy6 candidates");
     std::shared_ptr<GpuBuffer> hostCounts =
-        AcquireJobBuffer(state, pool, stream.DeviceId(), countBytes, MemoryType::kPinnedHost,
-                         "xyxy6 host counts");
+        AcquireJobBuffer(state, pool, stream.DeviceId(), countBytes, MemoryType::kPinnedHost, "xyxy6 host counts");
     state.retainedBuffers.push_back(countBuffer);
     state.retainedBuffers.push_back(candidateBuffer);
     state.hostCounts = hostCounts;
@@ -763,20 +743,15 @@ void PrepareXyxy6Gpu(PostprocessJob::State& state,
             CheckedMultiply(state.config.maxDetections, kDetectionRowFloats, "xyxy6 NMS kept stride");
         const std::size_t keptFloats = CheckedMultiply(batchSize, keptStrideFloats, "xyxy6 NMS kept elements");
         const std::size_t keptBytes = CheckedMultiply(keptFloats, sizeof(float), "xyxy6 NMS kept bytes");
-        const std::size_t workspaceBytes =
-            cuda::NmsWorkspaceBytes(batchSize, rows, state.config.maxDetections);
+        const std::size_t workspaceBytes = cuda::NmsWorkspaceBytes(batchSize, rows, state.config.maxDetections);
         std::shared_ptr<GpuBuffer> keptCounts =
-            AcquireJobBuffer(state, pool, stream.DeviceId(), countBytes, MemoryType::kDevice,
-                             "xyxy6 NMS kept counts");
-        std::shared_ptr<GpuBuffer> kept =
-            AcquireJobBuffer(state, pool, stream.DeviceId(), keptBytes, MemoryType::kDevice,
-                             "xyxy6 NMS kept detections");
-        std::shared_ptr<GpuBuffer> workspace =
-            AcquireJobBuffer(state, pool, stream.DeviceId(), workspaceBytes, MemoryType::kDevice,
-                             "xyxy6 NMS workspace");
-        std::shared_ptr<GpuBuffer> hostKept =
-            AcquireJobBuffer(state, pool, stream.DeviceId(), keptBytes, MemoryType::kPinnedHost,
-                             "xyxy6 host kept detections");
+            AcquireJobBuffer(state, pool, stream.DeviceId(), countBytes, MemoryType::kDevice, "xyxy6 NMS kept counts");
+        std::shared_ptr<GpuBuffer> kept = AcquireJobBuffer(
+            state, pool, stream.DeviceId(), keptBytes, MemoryType::kDevice, "xyxy6 NMS kept detections");
+        std::shared_ptr<GpuBuffer> workspace = AcquireJobBuffer(
+            state, pool, stream.DeviceId(), workspaceBytes, MemoryType::kDevice, "xyxy6 NMS workspace");
+        std::shared_ptr<GpuBuffer> hostKept = AcquireJobBuffer(
+            state, pool, stream.DeviceId(), keptBytes, MemoryType::kPinnedHost, "xyxy6 host kept detections");
         state.retainedBuffers.push_back(keptCounts);
         state.retainedBuffers.push_back(kept);
         state.retainedBuffers.push_back(workspace);
@@ -801,43 +776,27 @@ void PrepareXyxy6Gpu(PostprocessJob::State& state,
         if (err != cudaSuccess) {
             throw CudaStageError("xyxy6 NMS", err);
         }
-        err = cudaMemcpyAsync(hostCounts->Data(),
-                              keptCounts->Data(),
-                              countBytes,
-                              cudaMemcpyDeviceToHost,
-                              rawStream);
+        err = cudaMemcpyAsync(hostCounts->Data(), keptCounts->Data(), countBytes, cudaMemcpyDeviceToHost, rawStream);
         if (err != cudaSuccess) {
             throw CudaStageError("xyxy6 kept-count copy", err);
         }
-        err = cudaMemcpyAsync(hostKept->Data(),
-                              kept->Data(),
-                              keptBytes,
-                              cudaMemcpyDeviceToHost,
-                              rawStream);
+        err = cudaMemcpyAsync(hostKept->Data(), kept->Data(), keptBytes, cudaMemcpyDeviceToHost, rawStream);
         if (err != cudaSuccess) {
             throw CudaStageError("xyxy6 kept copy", err);
         }
     } else {
-        std::shared_ptr<GpuBuffer> hostCandidates =
-            AcquireJobBuffer(state, pool, stream.DeviceId(), totalBytes, MemoryType::kPinnedHost,
-                             "xyxy6 host candidates");
+        std::shared_ptr<GpuBuffer> hostCandidates = AcquireJobBuffer(
+            state, pool, stream.DeviceId(), totalBytes, MemoryType::kPinnedHost, "xyxy6 host candidates");
         state.hostData = hostCandidates;
         state.hostDataFloats = totalBytes / sizeof(float);
         state.path = PostprocessJob::State::DecodePath::kDetectionCandidates;
 
-        err = cudaMemcpyAsync(hostCounts->Data(),
-                              countBuffer->Data(),
-                              countBytes,
-                              cudaMemcpyDeviceToHost,
-                              rawStream);
+        err = cudaMemcpyAsync(hostCounts->Data(), countBuffer->Data(), countBytes, cudaMemcpyDeviceToHost, rawStream);
         if (err != cudaSuccess) {
             throw CudaStageError("xyxy6 count copy", err);
         }
-        err = cudaMemcpyAsync(hostCandidates->Data(),
-                              candidateBuffer->Data(),
-                              totalBytes,
-                              cudaMemcpyDeviceToHost,
-                              rawStream);
+        err = cudaMemcpyAsync(
+            hostCandidates->Data(), candidateBuffer->Data(), totalBytes, cudaMemcpyDeviceToHost, rawStream);
         if (err != cudaSuccess) {
             throw CudaStageError("xyxy6 candidate copy", err);
         }
@@ -857,24 +816,18 @@ void PrepareYoloGpu(PostprocessJob::State& state,
     }
     ScopedDeviceGuard guard(stream.DeviceId());
     cudaStream_t rawStream = static_cast<cudaStream_t>(stream.NativeHandle());
-    const std::size_t countBytes =
-        CheckedMultiply(batchSize, sizeof(unsigned int), "yolov8 candidate count bytes");
-    const std::size_t candidateRowFloats = CheckedMultiply(numAnchors, kDetectionRowFloats,
-                                                           "yolov8 candidate row floats");
-    const std::size_t candidateFloats = CheckedMultiply(batchSize, candidateRowFloats,
-                                                        "yolov8 candidate floats");
-    const std::size_t candidateBytes = CheckedMultiply(candidateFloats, sizeof(float),
-                                                       "yolov8 candidate bytes");
+    const std::size_t countBytes = CheckedMultiply(batchSize, sizeof(unsigned int), "yolov8 candidate count bytes");
+    const std::size_t candidateRowFloats =
+        CheckedMultiply(numAnchors, kDetectionRowFloats, "yolov8 candidate row floats");
+    const std::size_t candidateFloats = CheckedMultiply(batchSize, candidateRowFloats, "yolov8 candidate floats");
+    const std::size_t candidateBytes = CheckedMultiply(candidateFloats, sizeof(float), "yolov8 candidate bytes");
 
     std::shared_ptr<GpuBuffer> counts =
-        AcquireJobBuffer(state, pool, stream.DeviceId(), countBytes, MemoryType::kDevice,
-                         "yolov8 candidate counts");
+        AcquireJobBuffer(state, pool, stream.DeviceId(), countBytes, MemoryType::kDevice, "yolov8 candidate counts");
     std::shared_ptr<GpuBuffer> candidates =
-        AcquireJobBuffer(state, pool, stream.DeviceId(), candidateBytes, MemoryType::kDevice,
-                         "yolov8 candidates");
+        AcquireJobBuffer(state, pool, stream.DeviceId(), candidateBytes, MemoryType::kDevice, "yolov8 candidates");
     std::shared_ptr<GpuBuffer> hostCounts =
-        AcquireJobBuffer(state, pool, stream.DeviceId(), countBytes, MemoryType::kPinnedHost,
-                         "yolov8 host counts");
+        AcquireJobBuffer(state, pool, stream.DeviceId(), countBytes, MemoryType::kPinnedHost, "yolov8 host counts");
     state.retainedBuffers.push_back(counts);
     state.retainedBuffers.push_back(candidates);
     state.hostCounts = hostCounts;
@@ -900,20 +853,15 @@ void PrepareYoloGpu(PostprocessJob::State& state,
             CheckedMultiply(state.config.maxDetections, kDetectionRowFloats, "yolov8 NMS kept stride");
         const std::size_t keptFloats = CheckedMultiply(batchSize, keptStrideFloats, "yolov8 NMS kept elements");
         const std::size_t keptBytes = CheckedMultiply(keptFloats, sizeof(float), "yolov8 NMS kept bytes");
-        const std::size_t workspaceBytes =
-            cuda::NmsWorkspaceBytes(batchSize, numAnchors, state.config.maxDetections);
+        const std::size_t workspaceBytes = cuda::NmsWorkspaceBytes(batchSize, numAnchors, state.config.maxDetections);
         std::shared_ptr<GpuBuffer> keptCounts =
-            AcquireJobBuffer(state, pool, stream.DeviceId(), countBytes, MemoryType::kDevice,
-                             "yolov8 NMS kept counts");
-        std::shared_ptr<GpuBuffer> kept =
-            AcquireJobBuffer(state, pool, stream.DeviceId(), keptBytes, MemoryType::kDevice,
-                             "yolov8 NMS kept detections");
-        std::shared_ptr<GpuBuffer> workspace =
-            AcquireJobBuffer(state, pool, stream.DeviceId(), workspaceBytes, MemoryType::kDevice,
-                             "yolov8 NMS workspace");
-        std::shared_ptr<GpuBuffer> hostKept =
-            AcquireJobBuffer(state, pool, stream.DeviceId(), keptBytes, MemoryType::kPinnedHost,
-                             "yolov8 host kept detections");
+            AcquireJobBuffer(state, pool, stream.DeviceId(), countBytes, MemoryType::kDevice, "yolov8 NMS kept counts");
+        std::shared_ptr<GpuBuffer> kept = AcquireJobBuffer(
+            state, pool, stream.DeviceId(), keptBytes, MemoryType::kDevice, "yolov8 NMS kept detections");
+        std::shared_ptr<GpuBuffer> workspace = AcquireJobBuffer(
+            state, pool, stream.DeviceId(), workspaceBytes, MemoryType::kDevice, "yolov8 NMS workspace");
+        std::shared_ptr<GpuBuffer> hostKept = AcquireJobBuffer(
+            state, pool, stream.DeviceId(), keptBytes, MemoryType::kPinnedHost, "yolov8 host kept detections");
         state.retainedBuffers.push_back(keptCounts);
         state.retainedBuffers.push_back(kept);
         state.retainedBuffers.push_back(workspace);
@@ -938,51 +886,35 @@ void PrepareYoloGpu(PostprocessJob::State& state,
         if (err != cudaSuccess) {
             throw CudaStageError("yolov8 NMS", err);
         }
-        err = cudaMemcpyAsync(hostCounts->Data(),
-                              keptCounts->Data(),
-                              countBytes,
-                              cudaMemcpyDeviceToHost,
-                              rawStream);
+        err = cudaMemcpyAsync(hostCounts->Data(), keptCounts->Data(), countBytes, cudaMemcpyDeviceToHost, rawStream);
         if (err != cudaSuccess) {
             throw CudaStageError("yolov8 kept-count copy", err);
         }
-        err = cudaMemcpyAsync(hostKept->Data(),
-                              kept->Data(),
-                              keptBytes,
-                              cudaMemcpyDeviceToHost,
-                              rawStream);
+        err = cudaMemcpyAsync(hostKept->Data(), kept->Data(), keptBytes, cudaMemcpyDeviceToHost, rawStream);
         if (err != cudaSuccess) {
             throw CudaStageError("yolov8 kept copy", err);
         }
     } else {
-        std::shared_ptr<GpuBuffer> hostCandidates =
-            AcquireJobBuffer(state, pool, stream.DeviceId(), candidateBytes, MemoryType::kPinnedHost,
-                             "yolov8 host candidates");
+        std::shared_ptr<GpuBuffer> hostCandidates = AcquireJobBuffer(
+            state, pool, stream.DeviceId(), candidateBytes, MemoryType::kPinnedHost, "yolov8 host candidates");
         state.hostData = hostCandidates;
         state.hostDataFloats = candidateFloats;
         state.path = PostprocessJob::State::DecodePath::kDetectionCandidates;
 
-        err = cudaMemcpyAsync(hostCounts->Data(),
-                              counts->Data(),
-                              countBytes,
-                              cudaMemcpyDeviceToHost,
-                              rawStream);
+        err = cudaMemcpyAsync(hostCounts->Data(), counts->Data(), countBytes, cudaMemcpyDeviceToHost, rawStream);
         if (err != cudaSuccess) {
             throw CudaStageError("yolov8 count copy", err);
         }
-        err = cudaMemcpyAsync(hostCandidates->Data(),
-                              candidates->Data(),
-                              candidateBytes,
-                              cudaMemcpyDeviceToHost,
-                              rawStream);
+        err = cudaMemcpyAsync(
+            hostCandidates->Data(), candidates->Data(), candidateBytes, cudaMemcpyDeviceToHost, rawStream);
         if (err != cudaSuccess) {
             throw CudaStageError("yolov8 candidate copy", err);
         }
     }
 }
-#endif // NF_GPU_HAS_CUDA
+#endif  // NF_GPU_HAS_CUDA
 
-} // namespace
+}  // namespace
 
 PostprocessInput PostprocessInput::FromTensor(const GpuTensor& tensor) {
     PostprocessInput input;
@@ -1042,10 +974,9 @@ std::vector<Detection> PostprocessOp::ApplyNms(const std::vector<Detection>& raw
             candidates.push_back(raw[i]);
         }
     }
-    std::stable_sort(candidates.begin(), candidates.end(),
-                     [](const Detection& lhs, const Detection& rhs) {
-                         return lhs.score > rhs.score;
-                     });
+    std::stable_sort(candidates.begin(), candidates.end(), [](const Detection& lhs, const Detection& rhs) {
+        return lhs.score > rhs.score;
+    });
     std::vector<Detection> kept;
     kept.reserve(std::min(candidates.size(), maxDetections));
     std::vector<bool> suppressed(candidates.size(), false);
@@ -1069,9 +1000,8 @@ std::vector<Detection> PostprocessOp::ApplyNms(const std::vector<Detection>& raw
     return kept;
 }
 
-std::shared_ptr<PostprocessJob> PostprocessOp::Submit(const PostprocessInput& input,
-                                                      GpuStream& stream,
-                                                      GpuMemoryPool& scratchPool) {
+std::shared_ptr<PostprocessJob>
+PostprocessOp::Submit(const PostprocessInput& input, GpuStream& stream, GpuMemoryPool& scratchPool) {
     if (!stream.IsValid()) {
         throw std::runtime_error("PostprocessOp: Submit requires a valid stream");
     }
@@ -1223,5 +1153,5 @@ std::shared_ptr<GpuEvent> PostprocessJob::ReadyEvent() const {
     return m_state ? m_state->completionEvent : std::shared_ptr<GpuEvent>();
 }
 
-} // namespace gpu
-} // namespace nexusflow
+}  // namespace gpu
+}  // namespace nexusflow

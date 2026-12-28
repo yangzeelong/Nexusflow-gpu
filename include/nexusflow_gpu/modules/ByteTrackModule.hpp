@@ -1,10 +1,11 @@
 #ifndef NEXUSFLOW_GPU_MODULES_BYTE_TRACK_MODULE_HPP
 #define NEXUSFLOW_GPU_MODULES_BYTE_TRACK_MODULE_HPP
 
-#include <nexusflow/Config.hpp>
-#include <nexusflow/Module.hpp>
 #include <nexusflow_gpu/modules/GpuModuleSchema.hpp>
 #include <nexusflow_gpu/payload/GpuPayload.hpp>
+
+#include <nexusflow/Config.hpp>
+#include <nexusflow/Module.hpp>
 
 #include <cstddef>
 #include <cstdint>
@@ -123,7 +124,7 @@ private:
     std::string m_metricImplicitRouteEpochAdvanceTotal;
 };
 
-} // namespace gpu
-} // namespace nexusflow
+}  // namespace gpu
+}  // namespace nexusflow
 
-#endif // NEXUSFLOW_GPU_MODULES_BYTE_TRACK_MODULE_HPP
+#endif  // NEXUSFLOW_GPU_MODULES_BYTE_TRACK_MODULE_HPP

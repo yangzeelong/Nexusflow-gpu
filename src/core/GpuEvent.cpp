@@ -1,7 +1,7 @@
-#include <nexusflow_gpu/core/GpuEvent.hpp>
-
 #include <nexusflow_gpu/core/GpuDevice.hpp>
+#include <nexusflow_gpu/core/GpuEvent.hpp>
 #include <nexusflow_gpu/core/GpuStream.hpp>
+
 #include <nexusflow/Logging.hpp>
 
 #include <chrono>
@@ -21,8 +21,7 @@ std::shared_ptr<GpuEvent> GpuEvent::Create(int deviceId, bool enableTiming) {
     return event;
 }
 
-GpuEvent::GpuEvent(int deviceId, bool enableTiming)
-    : m_deviceId(deviceId), m_timingEnabled(enableTiming) {
+GpuEvent::GpuEvent(int deviceId, bool enableTiming) : m_deviceId(deviceId), m_timingEnabled(enableTiming) {
 #if NF_GPU_HAS_CUDA
     ScopedDeviceGuard guard(deviceId);
     if (!guard.IsValid()) {
@@ -84,8 +83,7 @@ bool GpuEvent::Synchronize() const {
         return false;
     }
     if (m_hasTestStatusOverride.load(std::memory_order_acquire) &&
-        static_cast<GpuEventStatus>(m_testStatusOverride.load(std::memory_order_acquire)) ==
-            GpuEventStatus::kError) {
+        static_cast<GpuEventStatus>(m_testStatusOverride.load(std::memory_order_acquire)) == GpuEventStatus::kError) {
         return false;
     }
 #if NF_GPU_HAS_CUDA
@@ -159,5 +157,5 @@ float GpuEvent::ElapsedMs(const GpuEvent& start, const GpuEvent& end) {
 #endif
 }
 
-} // namespace gpu
-} // namespace nexusflow
+}  // namespace gpu
+}  // namespace nexusflow

@@ -51,10 +51,8 @@ public:
     static float ComputeIoU(const BoundingBox& a, const BoundingBox& b);
 
     /// Applies score filtering, class-aware Greedy NMS, and top-K truncation.
-    static std::vector<Detection> ApplyNms(const std::vector<Detection>& raw,
-                                           float scoreThreshold,
-                                           float iouThreshold,
-                                           std::size_t maxDetections);
+    static std::vector<Detection>
+    ApplyNms(const std::vector<Detection>& raw, float scoreThreshold, float iouThreshold, std::size_t maxDetections);
 
 protected:
     ErrorCode OnGpuInit() override;
@@ -75,7 +73,7 @@ private:
     std::string m_metricPostprocessMs;
 };
 
-} // namespace gpu
-} // namespace nexusflow
+}  // namespace gpu
+}  // namespace nexusflow
 
-#endif // NEXUSFLOW_GPU_MODULES_GPU_POSTPROCESS_MODULE_HPP
+#endif  // NEXUSFLOW_GPU_MODULES_GPU_POSTPROCESS_MODULE_HPP

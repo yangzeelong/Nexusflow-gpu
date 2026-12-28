@@ -1,7 +1,3 @@
-#include <nexusflow/Config.hpp>
-#include <nexusflow/Message.hpp>
-#include <nexusflow/Pipeline.hpp>
-#include <nexusflow/PipelineBuilder.hpp>
 #include <nexusflow_gpu/core/GpuBuffer.hpp>
 #include <nexusflow_gpu/core/GpuEvent.hpp>
 #include <nexusflow_gpu/modules/GpuModelInferModule.hpp>
@@ -9,7 +5,10 @@
 #include <nexusflow_gpu/payload/GpuPayload.hpp>
 #include <nexusflow_gpu/types/CoordTransform.hpp>
 
-#include <gtest/gtest.h>
+#include <nexusflow/Config.hpp>
+#include <nexusflow/Message.hpp>
+#include <nexusflow/Pipeline.hpp>
+#include <nexusflow/PipelineBuilder.hpp>
 
 #include <chrono>
 #include <condition_variable>
@@ -21,6 +20,8 @@
 #include <thread>
 #include <utility>
 #include <vector>
+
+#include <gtest/gtest.h>
 
 namespace {
 
@@ -293,8 +294,7 @@ TEST(GpuModelInferModuleTest, BlockTimeoutIsExplicitAndCountsPendingFrame) {
     std::string error;
     EXPECT_TRUE(module->IsFailed(&error));
     EXPECT_NE(std::string::npos, error.find("Block wait timeout"));
-    EXPECT_EQ(GpuModelInferModule::ReloadStatus::kInvalidState,
-              module->ReloadModel(ModelEngineConfig()));
+    EXPECT_EQ(GpuModelInferModule::ReloadStatus::kInvalidState, module->ReloadModel(ModelEngineConfig()));
 
     event->SetTestStatusOverride(false);
     // DeInit is the only blocking GPU cleanup point under Option B.
@@ -529,4 +529,4 @@ TEST(GpuModelInferModuleTest, PipelineStopDoesNotWaitForPendingGpuJob) {
     EXPECT_EQ(0u, module->GetTestGroupCounts().activeGroups);
 }
 
-} // namespace
+}  // namespace

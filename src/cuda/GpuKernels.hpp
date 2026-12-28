@@ -74,9 +74,7 @@ cudaError_t LaunchDecodeYoloV8(const float* src,
 
 /// Returns the workspace bytes required by LaunchNms() for the given batch,
 /// per-batch candidate capacity, and output limit.
-std::size_t NmsWorkspaceBytes(std::size_t batchSize,
-                              std::size_t maxCandidatesPerBatch,
-                              std::size_t maxDetections);
+std::size_t NmsWorkspaceBytes(std::size_t batchSize, std::size_t maxCandidatesPerBatch, std::size_t maxDetections);
 
 /// Runs class-aware greedy NMS over per-batch compacted candidate rows.
 ///
@@ -193,8 +191,8 @@ cudaError_t LaunchDrawOsdGlyphs(std::uint8_t* canvas,
                                 std::size_t numGlyphs,
                                 cudaStream_t stream);
 
-} // namespace cuda
-} // namespace gpu
-} // namespace nexusflow
+}  // namespace cuda
+}  // namespace gpu
+}  // namespace nexusflow
 
-#endif // NEXUSFLOW_GPU_CUDA_GPU_KERNELS_HPP
+#endif  // NEXUSFLOW_GPU_CUDA_GPU_KERNELS_HPP

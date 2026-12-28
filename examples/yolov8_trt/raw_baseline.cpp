@@ -1,4 +1,3 @@
-#include <nexusflow/Logging.hpp>
 #include <nexusflow_gpu/core/GpuBuffer.hpp>
 #include <nexusflow_gpu/core/GpuDevice.hpp>
 #include <nexusflow_gpu/core/GpuMemoryPool.hpp>
@@ -8,6 +7,8 @@
 #include <nexusflow_gpu/payload/GpuPayload.hpp>
 
 #include "cuda/GpuKernels.hpp"
+
+#include <nexusflow/Logging.hpp>
 
 #include <cuda_runtime.h>
 
@@ -41,7 +42,7 @@ bool LoadRawFile(const std::string& path, std::vector<std::uint8_t>& out, std::s
     return static_cast<std::size_t>(f.gcount()) == expectedBytes;
 }
 
-} // namespace
+}  // namespace
 
 int main(int argc, char** argv) {
     std::string enginePath = "third_party/yolov8n.engine";
@@ -95,7 +96,8 @@ int main(int argc, char** argv) {
     const float scale = 1.0f / 255.0f;
     const float mean[3] = {0.0f, 0.0f, 0.0f};
     const float invStd[3] = {1.0f, 1.0f, 1.0f};
-    const std::size_t tensorBytes = 3u * static_cast<std::size_t>(dstW) * static_cast<std::size_t>(dstH) * sizeof(float);
+    const std::size_t tensorBytes =
+        3u * static_cast<std::size_t>(dstW) * static_cast<std::size_t>(dstH) * sizeof(float);
 
     // Pre-allocate decode buffers for YOLOv8 [1, 84, 8400]
     const std::size_t kAnchors = 8400;
@@ -112,10 +114,19 @@ int main(int argc, char** argv) {
 
         // 2. CUDA Preprocess (1920x1080 or 640x640 RGB8 -> 640x640 FP32 NCHW)
         auto inBuf = pool.Acquire(tensorBytes, MemoryType::kDevice);
-        nexusflow::gpu::cuda::LaunchPreprocess(
-            static_cast<const std::uint8_t*>(frameBuf->Data()),
-            width, height, static_cast<std::size_t>(width) * 3u, 3, false,
-            static_cast<float*>(inBuf->Data()), dstW, dstH, scale, mean, invStd, rawStream);
+        nexusflow::gpu::cuda::LaunchPreprocess(static_cast<const std::uint8_t*>(frameBuf->Data()),
+                                               width,
+                                               height,
+                                               static_cast<std::size_t>(width) * 3u,
+                                               3,
+                                               false,
+                                               static_cast<float*>(inBuf->Data()),
+                                               dstW,
+                                               dstH,
+                                               scale,
+                                               mean,
+                                               invStd,
+                                               rawStream);
 
         GpuTensor inTensor;
         inTensor.name = "images";
@@ -129,12 +140,14 @@ int main(int argc, char** argv) {
 
         // 4. CUDA YOLOv8 Decode + Host NMS (matching GpuPostprocessModule)
         cudaMemsetAsync(countBuf->Data(), 0, sizeof(unsigned int), rawStream);
-        nexusflow::gpu::cuda::LaunchDecodeYoloV8(
-            static_cast<const float*>(outputs[0].buffer->Data()),
-            1, kChannels, kAnchors, 0.25f,
-            static_cast<float*>(candBuf->Data()),
-            static_cast<unsigned int*>(countBuf->Data()),
-            rawStream);
+        nexusflow::gpu::cuda::LaunchDecodeYoloV8(static_cast<const float*>(outputs[0].buffer->Data()),
+                                                 1,
+                                                 kChannels,
+                                                 kAnchors,
+                                                 0.25f,
+                                                 static_cast<float*>(candBuf->Data()),
+                                                 static_cast<unsigned int*>(countBuf->Data()),
+                                                 rawStream);
 
         unsigned int candCount = 0;
         cudaMemcpyAsync(&candCount, countBuf->Data(), sizeof(unsigned int), cudaMemcpyDeviceToHost, rawStream);
@@ -146,8 +159,8 @@ int main(int argc, char** argv) {
                 candCount = static_cast<unsigned int>(kAnchors);
             }
             std::vector<float> hostCands(static_cast<std::size_t>(candCount) * 6u);
-            cudaMemcpyAsync(hostCands.data(), candBuf->Data(), hostCands.size() * sizeof(float),
-                            cudaMemcpyDeviceToHost, rawStream);
+            cudaMemcpyAsync(
+                hostCands.data(), candBuf->Data(), hostCands.size() * sizeof(float), cudaMemcpyDeviceToHost, rawStream);
             stream->Synchronize();
             raw.reserve(candCount);
             for (unsigned int i = 0; i < candCount; ++i) {
@@ -188,8 +201,8 @@ int main(int argc, char** argv) {
     std::cout << "Detections     : " << lastDets.size() << " objects\n";
     auto stats = pool.GetStats();
     std::cout << "MemoryPool     : allocations=" << stats.allocationsTotal << " hits=" << stats.hitsTotal
-              << " inUse=" << stats.inUseBuffers << " peakMiB="
-              << (static_cast<double>(stats.peakInUseBytes) / (1024.0 * 1024.0)) << "\n";
+              << " inUse=" << stats.inUseBuffers
+              << " peakMiB=" << (static_cast<double>(stats.peakInUseBytes) / (1024.0 * 1024.0)) << "\n";
     std::cout << "====================================================================\n";
 
     engine.Unload();

@@ -1,9 +1,9 @@
 #include "NexStreamSourceModule.hpp"
+#include <nexusflow_gpu/core/GpuBuffer.hpp>
+#include <nexusflow_gpu/payload/GpuPayload.hpp>
 
 #include <nexusflow/Logging.hpp>
 #include <nexusflow/Message.hpp>
-#include <nexusflow_gpu/core/GpuBuffer.hpp>
-#include <nexusflow_gpu/payload/GpuPayload.hpp>
 
 #include <chrono>
 #include <cstring>
@@ -59,16 +59,13 @@ std::int64_t PtsToMicroseconds(const nexstream::VideoFrame& frame) {
 }
 
 bool IsRetryable(nexstream::ErrorCode code) {
-    return code == nexstream::ErrorCode::STREAM_DISCONNECTED ||
-           code == nexstream::ErrorCode::TIMEOUT ||
+    return code == nexstream::ErrorCode::STREAM_DISCONNECTED || code == nexstream::ErrorCode::TIMEOUT ||
            code == nexstream::ErrorCode::IO_ERROR;
 }
 
-} // namespace
+}  // namespace
 
-NexStreamSourceModule::NexStreamSourceModule(std::string name,
-                                             std::string uri,
-                                             int defaultDeviceId)
+NexStreamSourceModule::NexStreamSourceModule(std::string name, std::string uri, int defaultDeviceId)
     : GpuModuleBase(std::move(name), defaultDeviceId),
       m_uri(std::move(uri)),
       m_inFlightGate(std::make_shared<InFlightGate>()) {}
@@ -103,11 +100,10 @@ ErrorCode NexStreamSourceModule::Configure(const Config& config) {
     m_fallbackPlaceholderOnFailure =
         config.GetValueOrDefault<bool>("fallbackPlaceholderOnFailure", m_fallbackPlaceholderOnFailure);
     m_skipInterval = config.GetValueOrDefault<int>("skipInterval", m_skipInterval);
-    const int maxInFlight = config.GetValueOrDefault<int>("maxInFlightFrames",
-                                                          static_cast<int>(m_maxInFlightFrames));
+    const int maxInFlight = config.GetValueOrDefault<int>("maxInFlightFrames", static_cast<int>(m_maxInFlightFrames));
     if (maxInFlight < 1) {
-        LOG_ERROR("NexStreamSourceModule '{}': invalid maxInFlightFrames {} (must be >= 1)",
-                  GetModuleName(), maxInFlight);
+        LOG_ERROR(
+            "NexStreamSourceModule '{}': invalid maxInFlightFrames {} (must be >= 1)", GetModuleName(), maxInFlight);
         return ErrorCode::FAILURE;
     }
     m_maxInFlightFrames = static_cast<std::size_t>(maxInFlight);
@@ -117,23 +113,22 @@ ErrorCode NexStreamSourceModule::Configure(const Config& config) {
         return ErrorCode::FAILURE;
     }
     if (m_streamId < 0) {
-        LOG_ERROR("NexStreamSourceModule '{}': invalid streamId {} (must be >= 0)",
-                  GetModuleName(), m_streamId);
+        LOG_ERROR("NexStreamSourceModule '{}': invalid streamId {} (must be >= 0)", GetModuleName(), m_streamId);
         return ErrorCode::FAILURE;
     }
     if (m_outputWidth < 0 || m_outputHeight < 0) {
-        LOG_ERROR("NexStreamSourceModule '{}': invalid output size {}x{}",
-                  GetModuleName(), m_outputWidth, m_outputHeight);
+        LOG_ERROR(
+            "NexStreamSourceModule '{}': invalid output size {}x{}", GetModuleName(), m_outputWidth, m_outputHeight);
         return ErrorCode::FAILURE;
     }
     if (m_startDelayMs < 0) {
-        LOG_ERROR("NexStreamSourceModule '{}': invalid startDelayMs {} (must be >= 0)",
-                  GetModuleName(), m_startDelayMs);
+        LOG_ERROR(
+            "NexStreamSourceModule '{}': invalid startDelayMs {} (must be >= 0)", GetModuleName(), m_startDelayMs);
         return ErrorCode::FAILURE;
     }
     if (m_skipInterval < 1) {
-        LOG_ERROR("NexStreamSourceModule '{}': invalid skipInterval {} (must be >= 1)",
-                  GetModuleName(), m_skipInterval);
+        LOG_ERROR(
+            "NexStreamSourceModule '{}': invalid skipInterval {} (must be >= 1)", GetModuleName(), m_skipInterval);
         return ErrorCode::FAILURE;
     }
     return ErrorCode::SUCCESS;
@@ -197,8 +192,8 @@ bool NexStreamSourceModule::OpenReader() {
         status = reader->Open(m_uri, m_readerConfig);
     }
     if (status.isErr()) {
-        LOG_ERROR("NexStreamSourceModule '{}': failed to open '{}': {}",
-                  GetModuleName(), m_uri, status.error().ToString());
+        LOG_ERROR(
+            "NexStreamSourceModule '{}': failed to open '{}': {}", GetModuleName(), m_uri, status.error().ToString());
         return false;
     }
 
@@ -228,7 +223,10 @@ bool NexStreamSourceModule::OpenReader() {
     const auto infoRes = reader->GetStreamInfo();
     if (infoRes.isOk()) {
         LOG_INFO("NexStreamSourceModule '{}': opened '{}' ({}x{}, codec={})",
-                 GetModuleName(), m_uri, infoRes.value().width, infoRes.value().height,
+                 GetModuleName(),
+                 m_uri,
+                 infoRes.value().width,
+                 infoRes.value().height,
                  static_cast<int>(infoRes.value().codec));
     }
     return true;
@@ -304,8 +302,7 @@ ErrorCode NexStreamSourceModule::OnGpuInit() {
     // slow Pipeline::Init() work (such as TensorRT engine loading) does not
     // consume `startDelayMs` before playback actually begins.
     m_delayClockStarted = false;
-    m_lastPlaceholderTime =
-        std::chrono::steady_clock::now() - std::chrono::milliseconds(kPlaceholderIntervalMs);
+    m_lastPlaceholderTime = std::chrono::steady_clock::now() - std::chrono::milliseconds(kPlaceholderIntervalMs);
     m_delayActive = m_startDelayMs > 0;
     m_placeholderFrames.store(0, std::memory_order_relaxed);
     m_reconnectSuccesses.store(0, std::memory_order_relaxed);
@@ -316,7 +313,10 @@ ErrorCode NexStreamSourceModule::OnGpuInit() {
         }
         if (m_delayActive) {
             LOG_INFO("NexStreamSourceModule '{}': delaying decoded frames by {} ms; emitting {}x{} placeholder frames",
-                     GetModuleName(), m_startDelayMs, m_placeholderWidth, m_placeholderHeight);
+                     GetModuleName(),
+                     m_startDelayMs,
+                     m_placeholderWidth,
+                     m_placeholderHeight);
         }
     }
 
@@ -329,21 +329,22 @@ ErrorCode NexStreamSourceModule::OnGpuInit() {
 bool NexStreamSourceModule::AllocatePlaceholderFrame() {
     m_placeholderWidth = m_outputWidth > 0 ? m_outputWidth : kDefaultPlaceholderWidth;
     m_placeholderHeight = m_outputHeight > 0 ? m_outputHeight : kDefaultPlaceholderHeight;
-    const std::size_t bytes = static_cast<std::size_t>(m_placeholderWidth) *
-                              static_cast<std::size_t>(m_placeholderHeight) * 3u;
+    const std::size_t bytes =
+        static_cast<std::size_t>(m_placeholderWidth) * static_cast<std::size_t>(m_placeholderHeight) * 3u;
 
     m_placeholderBuffer = GpuBuffer::Allocate(bytes, GetDeviceId(), MemoryType::kDevice);
     if (!m_placeholderBuffer) {
         LOG_ERROR("NexStreamSourceModule '{}': failed to allocate a {}x{} placeholder frame",
-                  GetModuleName(), m_placeholderWidth, m_placeholderHeight);
+                  GetModuleName(),
+                  m_placeholderWidth,
+                  m_placeholderHeight);
         return false;
     }
     // Zeroed once: every placeholder frame reuses this buffer and its pixels never
     // change, so the black fill is a one-time upload.
     std::vector<std::uint8_t> zeros(bytes, 0);
     if (!m_placeholderBuffer->CopyFromHost(zeros.data(), bytes)) {
-        LOG_ERROR("NexStreamSourceModule '{}': failed to clear the placeholder frame",
-                  GetModuleName());
+        LOG_ERROR("NexStreamSourceModule '{}': failed to clear the placeholder frame", GetModuleName());
         m_placeholderBuffer.reset();
         return false;
     }
@@ -420,9 +421,8 @@ void NexStreamSourceModule::ReaderLoop() {
 
     auto waitBackoffMs = [this](int ms) -> bool {
         std::unique_lock<std::mutex> stopLock(m_stopMutex);
-        m_stopCv.wait_for(stopLock, std::chrono::milliseconds(ms), [this]() {
-            return m_stopping.load(std::memory_order_acquire);
-        });
+        m_stopCv.wait_for(
+            stopLock, std::chrono::milliseconds(ms), [this]() { return m_stopping.load(std::memory_order_acquire); });
         return !m_stopping.load(std::memory_order_acquire);
     };
 
@@ -455,7 +455,9 @@ void NexStreamSourceModule::ReaderLoop() {
             return;
         }
         LOG_WARN("NexStreamSourceModule '{}': live open '{}' failed, retrying in {} ms",
-                 GetModuleName(), m_uri, openBackoffMs);
+                 GetModuleName(),
+                 m_uri,
+                 openBackoffMs);
         if (!waitBackoffMs(openBackoffMs)) {
             return;
         }
@@ -483,7 +485,10 @@ void NexStreamSourceModule::ReaderLoop() {
         int backoffMs = 500;
         while (!m_stopping.load(std::memory_order_acquire)) {
             LOG_WARN("NexStreamSourceModule '{}': live stream '{}' disconnected ({}), reconnecting in {} ms",
-                     GetModuleName(), m_uri, reason, backoffMs);
+                     GetModuleName(),
+                     m_uri,
+                     reason,
+                     backoffMs);
             if (!waitBackoffMs(backoffMs)) {
                 return false;
             }
@@ -491,7 +496,10 @@ void NexStreamSourceModule::ReaderLoop() {
                 const std::uint64_t count = m_reconnectSuccesses.fetch_add(1, std::memory_order_relaxed) + 1;
                 m_readerFailed.store(false, std::memory_order_release);
                 LOG_INFO("NexStreamSourceModule '{}': live stream '{}' reconnected (count={}, epoch={})",
-                         GetModuleName(), m_uri, count, m_monotonicEpoch);
+                         GetModuleName(),
+                         m_uri,
+                         count,
+                         m_monotonicEpoch);
                 return true;
             }
             backoffMs = std::min(backoffMs * 2, 3000);
@@ -553,7 +561,8 @@ void NexStreamSourceModule::ReaderLoop() {
                         seeked = true;
                     } else {
                         LOG_WARN("NexStreamSourceModule '{}': Seek(0) failed at EOF ({}), reopening reader",
-                                 GetModuleName(), seekStatus.error().ToString());
+                                 GetModuleName(),
+                                 seekStatus.error().ToString());
                     }
                 }
                 pacing = false;
@@ -566,14 +575,19 @@ void NexStreamSourceModule::ReaderLoop() {
                 if (!decodedSinceReset) {
                     ++consecutiveEmptyEofs;
                     if (consecutiveEmptyEofs >= 3) {
-                        LOG_ERROR("NexStreamSourceModule '{}': {} consecutive 0-frame EOFs on '{}'; "
-                                  "marking reader failed",
-                                  GetModuleName(), consecutiveEmptyEofs, m_uri);
+                        LOG_ERROR(
+                            "NexStreamSourceModule '{}': {} consecutive 0-frame EOFs on '{}'; "
+                            "marking reader failed",
+                            GetModuleName(),
+                            consecutiveEmptyEofs,
+                            m_uri);
                         markReaderFailed();
                         break;
                     }
                     LOG_WARN("NexStreamSourceModule '{}': 0-frame EOF ({}/3) on '{}', retrying after 50 ms",
-                             GetModuleName(), consecutiveEmptyEofs, m_uri);
+                             GetModuleName(),
+                             consecutiveEmptyEofs,
+                             m_uri);
                     {
                         std::unique_lock<std::mutex> stopLock(m_stopMutex);
                         m_stopCv.wait_for(stopLock, std::chrono::milliseconds(50), [this]() {
@@ -612,15 +626,16 @@ void NexStreamSourceModule::ReaderLoop() {
             }
             if (IsRetryable(code)) {
                 LOG_WARN("NexStreamSourceModule '{}': transient read error ({}), retrying",
-                         GetModuleName(), frameRes.error().ToString());
+                         GetModuleName(),
+                         frameRes.error().ToString());
                 std::unique_lock<std::mutex> stopLock(m_stopMutex);
                 m_stopCv.wait_for(stopLock, std::chrono::milliseconds(10), [this]() {
                     return m_stopping.load(std::memory_order_acquire);
                 });
                 continue;
             }
-            LOG_ERROR("NexStreamSourceModule '{}': terminal read error: {}",
-                      GetModuleName(), frameRes.error().ToString());
+            LOG_ERROR(
+                "NexStreamSourceModule '{}': terminal read error: {}", GetModuleName(), frameRes.error().ToString());
             markReaderFailed();
             break;
         }
@@ -653,17 +668,15 @@ void NexStreamSourceModule::ReaderLoop() {
                 const auto now = std::chrono::steady_clock::now();
                 const std::int64_t scaledGapMs =
                     (m_skipInterval > 600) ? 60000LL : static_cast<std::int64_t>(m_skipInterval) * 100LL;
-                const auto maxForwardGap =
-                    std::chrono::milliseconds(scaledGapMs > 1000LL ? scaledGapMs : 1000LL);
+                const auto maxForwardGap = std::chrono::milliseconds(scaledGapMs > 1000LL ? scaledGapMs : 1000LL);
                 if (target - now > maxForwardGap) {
                     // Abnormal forward PTS jump; reset pacing instead of stalling.
                     pacing = false;
                     firstPtsUs = -1;
                 } else if (target > now) {
                     std::unique_lock<std::mutex> stopLock(m_stopMutex);
-                    m_stopCv.wait_until(stopLock, target, [this]() {
-                        return m_stopping.load(std::memory_order_acquire);
-                    });
+                    m_stopCv.wait_until(
+                        stopLock, target, [this]() { return m_stopping.load(std::memory_order_acquire); });
                     if (m_stopping.load(std::memory_order_acquire)) {
                         break;
                     }
@@ -708,8 +721,7 @@ void NexStreamSourceModule::ProcessGpu(Message& /*inputMessage*/, GpuStream& str
             // Backdate so the first placeholder goes out immediately.
             m_lastPlaceholderTime = now - std::chrono::milliseconds(kPlaceholderIntervalMs);
         }
-        const auto elapsedMs =
-            std::chrono::duration_cast<std::chrono::milliseconds>(now - m_startTime).count();
+        const auto elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(now - m_startTime).count();
         if (elapsedMs < m_startDelayMs) {
             // Paced placeholder output. Returning without an output lets the
             // worker's own idle backoff (sourceIdleMs) set the pace, so
@@ -722,8 +734,12 @@ void NexStreamSourceModule::ProcessGpu(Message& /*inputMessage*/, GpuStream& str
             return;
         }
         m_delayActive = false;
-        LOG_INFO("NexStreamSourceModule '{}': start delay of {} ms elapsed after {} placeholder frames; switching to decoded frames",
-                 GetModuleName(), m_startDelayMs, m_placeholderFrames.load(std::memory_order_relaxed));
+        LOG_INFO(
+            "NexStreamSourceModule '{}': start delay of {} ms elapsed after {} placeholder frames; switching to "
+            "decoded frames",
+            GetModuleName(),
+            m_startDelayMs,
+            m_placeholderFrames.load(std::memory_order_relaxed));
     }
 
     QueuedFrame queued;
@@ -731,8 +747,7 @@ void NexStreamSourceModule::ProcessGpu(Message& /*inputMessage*/, GpuStream& str
     {
         std::unique_lock<std::mutex> lock(m_queueMutex);
         m_queueCv.wait_for(lock, std::chrono::milliseconds(5), [this]() {
-            return !m_queue.empty() ||
-                   m_stopping.load(std::memory_order_relaxed) ||
+            return !m_queue.empty() || m_stopping.load(std::memory_order_relaxed) ||
                    m_readerFailed.load(std::memory_order_relaxed);
         });
         if (!m_queue.empty()) {
@@ -751,8 +766,9 @@ void NexStreamSourceModule::ProcessGpu(Message& /*inputMessage*/, GpuStream& str
             if (m_fallbackPlaceholderOnFailure) {
                 if (!m_failureFallbackLogged) {
                     m_failureFallbackLogged = true;
-                    LOG_WARN("NexStreamSourceModule '{}': reader failed or ended; falling back to paced placeholder frames",
-                             GetModuleName());
+                    LOG_WARN(
+                        "NexStreamSourceModule '{}': reader failed or ended; falling back to paced placeholder frames",
+                        GetModuleName());
                 }
                 if (!m_placeholderBuffer) {
                     AllocatePlaceholderFrame();
@@ -782,7 +798,8 @@ void NexStreamSourceModule::ProcessGpu(Message& /*inputMessage*/, GpuStream& str
     }
     if (frame.Memory() != nexstream::MemoryType::DEVICE) {
         LOG_WARN("NexStreamSourceModule '{}': expected a device frame, got memory type {}",
-                 GetModuleName(), static_cast<int>(frame.Memory()));
+                 GetModuleName(),
+                 static_cast<int>(frame.Memory()));
         return;
     }
 
@@ -790,8 +807,8 @@ void NexStreamSourceModule::ProcessGpu(Message& /*inputMessage*/, GpuStream& str
     const int height = frame.Height();
     const int pitch = frame.PlaneLinesize(0);
     if (width <= 0 || height <= 0 || pitch <= 0) {
-        LOG_WARN("NexStreamSourceModule '{}': invalid frame geometry {}x{} pitch={}",
-                 GetModuleName(), width, height, pitch);
+        LOG_WARN(
+            "NexStreamSourceModule '{}': invalid frame geometry {}x{} pitch={}", GetModuleName(), width, height, pitch);
         return;
     }
 
@@ -801,11 +818,9 @@ void NexStreamSourceModule::ProcessGpu(Message& /*inputMessage*/, GpuStream& str
     // (ADR-001). Wait briefly for downstream FrameRef release; never block Stop().
     if (m_inFlightGate && m_maxInFlightFrames > 0) {
         std::unique_lock<std::mutex> gateLock(m_inFlightGate->mutex);
-        const bool slotAvailable = m_inFlightGate->cv.wait_for(
-            gateLock, std::chrono::milliseconds(5), [this]() {
-                return m_inFlightGate->inFlight < m_maxInFlightFrames ||
-                       m_stopping.load(std::memory_order_acquire);
-            });
+        const bool slotAvailable = m_inFlightGate->cv.wait_for(gateLock, std::chrono::milliseconds(5), [this]() {
+            return m_inFlightGate->inFlight < m_maxInFlightFrames || m_stopping.load(std::memory_order_acquire);
+        });
         if (m_stopping.load(std::memory_order_acquire)) {
             return;
         }
@@ -832,7 +847,8 @@ void NexStreamSourceModule::ProcessGpu(Message& /*inputMessage*/, GpuStream& str
                     m_inFlightGate->cv.notify_one();
                 }
                 LOG_ERROR("NexStreamSourceModule '{}': VideoFrame::Synchronize() failed: {}",
-                          GetModuleName(), syncStatus.error().ToString());
+                          GetModuleName(),
+                          syncStatus.error().ToString());
                 return;
             }
         } else {
@@ -844,7 +860,8 @@ void NexStreamSourceModule::ProcessGpu(Message& /*inputMessage*/, GpuStream& str
                 m_inFlightGate->cv.notify_one();
             }
             LOG_ERROR("NexStreamSourceModule '{}': EnqueueWaitOnStream() failed: {}",
-                      GetModuleName(), waitStatus.error().ToString());
+                      GetModuleName(),
+                      waitStatus.error().ToString());
             return;
         }
     }
@@ -854,11 +871,7 @@ void NexStreamSourceModule::ProcessGpu(Message& /*inputMessage*/, GpuStream& str
     // would let the decoder overwrite pixels still in flight downstream.
     auto gate = m_inFlightGate;
     std::shared_ptr<GpuBuffer> buffer = GpuBuffer::WrapExternal(
-        held.PlaneData(0),
-        bytes,
-        held.DeviceId(),
-        MemoryType::kDevice,
-        [held, gate](void*) mutable {
+        held.PlaneData(0), bytes, held.DeviceId(), MemoryType::kDevice, [held, gate](void*) mutable {
             held = nexstream::VideoFrame();
             if (gate) {
                 std::lock_guard<std::mutex> gateLock(gate->mutex);
@@ -882,8 +895,7 @@ void NexStreamSourceModule::ProcessGpu(Message& /*inputMessage*/, GpuStream& str
 
     const std::uint64_t epoch = (frameSourceEpoch > 0) ? frameSourceEpoch : 1ull;
     if (m_hasEpoch && epoch != m_lastEpoch) {
-        LOG_INFO("NexStreamSourceModule '{}': stream epoch changed {} -> {}",
-                 GetModuleName(), m_lastEpoch, epoch);
+        LOG_INFO("NexStreamSourceModule '{}': stream epoch changed {} -> {}", GetModuleName(), m_lastEpoch, epoch);
     }
     m_lastEpoch = epoch;
     m_hasEpoch = true;
@@ -927,6 +939,6 @@ void NexStreamSourceModule::ProcessGpu(Message& /*inputMessage*/, GpuStream& str
     Broadcast(MakeMessage(std::move(out), GetModuleName()));
 }
 
-} // namespace demo
-} // namespace gpu
-} // namespace nexusflow
+}  // namespace demo
+}  // namespace gpu
+}  // namespace nexusflow

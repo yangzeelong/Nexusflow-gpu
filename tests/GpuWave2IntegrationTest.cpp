@@ -1,9 +1,3 @@
-#include <nexusflow/Config.hpp>
-#include <nexusflow/Message.hpp>
-#include <nexusflow/Metrics.hpp>
-#include <nexusflow/Pipeline.hpp>
-#include <nexusflow/PipelineBuilder.hpp>
-#include <nexusflow/PipelineContext.hpp>
 #include <nexusflow_gpu/GpuExtension.hpp>
 #include <nexusflow_gpu/core/GpuBuffer.hpp>
 #include <nexusflow_gpu/core/GpuDevice.hpp>
@@ -15,7 +9,12 @@
 #include <nexusflow_gpu/modules/GpuPreprocessModule.hpp>
 #include <nexusflow_gpu/payload/GpuPayload.hpp>
 
-#include <gtest/gtest.h>
+#include <nexusflow/Config.hpp>
+#include <nexusflow/Message.hpp>
+#include <nexusflow/Metrics.hpp>
+#include <nexusflow/Pipeline.hpp>
+#include <nexusflow/PipelineBuilder.hpp>
+#include <nexusflow/PipelineContext.hpp>
 
 #include <atomic>
 #include <chrono>
@@ -26,6 +25,8 @@
 #include <string>
 #include <thread>
 #include <vector>
+
+#include <gtest/gtest.h>
 
 namespace {
 
@@ -155,9 +156,8 @@ public:
     std::vector<TensorBindingSpec> GetInputSpecs() const override { return {}; }
     std::vector<TensorBindingSpec> GetOutputSpecs() const override { return {}; }
 
-    ErrorCode InferAsync(const std::vector<GpuTensor>& inputs,
-                         std::vector<GpuTensor>& outputs,
-                         GpuStream& stream) override {
+    ErrorCode
+    InferAsync(const std::vector<GpuTensor>& inputs, std::vector<GpuTensor>& outputs, GpuStream& stream) override {
         if (!m_loaded || inputs.empty()) {
             return ErrorCode::FAILURE;
         }
@@ -208,11 +208,7 @@ GpuFrame MakeStampedGpuFrame(std::uint32_t sourceId,
     std::shared_ptr<GpuBuffer> buf;
     if (releasedFlag) {
         buf = GpuBuffer::WrapExternal(
-            backing->Data(),
-            bytes,
-            0,
-            MemoryType::kDevice,
-            [backing, releasedFlag](void*) mutable {
+            backing->Data(), bytes, 0, MemoryType::kDevice, [backing, releasedFlag](void*) mutable {
                 backing.reset();
                 releasedFlag->store(true, std::memory_order_release);
             });
@@ -264,7 +260,7 @@ GpuTensor MakeDummyTensor(std::uint32_t streamId, std::uint64_t frameIndex) {
     return t;
 }
 
-} // namespace
+}  // namespace
 
 // -----------------------------------------------------------------------------
 // 1. Reconnect epoch+1 prevents ABA collision for identical frameIndex=0
@@ -433,8 +429,7 @@ TEST(GpuWave2IntegrationTest, SingleRouteIdleTimeoutEmitsTailBatchAndStopIsPromp
 
         ASSERT_TRUE(sink->WaitForCount(1u, std::chrono::milliseconds(1500)));
         const auto recvTimes = sink->ReceiveTimes();
-        const auto elapsedMs =
-            std::chrono::duration_cast<std::chrono::milliseconds>(recvTimes[0] - pushTime).count();
+        const auto elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(recvTimes[0] - pushTime).count();
 
         auto ctx = pipeline->GetContext();
         ASSERT_EQ(ErrorCode::SUCCESS, pipeline->Stop());
@@ -512,7 +507,7 @@ TEST(GpuWave2IntegrationTest, MultiRouteSingleRouteEosAndUnconditionalFlush) {
     Config cfg;
     cfg.Add("maxBatchSize", 3);
     cfg.Add("routeCount", 3);
-    cfg.Add("maxWaitMs", 0); // strict full-batch mode (no idle timeout)
+    cfg.Add("maxWaitMs", 0);  // strict full-batch mode (no idle timeout)
     ASSERT_EQ(ErrorCode::SUCCESS, batcher->Configure(cfg));
     auto sink = std::make_shared<Wave2BatchCollectorSink>("sink");
 

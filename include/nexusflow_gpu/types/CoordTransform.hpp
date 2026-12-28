@@ -44,7 +44,7 @@ struct CoordTransform {
     }
 };
 
-} // namespace gpu
-} // namespace nexusflow
+}  // namespace gpu
+}  // namespace nexusflow
 
-#endif // NEXUSFLOW_GPU_TYPES_COORD_TRANSFORM_HPP
+#endif  // NEXUSFLOW_GPU_TYPES_COORD_TRANSFORM_HPP

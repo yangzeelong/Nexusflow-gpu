@@ -60,28 +60,41 @@ void AppendJsonString(std::string& out, const std::string& value) {
     for (std::size_t i = 0; i < value.size(); ++i) {
         const unsigned char c = static_cast<unsigned char>(value[i]);
         switch (c) {
-        case '"': out += "\\\""; break;
-        case '\\': out += "\\\\"; break;
-        case '\b': out += "\\b"; break;
-        case '\f': out += "\\f"; break;
-        case '\n': out += "\\n"; break;
-        case '\r': out += "\\r"; break;
-        case '\t': out += "\\t"; break;
-        default:
-            if (c < 0x20u) {
-                AppendJsonFormatted(out, "\\u%04x", static_cast<unsigned int>(c));
-            } else {
-                out.push_back(static_cast<char>(c));
-            }
-            break;
+            case '"':
+                out += "\\\"";
+                break;
+            case '\\':
+                out += "\\\\";
+                break;
+            case '\b':
+                out += "\\b";
+                break;
+            case '\f':
+                out += "\\f";
+                break;
+            case '\n':
+                out += "\\n";
+                break;
+            case '\r':
+                out += "\\r";
+                break;
+            case '\t':
+                out += "\\t";
+                break;
+            default:
+                if (c < 0x20u) {
+                    AppendJsonFormatted(out, "\\u%04x", static_cast<unsigned int>(c));
+                } else {
+                    out.push_back(static_cast<char>(c));
+                }
+                break;
         }
     }
     out.push_back('"');
 }
 
 bool SameCascadeFrame(const DetectionAttr& a, const DetectionAttr& b) {
-    if (a.frameId != b.frameId || a.cameraId != b.cameraId || a.streamId != b.streamId ||
-        a.stamp != b.stamp) {
+    if (a.frameId != b.frameId || a.cameraId != b.cameraId || a.streamId != b.streamId || a.stamp != b.stamp) {
         return false;
     }
     // Two distinct valid FrameRefs denote two different image instances even
@@ -98,11 +111,9 @@ FrameRef FirstUsableRef(const std::vector<DetectionAttr>& attrs) {
     return attrs.empty() ? FrameRef() : attrs.front().frameRef;
 }
 
-} // namespace
+}  // namespace
 
-bool GpuStructuredOutputModule::ParseHostPort(const std::string& endpoint,
-                                              std::string& host,
-                                              std::uint16_t& port) {
+bool GpuStructuredOutputModule::ParseHostPort(const std::string& endpoint, std::string& host, std::uint16_t& port) {
     const std::size_t colon = endpoint.rfind(':');
     if (colon == std::string::npos || colon == 0 || colon + 1 >= endpoint.size()) {
         return false;
@@ -115,8 +126,7 @@ bool GpuStructuredOutputModule::ParseHostPort(const std::string& endpoint,
             return false;
         }
         rawHost = rawHost.substr(1, rawHost.size() - 2);
-        if (rawHost.empty() || rawHost.find('[') != std::string::npos ||
-            rawHost.find(']') != std::string::npos) {
+        if (rawHost.empty() || rawHost.find('[') != std::string::npos || rawHost.find(']') != std::string::npos) {
             return false;
         }
     } else {
@@ -172,11 +182,21 @@ GpuStructuredOutputModule::~GpuStructuredOutputModule() {
 ModuleSchema GpuStructuredOutputModule::GetSchema() {
     ModuleSchema schema;
     schema.typeName = "GpuStructuredOutputModule";
-    schema.description = "Zero-FrameCache structured detection/tracking sink with FrameRef early release, dynamic route hotplug, callback, JSONL and UDP output.";
+    schema.description =
+        "Zero-FrameCache structured detection/tracking sink with FrameRef early release, dynamic route hotplug, "
+        "callback, JSONL and UDP output.";
     schema.params = {
         {"routeCount", ParamType::kInt, "1", "Initial static route count (>= 0; 0 for dynamic-only mode).", false},
-        {"modelWidth", ParamType::kInt, "640", "Model input width used to scale boxes to source resolution (> 0).", false},
-        {"modelHeight", ParamType::kInt, "640", "Model input height used to scale boxes to source resolution (> 0).", false},
+        {"modelWidth",
+         ParamType::kInt,
+         "640",
+         "Model input width used to scale boxes to source resolution (> 0).",
+         false},
+        {"modelHeight",
+         ParamType::kInt,
+         "640",
+         "Model input height used to scale boxes to source resolution (> 0).",
+         false},
         {"metaJsonlPath", ParamType::kString, "", "Optional output file path for per-frame JSONL metadata.", false},
         {"metaUdpEndpoint", ParamType::kString, "", "Optional UDP endpoint in host:port or [ipv6]:port format.", false},
         {"deviceId", ParamType::kInt, "0", "GPU device index (>= 0).", false},
@@ -214,21 +234,18 @@ ErrorCode GpuStructuredOutputModule::Configure(const Config& config) {
     const std::string udpEndpoint = config.GetValueOrDefault<std::string>("metaUdpEndpoint", m_metaUdpEndpoint);
 
     if (routeCount < 0) {
-        LOG_ERROR("GpuStructuredOutputModule '{}': invalid routeCount {} (must be >= 0)",
-                  GetModuleName(), routeCount);
+        LOG_ERROR("GpuStructuredOutputModule '{}': invalid routeCount {} (must be >= 0)", GetModuleName(), routeCount);
         return ErrorCode::FAILURE;
     }
     if (modelWidth <= 0 || modelHeight <= 0) {
-        LOG_ERROR("GpuStructuredOutputModule '{}': invalid model size {}x{}",
-                  GetModuleName(), modelWidth, modelHeight);
+        LOG_ERROR("GpuStructuredOutputModule '{}': invalid model size {}x{}", GetModuleName(), modelWidth, modelHeight);
         return ErrorCode::FAILURE;
     }
     if (!udpEndpoint.empty()) {
         std::string host;
         std::uint16_t port = 0;
         if (!ParseHostPort(udpEndpoint, host, port)) {
-            LOG_ERROR("GpuStructuredOutputModule '{}': invalid metaUdpEndpoint '{}'",
-                      GetModuleName(), udpEndpoint);
+            LOG_ERROR("GpuStructuredOutputModule '{}': invalid metaUdpEndpoint '{}'", GetModuleName(), udpEndpoint);
             return ErrorCode::FAILURE;
         }
     }
@@ -292,8 +309,8 @@ ErrorCode GpuStructuredOutputModule::OnGpuInit() {
     if (!m_metaJsonlPath.empty()) {
         m_jsonlFile.open(m_metaJsonlPath.c_str(), std::ios::out | std::ios::trunc);
         if (!m_jsonlFile.is_open()) {
-            LOG_ERROR("GpuStructuredOutputModule '{}': failed to open metaJsonlPath '{}'",
-                      GetModuleName(), m_metaJsonlPath);
+            LOG_ERROR(
+                "GpuStructuredOutputModule '{}': failed to open metaJsonlPath '{}'", GetModuleName(), m_metaJsonlPath);
             return ErrorCode::FAILURE;
         }
     }
@@ -367,9 +384,11 @@ void GpuStructuredOutputModule::ProcessGpu(Message& inputMessage, GpuStream& /*s
     // These are raw/intermediate cascade types, not external sink payloads.
     // Dispatch is by exact C++ payload type; metadata names never select a path.
     if (inputMessage.HasType<DetectBatchResult>()) {
-        LOG_WARN("GpuStructuredOutputModule '{}': internal DetectBatchResult is not a public sink input; "
-                 "connect the final DetectionAttrBatch (got {})",
-                 GetModuleName(), inputMessage.ToString());
+        LOG_WARN(
+            "GpuStructuredOutputModule '{}': internal DetectBatchResult is not a public sink input; "
+            "connect the final DetectionAttrBatch (got {})",
+            GetModuleName(),
+            inputMessage.ToString());
         return;
     }
     const char* unsupportedRaw = nullptr;
@@ -379,9 +398,12 @@ void GpuStructuredOutputModule::ProcessGpu(Message& inputMessage, GpuStream& /*s
         unsupportedRaw = "ClassifyResult/ClassifyBatchResult";
     }
     if (unsupportedRaw != nullptr) {
-        LOG_WARN("GpuStructuredOutputModule '{}': unsupported raw cascade payload {}; "
-                 "connect the final DetectionAttrBatch (got {})",
-                 GetModuleName(), unsupportedRaw, inputMessage.ToString());
+        LOG_WARN(
+            "GpuStructuredOutputModule '{}': unsupported raw cascade payload {}; "
+            "connect the final DetectionAttrBatch (got {})",
+            GetModuleName(),
+            unsupportedRaw,
+            inputMessage.ToString());
         return;
     }
 
@@ -406,17 +428,17 @@ void GpuStructuredOutputModule::ProcessGpu(Message& inputMessage, GpuStream& /*s
 
     if (const auto* single = inputMessage.BorrowPtr<FrameDetections>()) {
         const std::uint32_t routeId =
-            (single->streamId != 0 || single->stamp.key.sourceId == 0)
-                ? single->streamId
-                : single->stamp.key.sourceId;
+            (single->streamId != 0 || single->stamp.key.sourceId == 0) ? single->streamId : single->stamp.key.sourceId;
         m_lastDetectionCount.store(single->detections.size(), std::memory_order_relaxed);
         EmitRouteDetections(routeId, *single);
         return;
     }
 
-    LOG_WARN("GpuStructuredOutputModule '{}': expected DetectionBatch, FrameDetections or "
-             "DetectionAttrBatch, got {}",
-             GetModuleName(), inputMessage.ToString());
+    LOG_WARN(
+        "GpuStructuredOutputModule '{}': expected DetectionBatch, FrameDetections or "
+        "DetectionAttrBatch, got {}",
+        GetModuleName(),
+        inputMessage.ToString());
 }
 
 void GpuStructuredOutputModule::ProcessCascadeAttrs(const DetectionAttrBatch& attrs) {
@@ -462,7 +484,9 @@ void GpuStructuredOutputModule::EmitCascadeFrame(const std::vector<DetectionAttr
     if (!m_dynamicMode && routeEpoch == 0 && m_activeRoutes.find(routeId) == m_activeRoutes.end()) {
         ref.reset();
         LOG_WARN("GpuStructuredOutputModule '{}': dropping cascade item for unknown route {} ({} routes)",
-                 GetModuleName(), routeId, m_routeCount);
+                 GetModuleName(),
+                 routeId,
+                 m_routeCount);
         return;
     }
 
@@ -477,7 +501,10 @@ void GpuStructuredOutputModule::EmitCascadeFrame(const std::vector<DetectionAttr
     }
     if (verdict == RouteEpochVerdict::kImplicitAdvance) {
         LOG_WARN("GpuStructuredOutputModule '{}': implicit routeEpoch advance for route {} ({} -> {})",
-                 GetModuleName(), routeId, prevEpoch, routeEpoch);
+                 GetModuleName(),
+                 routeId,
+                 prevEpoch,
+                 routeEpoch);
         if (ctx) {
             ctx->GetMetrics().IncrementCounter(m_metricImplicitRouteEpochAdvanceTotal, 1);
         }
@@ -502,7 +529,9 @@ void GpuStructuredOutputModule::EmitCascadeFrame(const std::vector<DetectionAttr
         if (!routeState.missingFrameReported) {
             routeState.missingFrameReported = true;
             LOG_WARN("GpuStructuredOutputModule '{}': missing or invalid FrameRef for frame {} on route {}",
-                     GetModuleName(), attrs.front().frameId, routeId);
+                     GetModuleName(),
+                     attrs.front().frameId,
+                     routeId);
         }
         return;
     }
@@ -589,8 +618,7 @@ void GpuStructuredOutputModule::EmitCascadeFrame(const std::vector<DetectionAttr
     }
 }
 
-void GpuStructuredOutputModule::EmitRouteDetections(std::uint32_t routeId,
-                                                    const FrameDetections& dets) {
+void GpuStructuredOutputModule::EmitRouteDetections(std::uint32_t routeId, const FrameDetections& dets) {
     auto ctx = GetContext();
     FrameRef ref = dets.frameRef;
 
@@ -611,7 +639,9 @@ void GpuStructuredOutputModule::EmitRouteDetections(std::uint32_t routeId,
     if (!m_dynamicMode && routeEpoch == 0 && m_activeRoutes.find(routeId) == m_activeRoutes.end()) {
         ref.reset();
         LOG_WARN("GpuStructuredOutputModule '{}': dropping item for unknown route {} ({} routes)",
-                 GetModuleName(), routeId, m_routeCount);
+                 GetModuleName(),
+                 routeId,
+                 m_routeCount);
         return;
     }
 
@@ -626,7 +656,10 @@ void GpuStructuredOutputModule::EmitRouteDetections(std::uint32_t routeId,
     }
     if (verdict == RouteEpochVerdict::kImplicitAdvance) {
         LOG_WARN("GpuStructuredOutputModule '{}': implicit routeEpoch advance for route {} ({} -> {})",
-                 GetModuleName(), routeId, prevEpoch, routeEpoch);
+                 GetModuleName(),
+                 routeId,
+                 prevEpoch,
+                 routeEpoch);
         if (ctx) {
             ctx->GetMetrics().IncrementCounter(m_metricImplicitRouteEpochAdvanceTotal, 1);
         }
@@ -651,7 +684,9 @@ void GpuStructuredOutputModule::EmitRouteDetections(std::uint32_t routeId,
         if (!routeState.missingFrameReported) {
             routeState.missingFrameReported = true;
             LOG_WARN("GpuStructuredOutputModule '{}': missing or invalid FrameRef for frame {} on route {}",
-                     GetModuleName(), dets.frameId, routeId);
+                     GetModuleName(),
+                     dets.frameId,
+                     routeId);
         }
         return;
     }
@@ -741,21 +776,20 @@ void GpuStructuredOutputModule::EmitRouteDetections(std::uint32_t routeId,
 }
 
 std::string GpuStructuredOutputModule::FormatJsonLine(const StructuredFrameResult& result) const {
-    auto finiteOrZero = [](float v) -> double {
-        return std::isfinite(v) ? static_cast<double>(v) : 0.0;
-    };
+    auto finiteOrZero = [](float v) -> double { return std::isfinite(v) ? static_cast<double>(v) : 0.0; };
 
     std::string out;
     out.reserve(180u + result.detections.size() * 64u);
-    AppendJsonFormatted(out,
-                        "{\"route\":%u,\"routeEpoch\":%llu,\"epoch\":%llu,\"frame\":%llu,\"ptsUs\":%lld,\"w\":%d,\"h\":%d,\"dets\":[",
-                        result.routeId,
-                        static_cast<unsigned long long>(result.stamp.key.routeEpoch),
-                        static_cast<unsigned long long>(result.stamp.key.epoch),
-                        static_cast<unsigned long long>(result.stamp.key.frameIndex),
-                        static_cast<long long>(result.stamp.ptsUs),
-                        result.frameWidth,
-                        result.frameHeight);
+    AppendJsonFormatted(
+        out,
+        "{\"route\":%u,\"routeEpoch\":%llu,\"epoch\":%llu,\"frame\":%llu,\"ptsUs\":%lld,\"w\":%d,\"h\":%d,\"dets\":[",
+        result.routeId,
+        static_cast<unsigned long long>(result.stamp.key.routeEpoch),
+        static_cast<unsigned long long>(result.stamp.key.epoch),
+        static_cast<unsigned long long>(result.stamp.key.frameIndex),
+        static_cast<long long>(result.stamp.ptsUs),
+        result.frameWidth,
+        result.frameHeight);
     for (std::size_t i = 0; i < result.detections.size(); ++i) {
         const Detection& d = result.detections[i];
         const int tid = i < result.trackIds.size() ? result.trackIds[i] : -1;
@@ -783,14 +817,18 @@ std::string GpuStructuredOutputModule::FormatJsonLine(const StructuredFrameResul
             out.push_back('{');
             AppendJsonFormatted(out,
                                 "\"cls\":%d,\"score\":%.3f,\"box\":[%.1f,%.1f,%.1f,%.1f]",
-                                d.classId, finiteOrZero(d.score),
-                                finiteOrZero(d.box.x1), finiteOrZero(d.box.y1),
-                                finiteOrZero(d.box.x2), finiteOrZero(d.box.y2));
+                                d.classId,
+                                finiteOrZero(d.score),
+                                finiteOrZero(d.box.x1),
+                                finiteOrZero(d.box.y1),
+                                finiteOrZero(d.box.x2),
+                                finiteOrZero(d.box.y2));
             out.push_back('}');
         };
         for (std::size_t i = 0; i < result.detectionAttrs.size(); ++i) {
             const DetectionAttr& a = result.detectionAttrs[i];
-            if (i > 0) out.push_back(',');
+            if (i > 0)
+                out.push_back(',');
             out.push_back('{');
             AppendJsonFormatted(out,
                                 "\"frame\":%llu,\"camera\":%u,\"stream\":%u,\"hasPrimary\":%s,"
@@ -799,15 +837,18 @@ std::string GpuStructuredOutputModule::FormatJsonLine(const StructuredFrameResul
                                 "\"srcH\":%d,\"dstW\":%d,\"dstH\":%d,\"sx\":%.6f,"
                                 "\"sy\":%.6f,\"ox\":%.3f,\"oy\":%.3f},\"primaryVersion\":",
                                 static_cast<unsigned long long>(a.frameId),
-                                a.cameraId, a.streamId,
+                                a.cameraId,
+                                a.streamId,
                                 a.hasPrimary ? "true" : "false",
                                 a.detectionIndex,
                                 a.hasSecondary ? "true" : "false",
                                 static_cast<int>(a.kind),
                                 a.classId,
                                 finiteOrZero(a.score),
-                                a.transform.srcWidth, a.transform.srcHeight,
-                                a.transform.dstWidth, a.transform.dstHeight,
+                                a.transform.srcWidth,
+                                a.transform.srcHeight,
+                                a.transform.dstWidth,
+                                a.transform.dstHeight,
                                 finiteOrZero(a.transform.scaleX),
                                 finiteOrZero(a.transform.scaleY),
                                 finiteOrZero(a.transform.offsetX),
@@ -821,21 +862,25 @@ std::string GpuStructuredOutputModule::FormatJsonLine(const StructuredFrameResul
             }
             out += ",\"classScores\":[";
             for (std::size_t k = 0; k < a.classScores.size(); ++k) {
-                AppendJsonFormatted(out, "%s%.6f", k > 0 ? "," : "",
-                                    finiteOrZero(a.classScores[k]));
+                AppendJsonFormatted(out, "%s%.6f", k > 0 ? "," : "", finiteOrZero(a.classScores[k]));
             }
             out += "],\"poses\":[";
             for (std::size_t k = 0; k < a.poses.size(); ++k) {
                 const PoseDetection& p = a.poses[k];
-                if (k > 0) out.push_back(',');
+                if (k > 0)
+                    out.push_back(',');
                 AppendJsonFormatted(out,
                                     "{\"score\":%.3f,\"box\":[%.1f,%.1f,%.1f,%.1f],"
                                     "\"keypoints\":[",
                                     finiteOrZero(p.score),
-                                    finiteOrZero(p.box.x1), finiteOrZero(p.box.y1),
-                                    finiteOrZero(p.box.x2), finiteOrZero(p.box.y2));
+                                    finiteOrZero(p.box.x1),
+                                    finiteOrZero(p.box.y1),
+                                    finiteOrZero(p.box.x2),
+                                    finiteOrZero(p.box.y2));
                 for (std::size_t q = 0; q < p.keypoints.size(); ++q) {
-                    AppendJsonFormatted(out, "%s[%.1f,%.1f,%.3f]", q > 0 ? "," : "",
+                    AppendJsonFormatted(out,
+                                        "%s[%.1f,%.1f,%.3f]",
+                                        q > 0 ? "," : "",
                                         finiteOrZero(p.keypoints[q].x),
                                         finiteOrZero(p.keypoints[q].y),
                                         finiteOrZero(p.keypoints[q].score));
@@ -844,7 +889,8 @@ std::string GpuStructuredOutputModule::FormatJsonLine(const StructuredFrameResul
             }
             out += "],\"subDets\":[";
             for (std::size_t k = 0; k < a.subDetections.size(); ++k) {
-                if (k > 0) out.push_back(',');
+                if (k > 0)
+                    out.push_back(',');
                 appendDetection(a.subDetections[k]);
             }
             out += "]}";
@@ -937,12 +983,8 @@ void GpuStructuredOutputModule::SendUdpLine(const std::string& jsonLine) {
     const auto* addr = reinterpret_cast<const struct sockaddr*>(m_udpTargetAddr.data());
     const int addrLen = static_cast<int>(m_udpTargetAddr.size());
 #ifdef _WIN32
-    const int sent = sendto(static_cast<SOCKET>(m_udpSocket),
-                            jsonLine.data(),
-                            static_cast<int>(jsonLine.size()),
-                            0,
-                            addr,
-                            addrLen);
+    const int sent =
+        sendto(static_cast<SOCKET>(m_udpSocket), jsonLine.data(), static_cast<int>(jsonLine.size()), 0, addr, addrLen);
     const bool failed = (sent == SOCKET_ERROR);
 #else
     const ssize_t sent = sendto(static_cast<int>(m_udpSocket),
@@ -958,5 +1000,5 @@ void GpuStructuredOutputModule::SendUdpLine(const std::string& jsonLine) {
     }
 }
 
-} // namespace gpu
-} // namespace nexusflow
+}  // namespace gpu
+}  // namespace nexusflow

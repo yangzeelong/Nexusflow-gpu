@@ -33,24 +33,17 @@ public:
 
     /// Allocates @p bytes on @p deviceId with the specified @p type.
     /// Returns nullptr on failure or if bytes == 0.
-    static std::shared_ptr<GpuBuffer> Allocate(std::size_t bytes,
-                                               int deviceId = 0,
-                                               MemoryType type = MemoryType::kDevice);
+    static std::shared_ptr<GpuBuffer>
+    Allocate(std::size_t bytes, int deviceId = 0, MemoryType type = MemoryType::kDevice);
 
     /// Wraps an externally owned pointer (e.g., from a memory pool or NVDEC surface).
-    static std::shared_ptr<GpuBuffer> WrapExternal(void* ptr,
-                                                   std::size_t bytes,
-                                                   int deviceId,
-                                                   MemoryType type,
-                                                   Deleter deleter);
+    static std::shared_ptr<GpuBuffer>
+    WrapExternal(void* ptr, std::size_t bytes, int deviceId, MemoryType type, Deleter deleter);
 
     /// Wraps an externally owned pointer with a completion-aware deleter that
     /// receives all attached GPU completion events when the last shared_ptr dies.
-    static std::shared_ptr<GpuBuffer> WrapExternal(void* ptr,
-                                                   std::size_t bytes,
-                                                   int deviceId,
-                                                   MemoryType type,
-                                                   CompletionDeleter completionDeleter);
+    static std::shared_ptr<GpuBuffer>
+    WrapExternal(void* ptr, std::size_t bytes, int deviceId, MemoryType type, CompletionDeleter completionDeleter);
 
     ~GpuBuffer();
 
@@ -110,7 +103,7 @@ private:
     std::vector<std::shared_ptr<GpuEvent>> m_completionEvents;
 };
 
-} // namespace gpu
-} // namespace nexusflow
+}  // namespace gpu
+}  // namespace nexusflow
 
-#endif // NEXUSFLOW_GPU_CORE_GPU_BUFFER_HPP
+#endif  // NEXUSFLOW_GPU_CORE_GPU_BUFFER_HPP

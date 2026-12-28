@@ -14,7 +14,7 @@ std::mutex& FactoryMutex() {
     return s_mutex;
 }
 
-} // namespace
+}  // namespace
 
 InferenceEngineFactory& InferenceEngineFactory::GetInstance() {
     static InferenceEngineFactory s_instance;
@@ -59,5 +59,5 @@ std::vector<std::string> InferenceEngineFactory::ListBackends() const {
     return names;
 }
 
-} // namespace gpu
-} // namespace nexusflow
+}  // namespace gpu
+}  // namespace nexusflow

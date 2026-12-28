@@ -1,9 +1,9 @@
-#include <nexusflow_gpu/core/GpuImageOps.hpp>
-
-#include <nexusflow/Logging.hpp>
 #include <nexusflow_gpu/core/GpuBuffer.hpp>
 #include <nexusflow_gpu/core/GpuDevice.hpp>
+#include <nexusflow_gpu/core/GpuImageOps.hpp>
 #include <nexusflow_gpu/core/GpuStream.hpp>
+
+#include <nexusflow/Logging.hpp>
 
 #include <algorithm>
 #include <cmath>
@@ -13,8 +13,9 @@
 #include <vector>
 
 #if NF_GPU_HAS_CUDA
-#include <cuda_runtime.h>
 #include "../cuda/GpuKernels.hpp"
+
+#include <cuda_runtime.h>
 #endif
 
 namespace nexusflow {
@@ -79,17 +80,15 @@ void ResizeBlitBgr24Cpu(const std::uint8_t* src,
 
             std::uint8_t* dstPx = dstRow + static_cast<std::size_t>(dstX + tx) * 3u;
             for (int c = 0; c < 3; ++c) {
-                const float val = w00 * static_cast<float>(p00[c]) +
-                                  w10 * static_cast<float>(p10[c]) +
-                                  w01 * static_cast<float>(p01[c]) +
-                                  w11 * static_cast<float>(p11[c]);
+                const float val = w00 * static_cast<float>(p00[c]) + w10 * static_cast<float>(p10[c]) +
+                                  w01 * static_cast<float>(p01[c]) + w11 * static_cast<float>(p11[c]);
                 dstPx[c] = ClampRoundToByte(val);
             }
         }
     }
 }
 
-} // namespace
+}  // namespace
 
 bool ResizeBlitBgr24(const GpuBuffer& src,
                      int srcWidth,
@@ -107,20 +106,16 @@ bool ResizeBlitBgr24(const GpuBuffer& src,
     if (!src.IsValid() || !dstCanvas.IsValid() || !stream.IsValid()) {
         return false;
     }
-    if (srcWidth <= 0 || srcHeight <= 0 ||
-        dstCanvasWidth <= 0 || dstCanvasHeight <= 0 ||
-        dstTileWidth <= 0 || dstTileHeight <= 0) {
+    if (srcWidth <= 0 || srcHeight <= 0 || dstCanvasWidth <= 0 || dstCanvasHeight <= 0 || dstTileWidth <= 0 ||
+        dstTileHeight <= 0) {
         return false;
     }
-    if (dstX < 0 || dstY < 0 ||
-        dstTileWidth > dstCanvasWidth - dstX ||
-        dstTileHeight > dstCanvasHeight - dstY) {
+    if (dstX < 0 || dstY < 0 || dstTileWidth > dstCanvasWidth - dstX || dstTileHeight > dstCanvasHeight - dstY) {
         return false;
     }
 
     const std::size_t maxSize = std::numeric_limits<std::size_t>::max();
-    if (static_cast<std::size_t>(srcWidth) > maxSize / 3u ||
-        static_cast<std::size_t>(dstCanvasWidth) > maxSize / 3u) {
+    if (static_cast<std::size_t>(srcWidth) > maxSize / 3u || static_cast<std::size_t>(dstCanvasWidth) > maxSize / 3u) {
         return false;
     }
     const std::size_t srcMinRowBytes = static_cast<std::size_t>(srcWidth) * 3u;
@@ -139,28 +134,25 @@ bool ResizeBlitBgr24(const GpuBuffer& src,
     }
 
 #if NF_GPU_HAS_CUDA
-    if (src.Type() == MemoryType::kDevice &&
-        dstCanvas.Type() == MemoryType::kDevice &&
-        src.DeviceId() == dstCanvas.DeviceId() &&
-        src.DeviceId() == stream.DeviceId()) {
+    if (src.Type() == MemoryType::kDevice && dstCanvas.Type() == MemoryType::kDevice &&
+        src.DeviceId() == dstCanvas.DeviceId() && src.DeviceId() == stream.DeviceId()) {
         ScopedDeviceGuard guard(stream.DeviceId());
         if (!guard.IsValid()) {
             return false;
         }
-        const cudaError_t err = cuda::LaunchResizeBlitBgr24(
-            static_cast<const std::uint8_t*>(src.Data()),
-            srcWidth,
-            srcHeight,
-            srcPitch,
-            static_cast<std::uint8_t*>(dstCanvas.Data()),
-            dstCanvasWidth,
-            dstCanvasHeight,
-            dstPitch,
-            dstX,
-            dstY,
-            dstTileWidth,
-            dstTileHeight,
-            static_cast<cudaStream_t>(stream.NativeHandle()));
+        const cudaError_t err = cuda::LaunchResizeBlitBgr24(static_cast<const std::uint8_t*>(src.Data()),
+                                                            srcWidth,
+                                                            srcHeight,
+                                                            srcPitch,
+                                                            static_cast<std::uint8_t*>(dstCanvas.Data()),
+                                                            dstCanvasWidth,
+                                                            dstCanvasHeight,
+                                                            dstPitch,
+                                                            dstX,
+                                                            dstY,
+                                                            dstTileWidth,
+                                                            dstTileHeight,
+                                                            static_cast<cudaStream_t>(stream.NativeHandle()));
         if (err != cudaSuccess) {
             LOG_ERROR("ResizeBlitBgr24 CUDA kernel launch failed: {}", cudaGetErrorString(err));
             return false;
@@ -172,8 +164,7 @@ bool ResizeBlitBgr24(const GpuBuffer& src,
     std::vector<std::uint8_t> hostSrc(requiredSrcBytes);
     std::vector<std::uint8_t> hostDst(requiredDstBytes);
     if (!src.CopyToHost(hostSrc.data(), requiredSrcBytes, &stream) ||
-        !dstCanvas.CopyToHost(hostDst.data(), requiredDstBytes, &stream) ||
-        !stream.Synchronize()) {
+        !dstCanvas.CopyToHost(hostDst.data(), requiredDstBytes, &stream) || !stream.Synchronize()) {
         LOG_ERROR("ResizeBlitBgr24 CPU fallback failed to download buffers");
         return false;
     }
@@ -189,8 +180,7 @@ bool ResizeBlitBgr24(const GpuBuffer& src,
                        dstTileWidth,
                        dstTileHeight);
 
-    if (!dstCanvas.CopyFromHost(hostDst.data(), requiredDstBytes, &stream) ||
-        !stream.Synchronize()) {
+    if (!dstCanvas.CopyFromHost(hostDst.data(), requiredDstBytes, &stream) || !stream.Synchronize()) {
         LOG_ERROR("ResizeBlitBgr24 CPU fallback failed to upload canvas");
         return false;
     }
@@ -211,8 +201,8 @@ bool ClearBufferZero(GpuBuffer& buf, GpuStream& stream) {
         if (!guard.IsValid()) {
             return false;
         }
-        const cudaError_t err = cudaMemsetAsync(
-            buf.Data(), 0, buf.SizeBytes(), static_cast<cudaStream_t>(stream.NativeHandle()));
+        const cudaError_t err =
+            cudaMemsetAsync(buf.Data(), 0, buf.SizeBytes(), static_cast<cudaStream_t>(stream.NativeHandle()));
         if (err != cudaSuccess) {
             LOG_ERROR("ClearBufferZero cudaMemsetAsync failed: {}", cudaGetErrorString(err));
             return false;
@@ -246,9 +236,7 @@ bool ClearRectZeroBgr24(GpuBuffer& dstCanvas,
     if (dstCanvasWidth <= 0 || dstCanvasHeight <= 0 || dstWidth <= 0 || dstHeight <= 0) {
         return false;
     }
-    if (dstX < 0 || dstY < 0 ||
-        dstWidth > dstCanvasWidth - dstX ||
-        dstHeight > dstCanvasHeight - dstY) {
+    if (dstX < 0 || dstY < 0 || dstWidth > dstCanvasWidth - dstX || dstHeight > dstCanvasHeight - dstY) {
         return false;
     }
     const std::size_t maxSize = std::numeric_limits<std::size_t>::max();
@@ -268,8 +256,7 @@ bool ClearRectZeroBgr24(GpuBuffer& dstCanvas,
     }
 
     const std::size_t rectRowBytes = static_cast<std::size_t>(dstWidth) * 3u;
-    const std::size_t startOffset =
-        static_cast<std::size_t>(dstY) * dstPitch + static_cast<std::size_t>(dstX) * 3u;
+    const std::size_t startOffset = static_cast<std::size_t>(dstY) * dstPitch + static_cast<std::size_t>(dstX) * 3u;
 
 #if NF_GPU_HAS_CUDA
     if (dstCanvas.Type() == MemoryType::kDevice || dstCanvas.Type() == MemoryType::kManaged) {
@@ -278,13 +265,12 @@ bool ClearRectZeroBgr24(GpuBuffer& dstCanvas,
             return false;
         }
         auto* basePtr = static_cast<std::uint8_t*>(dstCanvas.Data()) + startOffset;
-        const cudaError_t err = cudaMemset2DAsync(
-            basePtr,
-            dstPitch,
-            0,
-            rectRowBytes,
-            static_cast<std::size_t>(dstHeight),
-            static_cast<cudaStream_t>(stream.NativeHandle()));
+        const cudaError_t err = cudaMemset2DAsync(basePtr,
+                                                  dstPitch,
+                                                  0,
+                                                  rectRowBytes,
+                                                  static_cast<std::size_t>(dstHeight),
+                                                  static_cast<cudaStream_t>(stream.NativeHandle()));
         if (err != cudaSuccess) {
             LOG_ERROR("ClearRectZeroBgr24 cudaMemset2DAsync failed: {}", cudaGetErrorString(err));
             return false;
@@ -305,5 +291,5 @@ bool ClearRectZeroBgr24(GpuBuffer& dstCanvas,
     return true;
 }
 
-} // namespace gpu
-} // namespace nexusflow
+}  // namespace gpu
+}  // namespace nexusflow

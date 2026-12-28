@@ -1,8 +1,8 @@
 #ifndef NEXUSFLOW_GPU_EXAMPLES_NEXSTREAM_PIPELINE_FRAME_SLOT_HPP
 #define NEXUSFLOW_GPU_EXAMPLES_NEXSTREAM_PIPELINE_FRAME_SLOT_HPP
 
-#include <nexusflow_gpu/payload/GpuPayload.hpp>
 #include <nexusflow_gpu/ops/CascadeTypes.hpp>
+#include <nexusflow_gpu/payload/GpuPayload.hpp>
 
 #include <cstdint>
 #include <mutex>
@@ -65,8 +65,8 @@ private:
     bool m_hasNew = false;
 };
 
-} // namespace demo
-} // namespace gpu
-} // namespace nexusflow
+}  // namespace demo
+}  // namespace gpu
+}  // namespace nexusflow
 
-#endif // NEXUSFLOW_GPU_EXAMPLES_NEXSTREAM_PIPELINE_FRAME_SLOT_HPP
+#endif  // NEXUSFLOW_GPU_EXAMPLES_NEXSTREAM_PIPELINE_FRAME_SLOT_HPP

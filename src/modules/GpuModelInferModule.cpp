@@ -1,16 +1,16 @@
-#include <nexusflow_gpu/modules/GpuModelInferModule.hpp>
-
-#include <nexusflow/Logging.hpp>
-#include <nexusflow/PipelineContext.hpp>
 #include <nexusflow_gpu/core/GpuDevice.hpp>
 #include <nexusflow_gpu/core/GpuStream.hpp>
 #include <nexusflow_gpu/inference/InferContext.hpp>
+#include <nexusflow_gpu/modules/GpuModelInferModule.hpp>
 #include <nexusflow_gpu/ops/CascadeTypes.hpp>
 #include <nexusflow_gpu/ops/PostprocessOp.hpp>
 #include <nexusflow_gpu/ops/PostprocessTypes.hpp>
 #include <nexusflow_gpu/ops/PreprocessOp.hpp>
 #include <nexusflow_gpu/payload/GpuPayload.hpp>
 #include <nexusflow_gpu/processing/FrameBatcher.hpp>
+
+#include <nexusflow/Logging.hpp>
+#include <nexusflow/PipelineContext.hpp>
 
 #include <algorithm>
 #include <atomic>
@@ -90,9 +90,7 @@ public:
     StreamCompletionNotifier(const StreamCompletionNotifier&) = delete;
     StreamCompletionNotifier& operator=(const StreamCompletionNotifier&) = delete;
 
-    std::uint64_t Snapshot() const {
-        return m_state->generation.load(std::memory_order_acquire);
-    }
+    std::uint64_t Snapshot() const { return m_state->generation.load(std::memory_order_acquire); }
 
     // Must be called immediately after the stream work is submitted. A launch
     // failure is non-fatal: Wait() still honours its deadline.
@@ -106,14 +104,11 @@ public:
         ScopedDeviceGuard deviceGuard(stream.DeviceId());
         Envelope* envelope = new Envelope(m_state);
         const cudaError_t err = cudaLaunchHostFunc(
-            static_cast<cudaStream_t>(stream.NativeHandle()), &StreamCompletionNotifier::OnDone,
-            envelope);
+            static_cast<cudaStream_t>(stream.NativeHandle()), &StreamCompletionNotifier::OnDone, envelope);
         if (err != cudaSuccess) {
             (void)cudaGetLastError();
-            LOG_WARN("GpuModelInferModule: cudaLaunchHostFunc failed on device " +
-                     std::to_string(stream.DeviceId()) + ": " +
-                     std::string(cudaGetErrorString(err)) +
-                     "; falling back to polling wait");
+            LOG_WARN("GpuModelInferModule: cudaLaunchHostFunc failed on device " + std::to_string(stream.DeviceId()) +
+                     ": " + std::string(cudaGetErrorString(err)) + "; falling back to polling wait");
             delete envelope;
         }
 #else
@@ -268,8 +263,7 @@ bool GetIntValue(const Config& config, const std::string& key, int& out, bool& w
         return true;
     }
     if (const double* p = value.get<double>()) {
-        if (!std::isfinite(*p) || std::floor(*p) != *p ||
-            *p < static_cast<double>(std::numeric_limits<int>::min()) ||
+        if (!std::isfinite(*p) || std::floor(*p) != *p || *p < static_cast<double>(std::numeric_limits<int>::min()) ||
             *p > static_cast<double>(std::numeric_limits<int>::max())) {
             wrongType = true;
             return false;
@@ -279,8 +273,7 @@ bool GetIntValue(const Config& config, const std::string& key, int& out, bool& w
     }
     if (const float* p = value.get<float>()) {
         double d = static_cast<double>(*p);
-        if (!std::isfinite(d) || std::floor(d) != d ||
-            d < static_cast<double>(std::numeric_limits<int>::min()) ||
+        if (!std::isfinite(d) || std::floor(d) != d || d < static_cast<double>(std::numeric_limits<int>::min()) ||
             d > static_cast<double>(std::numeric_limits<int>::max())) {
             wrongType = true;
             return false;
@@ -495,8 +488,7 @@ bool ParseModuleConfig(const Config& config, ModuleConfig& out, std::string& err
         error = "config key 'cascadeRole' must be 'standalone', 'primary' or 'secondary'";
         return false;
     }
-    if (parsed.cascadeRole == CascadeRole::kPrimary &&
-        parsed.postprocess.kind != PostprocessKind::kDetection) {
+    if (parsed.cascadeRole == CascadeRole::kPrimary && parsed.postprocess.kind != PostprocessKind::kDetection) {
         error = "cascadeRole 'primary' requires postprocessKind 'detection'";
         return false;
     }
@@ -540,9 +532,8 @@ bool ParseModuleConfig(const Config& config, ModuleConfig& out, std::string& err
         error = "config key 'numContexts' must be >= 1";
         return false;
     }
-    if (parsed.blockWaitTimeoutMs < 0 || parsed.maxBatchWaitMs < 0 ||
-        parsed.pollIntervalMs < 1 || parsed.idleWakeMs < 1 ||
-        parsed.reloadSwitchTimeoutMs < 1) {
+    if (parsed.blockWaitTimeoutMs < 0 || parsed.maxBatchWaitMs < 0 || parsed.pollIntervalMs < 1 ||
+        parsed.idleWakeMs < 1 || parsed.reloadSwitchTimeoutMs < 1) {
         error = "invalid timeout/poll configuration";
         return false;
     }
@@ -550,8 +541,7 @@ bool ParseModuleConfig(const Config& config, ModuleConfig& out, std::string& err
         error = "preprocess targetWidth/targetHeight must be > 0";
         return false;
     }
-    if (!std::isfinite(parsed.preprocess.scale) ||
-        !std::isfinite(parsed.postprocess.scoreThreshold) ||
+    if (!std::isfinite(parsed.preprocess.scale) || !std::isfinite(parsed.postprocess.scoreThreshold) ||
         !std::isfinite(parsed.postprocess.nmsIouThreshold)) {
         error = "numeric preprocess/postprocess values must be finite";
         return false;
@@ -674,7 +664,8 @@ struct CascadeBatch {
     bool ready = false;
 };
 
-bool HasRetainedWork(const ModelGroup* group, const std::deque<CompletedBatch>& completed,
+bool HasRetainedWork(const ModelGroup* group,
+                     const std::deque<CompletedBatch>& completed,
                      const std::deque<CascadeBatch>& cascadeBatches) {
     if (!group) {
         return false;
@@ -700,11 +691,10 @@ bool HasRetainedWork(const ModelGroup* group, const std::deque<CompletedBatch>& 
     return false;
 }
 
-} // namespace
+}  // namespace
 
 struct GpuModelInferModule::Impl {
-    explicit Impl(GpuModelInferModule* module)
-        : owner(module), metricPrefix(module->GetModuleName() + ".") {}
+    explicit Impl(GpuModelInferModule* module) : owner(module), metricPrefix(module->GetModuleName() + ".") {}
 
     ~Impl() {
         // Normal lifecycle is Pipeline::Stop followed by DeInit while the
@@ -803,9 +793,7 @@ struct GpuModelInferModule::Impl {
 
     static Clock::time_point Now() { return Clock::now(); }
 
-    static Clock::time_point AddMs(Clock::time_point tp, int ms) {
-        return tp + std::chrono::milliseconds(ms);
-    }
+    static Clock::time_point AddMs(Clock::time_point tp, int ms) { return tp + std::chrono::milliseconds(ms); }
 
     ModuleState GetState() const {
         std::lock_guard<std::mutex> lock(controlMutex);
@@ -918,20 +906,18 @@ struct GpuModelInferModule::Impl {
         return os.str();
     }
 
-    std::string DescribeJobError(const ModelGroup& group, std::size_t slotIndex,
-                                 const Job& job, const std::string& detail) const {
+    std::string
+    DescribeJobError(const ModelGroup& group, std::size_t slotIndex, const Job& job, const std::string& detail) const {
         std::ostringstream os;
-        os << "group=" << group.groupId << " modelVersion=" << group.modelVersion
-           << " context=" << slotIndex << " job=" << job.jobId
-           << " phase=" << (job.phase == JobPhase::kInferPending ? "infer" : "postprocess");
+        os << "group=" << group.groupId << " modelVersion=" << group.modelVersion << " context=" << slotIndex
+           << " job=" << job.jobId << " phase=" << (job.phase == JobPhase::kInferPending ? "infer" : "postprocess");
         if (!detail.empty()) {
             os << " detail=" << detail;
         }
         return os.str();
     }
 
-    std::unique_ptr<ModelGroup> CreateGroup(const ModelEngineConfig& modelConfig,
-                                            std::string& error) {
+    std::unique_ptr<ModelGroup> CreateGroup(const ModelEngineConfig& modelConfig, std::string& error) {
         if (modelConfig.maxBatchSize < 1) {
             error = "modelConfig.maxBatchSize must be >= 1";
             return nullptr;
@@ -957,8 +943,8 @@ struct GpuModelInferModule::Impl {
         }
         if (group->engine->MaxBatchSize() < modelConfig.maxBatchSize) {
             std::ostringstream os;
-            os << "engine MaxBatchSize " << group->engine->MaxBatchSize()
-               << " is smaller than configured " << modelConfig.maxBatchSize;
+            os << "engine MaxBatchSize " << group->engine->MaxBatchSize() << " is smaller than configured "
+               << modelConfig.maxBatchSize;
             error = os.str();
             return nullptr;
         }
@@ -1009,16 +995,14 @@ struct GpuModelInferModule::Impl {
             return nullptr;
         }
 
-        group->modelVersion = modelConfig.modelVersion.empty()
-                                  ? group->engine->ModelVersion()
-                                  : modelConfig.modelVersion;
+        group->modelVersion =
+            modelConfig.modelVersion.empty() ? group->engine->ModelVersion() : modelConfig.modelVersion;
         group->slots.reserve(static_cast<std::size_t>(config.numContexts));
         for (int i = 0; i < config.numContexts; ++i) {
             std::unique_ptr<InferContext> ctx = group->engine->CreateContext();
             if (!ctx) {
                 std::ostringstream os;
-                os << "CreateContext failed for context " << i << ": "
-                   << group->engine->GetLastError();
+                os << "CreateContext failed for context " << i << ": " << group->engine->GetLastError();
                 error = os.str();
                 return nullptr;
             }
@@ -1027,8 +1011,7 @@ struct GpuModelInferModule::Impl {
                 error = "InferContext returned a null completion event";
                 return nullptr;
             }
-            std::shared_ptr<GpuEvent> preprocessEvent =
-                GpuEvent::Create(modelConfig.deviceId, false);
+            std::shared_ptr<GpuEvent> preprocessEvent = GpuEvent::Create(modelConfig.deviceId, false);
             if (!preprocessEvent) {
                 error = "failed to create preprocess completion event";
                 return nullptr;
@@ -1119,8 +1102,7 @@ struct GpuModelInferModule::Impl {
                 continue;
             }
             if (!slot.context->GetStream().Synchronize()) {
-                LOG_ERROR(MakeError(
-                    "failed to synchronize context stream before releasing GPU frames"));
+                LOG_ERROR(MakeError("failed to synchronize context stream before releasing GPU frames"));
             }
         }
     }
@@ -1163,8 +1145,7 @@ struct GpuModelInferModule::Impl {
                 pendingSwitch.reset();
                 switchClaimed = true;
                 switchStatus = ReloadStatus::kInvalidState;
-                switchError = MakeError(
-                    "reload switch aborted because the module entered terminal state: " + message);
+                switchError = MakeError("reload switch aborted because the module entered terminal state: " + message);
                 switchAcked = true;
                 switchCv.notify_all();
             }
@@ -1216,21 +1197,15 @@ struct GpuModelInferModule::Impl {
 
     // ---- cascade validation, batching and submission --------------------
 
-    bool ClipCascadeBox(const BoundingBox& box, int frameWidth, int frameHeight,
-                        RoiCrop& out) const {
-        if (!std::isfinite(box.x1) || !std::isfinite(box.y1) ||
-            !std::isfinite(box.x2) || !std::isfinite(box.y2) ||
+    bool ClipCascadeBox(const BoundingBox& box, int frameWidth, int frameHeight, RoiCrop& out) const {
+        if (!std::isfinite(box.x1) || !std::isfinite(box.y1) || !std::isfinite(box.x2) || !std::isfinite(box.y2) ||
             !(box.x2 > box.x1) || !(box.y2 > box.y1)) {
             return false;
         }
-        const double lx = std::max(0.0, std::min(static_cast<double>(frameWidth),
-                                                static_cast<double>(box.x1)));
-        const double ty = std::max(0.0, std::min(static_cast<double>(frameHeight),
-                                                static_cast<double>(box.y1)));
-        const double rx = std::max(0.0, std::min(static_cast<double>(frameWidth),
-                                                static_cast<double>(box.x2)));
-        const double by = std::max(0.0, std::min(static_cast<double>(frameHeight),
-                                                static_cast<double>(box.y2)));
+        const double lx = std::max(0.0, std::min(static_cast<double>(frameWidth), static_cast<double>(box.x1)));
+        const double ty = std::max(0.0, std::min(static_cast<double>(frameHeight), static_cast<double>(box.y1)));
+        const double rx = std::max(0.0, std::min(static_cast<double>(frameWidth), static_cast<double>(box.x2)));
+        const double by = std::max(0.0, std::min(static_cast<double>(frameHeight), static_cast<double>(box.y2)));
         if (!(rx > lx) || !(by > ty)) {
             return false;
         }
@@ -1279,26 +1254,21 @@ struct GpuModelInferModule::Impl {
         }
         const std::uint64_t minimumRow =
             static_cast<std::uint64_t>(record.width) * static_cast<std::uint64_t>(channels);
-        const std::uint64_t rowStride =
-            record.pitch > 0 ? static_cast<std::uint64_t>(record.pitch) : minimumRow;
+        const std::uint64_t rowStride = record.pitch > 0 ? static_cast<std::uint64_t>(record.pitch) : minimumRow;
         if (rowStride < minimumRow ||
-            static_cast<std::uint64_t>(record.height) >
-                std::numeric_limits<std::uint64_t>::max() / rowStride) {
+            static_cast<std::uint64_t>(record.height) > std::numeric_limits<std::uint64_t>::max() / rowStride) {
             throw HardFailure(os.str() + " has invalid frame stride");
         }
-        const std::uint64_t requiredBytes =
-            rowStride * static_cast<std::uint64_t>(record.height);
+        const std::uint64_t requiredBytes = rowStride * static_cast<std::uint64_t>(record.height);
         if (static_cast<std::uint64_t>(record.buffer->SizeBytes()) < requiredBytes) {
             throw HardFailure(os.str() + " FrameRef buffer is smaller than its geometry");
         }
 
-        const FrameStamp actual =
-            ResolveFrameStamp(result.stamp, result.frameId, result.streamId, 0);
+        const FrameStamp actual = ResolveFrameStamp(result.stamp, result.frameId, result.streamId, 0);
         // streamId on a postprocess result is a routing id (it may be the
         // configured camera/route id rather than FrameKey::sourceId).  Frame
         // identity is carried by stamp/frameId and the FrameRef; validate those.
-        if (actual != record.stamp ||
-            (result.frameId != 0 && result.frameId != record.stamp.key.frameIndex)) {
+        if (actual != record.stamp || (result.frameId != 0 && result.frameId != record.stamp.key.frameIndex)) {
             throw HardFailure(os.str() + " identity contradicts its FrameRef");
         }
 
@@ -1361,10 +1331,9 @@ struct GpuModelInferModule::Impl {
                 if (!valid) {
                     Inc("cascadeRoisSkippedInvalidTotal");
                     std::ostringstream os;
-                    os << "cascade skipped invalid primary box: frameId=" << base.frameId
-                       << " detectionIndex=" << d
-                       << " box=(" << attr.primary.box.x1 << "," << attr.primary.box.y1 << ","
-                       << attr.primary.box.x2 << "," << attr.primary.box.y2 << ")";
+                    os << "cascade skipped invalid primary box: frameId=" << base.frameId << " detectionIndex=" << d
+                       << " box=(" << attr.primary.box.x1 << "," << attr.primary.box.y1 << "," << attr.primary.box.x2
+                       << "," << attr.primary.box.y2 << ")";
                     LOG_WARN(MakeError(os.str()));
                     continue;
                 }
@@ -1406,8 +1375,7 @@ struct GpuModelInferModule::Impl {
                 }
 
                 const std::size_t remaining = batch.crops.size() - batch.nextCrop;
-                const std::size_t maxBatch =
-                    static_cast<std::size_t>(group.maxBatchSize);
+                const std::size_t maxBatch = static_cast<std::size_t>(group.maxBatchSize);
                 const std::size_t chunkSize = std::min(remaining, maxBatch);
                 if (chunkSize == 0) {
                     continue;
@@ -1422,8 +1390,7 @@ struct GpuModelInferModule::Impl {
                 InferContext& ctx = *slot.context;
                 PreprocessOutput pre;
                 try {
-                    pre = preprocessOp->RunRoiBatch(batch.frames, rois, ctx.GetMemoryPool(),
-                                                    ctx.GetStream());
+                    pre = preprocessOp->RunRoiBatch(batch.frames, rois, ctx.GetMemoryPool(), ctx.GetStream());
                 } catch (const std::exception& e) {
                     throw HardFailure(std::string("cascade ROI preprocess failed: ") + e.what());
                 }
@@ -1510,7 +1477,8 @@ struct GpuModelInferModule::Impl {
         return out.classifications.size();
     }
 
-    void MapPostprocessOutput(const std::vector<JobItem>& items, const std::string& modelVersion,
+    void MapPostprocessOutput(const std::vector<JobItem>& items,
+                              const std::string& modelVersion,
                               PostprocessOutput& result) const {
         if (result.kind == PostprocessKind::kDetection) {
             for (std::size_t i = 0; i < result.detections.size(); ++i) {
@@ -1521,8 +1489,8 @@ struct GpuModelInferModule::Impl {
                 entry.transform = item.transform;
                 for (std::size_t j = 0; j < entry.detections.size(); ++j) {
                     Detection& detection = entry.detections[j];
-                    item.transform.MapBoxToSource(detection.box.x1, detection.box.y1,
-                                                  detection.box.x2, detection.box.y2);
+                    item.transform.MapBoxToSource(
+                        detection.box.x1, detection.box.y1, detection.box.x2, detection.box.y2);
                 }
             }
         } else if (result.kind == PostprocessKind::kPose) {
@@ -1534,8 +1502,7 @@ struct GpuModelInferModule::Impl {
                 entry.transform = item.transform;
                 for (std::size_t j = 0; j < entry.poses.size(); ++j) {
                     PoseDetection& pose = entry.poses[j];
-                    item.transform.MapBoxToSource(pose.box.x1, pose.box.y1,
-                                                  pose.box.x2, pose.box.y2);
+                    item.transform.MapBoxToSource(pose.box.x1, pose.box.y1, pose.box.x2, pose.box.y2);
                     for (std::size_t k = 0; k < pose.keypoints.size(); ++k) {
                         Keypoint& point = pose.keypoints[k];
                         item.transform.MapPointToSource(point.x, point.y);
@@ -1609,8 +1576,7 @@ struct GpuModelInferModule::Impl {
 
     // ---- completion polling and result construction ---------------------
 
-    void FinalizeCompleted(ModelGroup& group, ContextSlot& slot, std::size_t slotIndex,
-                           PostprocessOutput&& out) {
+    void FinalizeCompleted(ModelGroup& group, ContextSlot& slot, std::size_t slotIndex, PostprocessOutput&& out) {
         (void)slotIndex;
         Job& job = *slot.job;
         const std::size_t itemCount = job.items.size();
@@ -1620,8 +1586,8 @@ struct GpuModelInferModule::Impl {
         if (out.kind != kind || resultCount != itemCount) {
             std::ostringstream os;
             os << "postprocess result mismatch: kind=" << PostprocessKindName(out.kind)
-               << " expectedKind=" << PostprocessKindName(kind)
-               << " resultCount=" << resultCount << " itemCount=" << itemCount;
+               << " expectedKind=" << PostprocessKindName(kind) << " resultCount=" << resultCount
+               << " itemCount=" << itemCount;
             throw HardFailure(os.str());
         }
 
@@ -1655,16 +1621,15 @@ struct GpuModelInferModule::Impl {
                 const GpuEventStatus status = slot.context->Status();
                 if (status == GpuEventStatus::kError || slot.context->IsFailed()) {
                     throw HardFailure(DescribeJobError(
-                        group, i, job,
-                        std::string("inference completion error: ") + slot.context->GetLastError()));
+                        group, i, job, std::string("inference completion error: ") + slot.context->GetLastError()));
                 }
                 if (status != GpuEventStatus::kReady) {
                     continue;
                 }
                 const std::vector<GpuTensor>& outputs = slot.context->Outputs();
                 if (outputs.size() != 1 || !outputs[0].IsValid()) {
-                    throw HardFailure(DescribeJobError(
-                        group, i, job, "inference returned an invalid output tensor set"));
+                    throw HardFailure(
+                        DescribeJobError(group, i, job, "inference returned an invalid output tensor set"));
                 }
 
                 // Inference has completed: release input-side references before
@@ -1686,19 +1651,15 @@ struct GpuModelInferModule::Impl {
 
                 try {
                     std::shared_ptr<PostprocessJob> postJob =
-                        postprocessOp->Submit(input, slot.context->GetStream(),
-                                             slot.context->GetMemoryPool());
+                        postprocessOp->Submit(input, slot.context->GetStream(), slot.context->GetMemoryPool());
                     if (!postJob) {
-                        throw HardFailure(DescribeJobError(group, i, job,
-                                                           "PostprocessOp::Submit returned null"));
+                        throw HardFailure(DescribeJobError(group, i, job, "PostprocessOp::Submit returned null"));
                     }
                     if (postJob->Kind() != kind) {
-                        throw HardFailure(DescribeJobError(group, i, job,
-                                                           "PostprocessJob kind mismatch"));
+                        throw HardFailure(DescribeJobError(group, i, job, "PostprocessJob kind mismatch"));
                     }
                     if (postJob->ItemCount() != job.items.size()) {
-                        throw HardFailure(DescribeJobError(group, i, job,
-                                                           "PostprocessJob item count mismatch"));
+                        throw HardFailure(DescribeJobError(group, i, job, "PostprocessJob item count mismatch"));
                     }
                     completionNotifier.Arm(slot.context->GetStream());
                     job.postJob = std::move(postJob);
@@ -1707,8 +1668,8 @@ struct GpuModelInferModule::Impl {
                 } catch (const HardFailure&) {
                     throw;
                 } catch (const std::exception& e) {
-                    throw HardFailure(DescribeJobError(
-                        group, i, job, std::string("postprocess Submit failed: ") + e.what()));
+                    throw HardFailure(
+                        DescribeJobError(group, i, job, std::string("postprocess Submit failed: ") + e.what()));
                 }
             }
 
@@ -1716,8 +1677,7 @@ struct GpuModelInferModule::Impl {
                 Job& job = *slot.job;
                 const GpuEventStatus postStatus = job.postJob->Status();
                 if (postStatus == GpuEventStatus::kError) {
-                    throw HardFailure(DescribeJobError(group, i, job,
-                                                       "postprocess completion error"));
+                    throw HardFailure(DescribeJobError(group, i, job, "postprocess completion error"));
                 }
                 if (postStatus != GpuEventStatus::kReady) {
                     continue;
@@ -1727,8 +1687,8 @@ struct GpuModelInferModule::Impl {
                 try {
                     done = postprocessOp->TryComplete(*job.postJob, output);
                 } catch (const std::exception& e) {
-                    throw HardFailure(DescribeJobError(
-                        group, i, job, std::string("postprocess decode failed: ") + e.what()));
+                    throw HardFailure(
+                        DescribeJobError(group, i, job, std::string("postprocess decode failed: ") + e.what()));
                 }
                 if (!done) {
                     continue;
@@ -1749,8 +1709,7 @@ struct GpuModelInferModule::Impl {
             }
             if (slot.state == SlotState::kInferPending && slot.context) {
                 const GpuEventStatus status = slot.context->Status();
-                if (status == GpuEventStatus::kReady || status == GpuEventStatus::kError ||
-                    slot.context->IsFailed()) {
+                if (status == GpuEventStatus::kReady || status == GpuEventStatus::kError || slot.context->IsFailed()) {
                     CountJobForDrop(*slot.job, DropCategory::kAfterError);
                     slot.job.reset();
                     slot.state = SlotState::kIdle;
@@ -1808,9 +1767,7 @@ struct GpuModelInferModule::Impl {
         return false;
     }
 
-    bool HasReadyCascadeBatch() const {
-        return !cascadeBatches.empty() && cascadeBatches.front().ready;
-    }
+    bool HasReadyCascadeBatch() const { return !cascadeBatches.empty() && cascadeBatches.front().ready; }
 
     bool CascadeNeedsSubmit() const {
         for (std::size_t bi = 0; bi < cascadeBatches.size(); ++bi) {
@@ -1848,7 +1805,7 @@ struct GpuModelInferModule::Impl {
                 }
             }
             if (slotIndex == group.slots.size()) {
-                return; // all contexts busy; backpressure remains at batcher
+                return;  // all contexts busy; backpressure remains at batcher
             }
 
             const bool force = drainingMode || !full;
@@ -1889,8 +1846,7 @@ struct GpuModelInferModule::Impl {
                 PreprocessOutput pre;
                 try {
                     try {
-                        pre = preprocessOp->RunBatchDirect(frames, ctx.GetMemoryPool(),
-                                                           ctx.GetStream());
+                        pre = preprocessOp->RunBatchDirect(frames, ctx.GetMemoryPool(), ctx.GetStream());
                     } catch (const std::exception& e) {
                         throw HardFailure(std::string("preprocess failed: ") + e.what());
                     }
@@ -1913,8 +1869,7 @@ struct GpuModelInferModule::Impl {
                     std::vector<GpuTensor> outputs;
                     const ErrorCode submitResult = ctx.Submit(inputs, outputs);
                     if (submitResult != ErrorCode::SUCCESS) {
-                        throw HardFailure(std::string("InferContext::Submit failed: ") +
-                                          ctx.GetLastError());
+                        throw HardFailure(std::string("InferContext::Submit failed: ") + ctx.GetLastError());
                     }
                     completionNotifier.Arm(ctx.GetStream());
                     if (outputs.size() != 1 || !outputs[0].IsValid()) {
@@ -1941,9 +1896,9 @@ struct GpuModelInferModule::Impl {
                         // and writing the pooled output tensor. Wait for the
                         // context stream before these locals are destroyed.
                         if (!ctx.GetStream().Synchronize()) {
-                            LOG_ERROR(MakeError(
-                                "failed to synchronize context stream after preprocess "
-                                "submission error; source frames may still be in use"));
+                            LOG_ERROR(
+                                MakeError("failed to synchronize context stream after preprocess "
+                                          "submission error; source frames may still be in use"));
                         }
                     }
                     throw;
@@ -1994,8 +1949,7 @@ struct GpuModelInferModule::Impl {
             const std::size_t count = batch.attrs.size();
             DetectionAttrBatch payload = std::move(batch.attrs);
             try {
-                owner->BroadcastCompleted(
-                    nexusflow::Message(std::move(payload), owner->GetModuleName()));
+                owner->BroadcastCompleted(nexusflow::Message(std::move(payload), owner->GetModuleName()));
             } catch (const std::exception& e) {
                 throw HardFailure(std::string("cascade result emission failed: ") + e.what());
             }
@@ -2027,16 +1981,13 @@ struct GpuModelInferModule::Impl {
         try {
             if (kind == PostprocessKind::kDetection) {
                 DetectBatchResult payload = std::move(batch.result.detections);
-                owner->BroadcastCompleted(
-                    nexusflow::Message(std::move(payload), owner->GetModuleName()));
+                owner->BroadcastCompleted(nexusflow::Message(std::move(payload), owner->GetModuleName()));
             } else if (kind == PostprocessKind::kPose) {
                 PoseBatchResult payload = std::move(batch.result.poses);
-                owner->BroadcastCompleted(
-                    nexusflow::Message(std::move(payload), owner->GetModuleName()));
+                owner->BroadcastCompleted(nexusflow::Message(std::move(payload), owner->GetModuleName()));
             } else {
                 ClassifyBatchResult payload = std::move(batch.result.classifications);
-                owner->BroadcastCompleted(
-                    nexusflow::Message(std::move(payload), owner->GetModuleName()));
+                owner->BroadcastCompleted(nexusflow::Message(std::move(payload), owner->GetModuleName()));
             }
         } catch (const std::exception& e) {
             throw HardFailure(std::string("result emission failed: ") + e.what());
@@ -2225,10 +2176,9 @@ struct GpuModelInferModule::Impl {
                 Inc("instanceErrorsTotal");
                 Inc("errorsTotal");
                 Sample("blockWaitMs", static_cast<double>(DurationToMs(now - start)));
-                const std::string message = MakeError(
-                    "Block wait timeout (" +
-                    std::to_string(config.blockWaitTimeoutMs) +
-                    " ms): pending frame discarded and instance is terminal");
+                const std::string message =
+                    MakeError("Block wait timeout (" + std::to_string(config.blockWaitTimeoutMs) +
+                              " ms): pending frame discarded and instance is terminal");
                 LOG_ERROR(message);
                 ClearPendingFrame();
                 Inc("framesDroppedOnBlockTimeoutTotal");
@@ -2270,11 +2220,9 @@ struct GpuModelInferModule::Impl {
         try {
             ScopedDeviceGuard deviceGuard(config.modelConfig.deviceId);
             if (!deviceGuard.IsValid()) {
-                throw HardFailure("failed to bind GPU device " +
-                                  std::to_string(config.modelConfig.deviceId));
+                throw HardFailure("failed to bind GPU device " + std::to_string(config.modelConfig.deviceId));
             }
-            if ((config.cascadeRole == CascadeRole::kPrimary ||
-                 config.cascadeRole == CascadeRole::kSecondary) &&
+            if ((config.cascadeRole == CascadeRole::kPrimary || config.cascadeRole == CascadeRole::kSecondary) &&
                 inputMessage.HasType<GpuRouteControlSignal>()) {
                 inputAccounted = true;
                 // The control signal broadcast is this call's single logical
@@ -2309,12 +2257,10 @@ struct GpuModelInferModule::Impl {
                 }
 
                 CascadeBatch staged = PrepareCascadeBatch(*primaryBatch);
-                if (cascadeBatches.size() >=
-                    static_cast<std::size_t>(config.maxPendingCascadeBatches)) {
+                if (cascadeBatches.size() >= static_cast<std::size_t>(config.maxPendingCascadeBatches)) {
                     const Clock::time_point start = Now();
                     const Clock::time_point deadline = AddMs(start, config.blockWaitTimeoutMs);
-                    while (cascadeBatches.size() >=
-                           static_cast<std::size_t>(config.maxPendingCascadeBatches)) {
+                    while (cascadeBatches.size() >= static_cast<std::size_t>(config.maxPendingCascadeBatches)) {
                         const std::uint64_t observedGeneration = completionNotifier.Snapshot();
                         PollAll(false);
                         SubmitAll();
@@ -2322,8 +2268,7 @@ struct GpuModelInferModule::Impl {
                             TryEmitOne();
                         }
                         CheckDrainingRelease();
-                        if (cascadeBatches.size() <
-                            static_cast<std::size_t>(config.maxPendingCascadeBatches)) {
+                        if (cascadeBatches.size() < static_cast<std::size_t>(config.maxPendingCascadeBatches)) {
                             break;
                         }
                         const Clock::time_point now = Now();
@@ -2333,8 +2278,7 @@ struct GpuModelInferModule::Impl {
                             Inc("errorsTotal");
                             Sample("blockWaitMs", static_cast<double>(DurationToMs(now - start)));
                             const std::string message = MakeError(
-                                "Cascade pending-batch wait timeout (" +
-                                std::to_string(config.blockWaitTimeoutMs) +
+                                "Cascade pending-batch wait timeout (" + std::to_string(config.blockWaitTimeoutMs) +
                                 " ms): incoming batch discarded and instance is terminal");
                             LOG_ERROR(message);
                             AccountIncomingMessage(inputMessage, true);
@@ -2345,8 +2289,7 @@ struct GpuModelInferModule::Impl {
                             }
                             return;
                         }
-                        Clock::time_point wake =
-                            now + std::chrono::milliseconds(config.pollIntervalMs);
+                        Clock::time_point wake = now + std::chrono::milliseconds(config.pollIntervalMs);
                         if (wake > deadline) {
                             wake = deadline;
                         }
@@ -2439,8 +2382,7 @@ struct GpuModelInferModule::Impl {
         try {
             ScopedDeviceGuard deviceGuard(config.modelConfig.deviceId);
             if (!deviceGuard.IsValid()) {
-                throw HardFailure("failed to bind GPU device " +
-                                  std::to_string(config.modelConfig.deviceId));
+                throw HardFailure("failed to bind GPU device " + std::to_string(config.modelConfig.deviceId));
             }
             ApplyPendingSwitch();
             PollAll(false);
@@ -2510,8 +2452,7 @@ struct GpuModelInferModule::Impl {
             consider(AddMs(lastPollAt, config.pollIntervalMs));
         }
         if (active && config.maxBatchWaitMs > 0 && active->hasUnbatchedSince) {
-            const Clock::time_point partialDue =
-                AddMs(active->oldestUnbatchedAt, config.maxBatchWaitMs);
+            const Clock::time_point partialDue = AddMs(active->oldestUnbatchedAt, config.maxBatchWaitMs);
             if (now < partialDue) {
                 consider(partialDue);
             } else if (HasIdleSlot(*active)) {
@@ -2591,7 +2532,9 @@ struct GpuModelInferModule::Impl {
                     if (waitResult != ErrorCode::SUCCESS) {
                         hadError = true;
                         LOG_ERROR(MakeError(DescribeJobError(
-                            group, i, job,
+                            group,
+                            i,
+                            job,
                             std::string("DeInit inference wait failed: ") + slot.context->GetLastError())));
                     }
                 }
@@ -2600,8 +2543,8 @@ struct GpuModelInferModule::Impl {
                     (void)postprocessOp->WaitAndComplete(*job.postJob);
                 } catch (const std::exception& e) {
                     hadError = true;
-                    LOG_ERROR(MakeError(DescribeJobError(
-                        group, i, job, std::string("DeInit postprocess wait failed: ") + e.what())));
+                    LOG_ERROR(MakeError(
+                        DescribeJobError(group, i, job, std::string("DeInit postprocess wait failed: ") + e.what())));
                 }
             }
             CountJobForDrop(job, category);
@@ -2771,8 +2714,7 @@ void GpuModelInferModule::Process(nexusflow::Message& inputMessage) {
     m_impl->ProcessImpl(inputMessage);
 }
 
-bool GpuModelInferModule::GetNextIdleDeadline(
-    std::chrono::steady_clock::time_point& outDeadline) const {
+bool GpuModelInferModule::GetNextIdleDeadline(std::chrono::steady_clock::time_point& outDeadline) const {
     return m_impl->NextIdleDeadline(outDeadline);
 }
 
@@ -2780,8 +2722,8 @@ void GpuModelInferModule::OnIdleTimeout() {
     m_impl->OnIdleTimeoutImpl();
 }
 
-GpuModelInferModule::ReloadStatus GpuModelInferModule::ReloadModel(
-    const ModelEngineConfig& modelConfig, std::string* errorMessage) {
+GpuModelInferModule::ReloadStatus
+GpuModelInferModule::ReloadModel(const ModelEngineConfig& modelConfig, std::string* errorMessage) {
     std::string error;
     auto setError = [&](const std::string& message) {
         if (errorMessage) {
@@ -2795,16 +2737,14 @@ GpuModelInferModule::ReloadStatus GpuModelInferModule::ReloadModel(
             setError(m_impl->MakeError("ReloadModel called while module is not running"));
             return ReloadStatus::kInvalidState;
         }
-        if (m_impl->reloadInProgress || m_impl->reloadCallerCount > 0 ||
-            m_impl->publishedCounts.drainingGroups > 0) {
+        if (m_impl->reloadInProgress || m_impl->reloadCallerCount > 0 || m_impl->publishedCounts.drainingGroups > 0) {
             m_impl->Inc("reloadBusyTotal");
             setError(m_impl->MakeError("ReloadModel busy: another reload or draining group exists"));
             return ReloadStatus::kBusy;
         }
         if (modelConfig.deviceId != m_impl->config.modelConfig.deviceId) {
             m_impl->Inc("reloadLoadFailuresTotal");
-            const std::string message =
-                m_impl->MakeError("ReloadModel load failed: deviceId cannot change on reload");
+            const std::string message = m_impl->MakeError("ReloadModel load failed: deviceId cannot change on reload");
             setError(message);
             LOG_ERROR(message);
             return ReloadStatus::kLoadFailed;
@@ -2856,8 +2796,7 @@ GpuModelInferModule::ReloadStatus GpuModelInferModule::ReloadModel(
     std::string earlyError;
     {
         std::lock_guard<std::mutex> lock(m_impl->controlMutex);
-        if (m_impl->state != ModuleState::kRunning || m_impl->deinitRequested ||
-            m_impl->abortReload) {
+        if (m_impl->state != ModuleState::kRunning || m_impl->deinitRequested || m_impl->abortReload) {
             m_impl->reloadInProgress = false;
             m_impl->switchCv.notify_all();
             earlyReturn = true;
@@ -2894,9 +2833,7 @@ GpuModelInferModule::ReloadStatus GpuModelInferModule::ReloadModel(
         }
     }
 
-    const Clock::time_point deadline =
-        Clock::now() +
-        std::chrono::milliseconds(m_impl->config.reloadSwitchTimeoutMs);
+    const Clock::time_point deadline = Clock::now() + std::chrono::milliseconds(m_impl->config.reloadSwitchTimeoutMs);
     ReloadStatus result = ReloadStatus::kInvalidState;
     bool finished = false;
     while (!finished) {
@@ -2965,8 +2902,7 @@ GpuModelInferModule::ReloadStatus GpuModelInferModule::ReloadModel(
                 withdrawn->Release();
             }
             m_impl->Inc("reloadTimeoutsTotal");
-            const std::string message =
-                m_impl->MakeError("ReloadModel timed out waiting for worker to switch");
+            const std::string message = m_impl->MakeError("ReloadModel timed out waiting for worker to switch");
             setError(message);
             LOG_ERROR(message);
             return ReloadStatus::kTimeout;
@@ -3006,8 +2942,7 @@ GpuModelInferModule::TestGroupCounts GpuModelInferModule::GetTestGroupCounts() c
     return m_impl->publishedCounts;
 }
 
-std::shared_ptr<GpuEvent> GpuModelInferModule::GetTestActiveCompletionEvent(
-    std::size_t slotIndex) const {
+std::shared_ptr<GpuEvent> GpuModelInferModule::GetTestActiveCompletionEvent(std::size_t slotIndex) const {
     std::lock_guard<std::mutex> lock(m_impl->controlMutex);
     if (slotIndex >= m_impl->publishedActiveEvents.size()) {
         return std::shared_ptr<GpuEvent>();
@@ -3015,5 +2950,5 @@ std::shared_ptr<GpuEvent> GpuModelInferModule::GetTestActiveCompletionEvent(
     return m_impl->publishedActiveEvents[slotIndex];
 }
 
-} // namespace gpu
-} // namespace nexusflow
+}  // namespace gpu
+}  // namespace nexusflow

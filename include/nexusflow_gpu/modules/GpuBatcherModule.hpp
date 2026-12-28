@@ -83,9 +83,8 @@ private:
     // --- Multi-route / dynamic-route helpers ---
     void ProcessMultiRoute(Message& inputMessage);
     void HandleRouteControl(const GpuRouteControlSignal& ctrl);
-    RouteSlot* ResolveRouteForIncomingFrame(std::uint32_t routeId,
-                                            std::uint64_t routeEpoch,
-                                            const char* payloadTypeName);
+    RouteSlot*
+    ResolveRouteForIncomingFrame(std::uint32_t routeId, std::uint64_t routeEpoch, const char* payloadTypeName);
     void RegisterRouteSlot(std::uint32_t routeId, std::uint64_t routeEpoch);
     void RemoveRouteSlot(std::uint32_t routeId);
     void TryEmitMultiRouteBatch(bool forcePartial = false);
@@ -145,7 +144,7 @@ private:
     std::string m_metricPurgedRouteItemsTotal;
 };
 
-} // namespace gpu
-} // namespace nexusflow
+}  // namespace gpu
+}  // namespace nexusflow
 
-#endif // NEXUSFLOW_GPU_MODULES_GPU_BATCHER_MODULE_HPP
+#endif  // NEXUSFLOW_GPU_MODULES_GPU_BATCHER_MODULE_HPP

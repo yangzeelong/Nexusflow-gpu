@@ -1,10 +1,3 @@
-#include <nexusflow/Config.hpp>
-#include <nexusflow/Message.hpp>
-#include <nexusflow/Metrics.hpp>
-#include <nexusflow/ModuleFactory.hpp>
-#include <nexusflow/Pipeline.hpp>
-#include <nexusflow/PipelineBuilder.hpp>
-#include <nexusflow/PipelineContext.hpp>
 #include <nexusflow_gpu/GpuExtension.hpp>
 #include <nexusflow_gpu/core/GpuBuffer.hpp>
 #include <nexusflow_gpu/core/GpuDevice.hpp>
@@ -17,7 +10,13 @@
 #include <nexusflow_gpu/ops/CascadeTypes.hpp>
 #include <nexusflow_gpu/payload/GpuPayload.hpp>
 
-#include <gtest/gtest.h>
+#include <nexusflow/Config.hpp>
+#include <nexusflow/Message.hpp>
+#include <nexusflow/Metrics.hpp>
+#include <nexusflow/ModuleFactory.hpp>
+#include <nexusflow/Pipeline.hpp>
+#include <nexusflow/PipelineBuilder.hpp>
+#include <nexusflow/PipelineContext.hpp>
 
 #include <atomic>
 #include <chrono>
@@ -31,6 +30,8 @@
 #include <string>
 #include <thread>
 #include <vector>
+
+#include <gtest/gtest.h>
 
 namespace {
 
@@ -120,11 +121,7 @@ FrameRef MakeTestFrameRef(std::uint32_t sourceId,
     std::shared_ptr<GpuBuffer> buf = backing;
     if (releasedFlag) {
         buf = GpuBuffer::WrapExternal(
-            backing->Data(),
-            bytes,
-            0,
-            MemoryType::kDevice,
-            [backing, releasedFlag](void*) mutable {
+            backing->Data(), bytes, 0, MemoryType::kDevice, [backing, releasedFlag](void*) mutable {
                 backing.reset();
                 releasedFlag->store(true, std::memory_order_release);
             });
@@ -144,7 +141,7 @@ FrameRef MakeTestFrameRef(std::uint32_t sourceId,
     return record;
 }
 
-} // namespace
+}  // namespace
 
 // -----------------------------------------------------------------------------
 // 1. Factory & C++ Parameter Schema Registration for all 3 M1 modules
@@ -553,9 +550,8 @@ TEST(GpuWave3M1ModulesTest, StructuredOutputCallbackSynchronizesAsyncGpuWriteBef
 
     {
         std::unique_lock<std::mutex> lk(cbMu);
-        ASSERT_TRUE(cbCv.wait_for(lk, std::chrono::milliseconds(2000), [&]() {
-            return callbackRan.load(std::memory_order_acquire);
-        }));
+        ASSERT_TRUE(cbCv.wait_for(
+            lk, std::chrono::milliseconds(2000), [&]() { return callbackRan.load(std::memory_order_acquire); }));
     }
 
     ASSERT_EQ(ErrorCode::SUCCESS, pipeline->Stop());
@@ -587,7 +583,7 @@ TEST(GpuWave3M1ModulesTest, ByteTrackerRejectsNanInfAndInvalidBoxesWithoutPollut
     Detection infScore = valid;
     infScore.score = std::numeric_limits<float>::infinity();
     Detection inverted = valid;
-    inverted.box.x2 = 5.0f; // x2 < x1
+    inverted.box.x2 = 5.0f;  // x2 < x1
 
     // Feed invalid detections alongside the valid one: invalid ones get -1,
     // valid one keeps its track ID without being hijacked.
@@ -622,9 +618,7 @@ TEST(GpuWave3M1ModulesTest, StructuredOutputCallbackRejectsDeviceFrameRefWithout
     ASSERT_EQ(ErrorCode::SUCCESS, outMod->Configure(cfg));
 
     std::atomic<int> cbCount{0};
-    outMod->SetCallback([&](const StructuredFrameResult&) {
-        cbCount.fetch_add(1, std::memory_order_relaxed);
-    });
+    outMod->SetCallback([&](const StructuredFrameResult&) { cbCount.fetch_add(1, std::memory_order_relaxed); });
 
     PipelineBuilder builder;
     builder.AddModules(src, outMod).Connect(src, outMod);
@@ -636,7 +630,7 @@ TEST(GpuWave3M1ModulesTest, StructuredOutputCallbackRejectsDeviceFrameRefWithout
     rec->stamp.key = {0u, 1u, 1u};
     rec->buffer = GpuBuffer::Allocate(64u * 64u * 3u, 0, MemoryType::kDevice);
     ASSERT_NE(nullptr, rec->buffer);
-    rec->readyEvent.reset(); // Deliberately missing readyEvent on device buffer.
+    rec->readyEvent.reset();  // Deliberately missing readyEvent on device buffer.
     rec->width = 64;
     rec->height = 64;
     rec->pitch = 64 * 3;

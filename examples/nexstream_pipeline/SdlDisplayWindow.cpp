@@ -53,8 +53,7 @@ bool SdlDisplayWindow::Open(const std::string& title, int width, int height) {
         return false;
     }
 
-    m_texture = SDL_CreateTexture(
-        m_renderer, SDL_PIXELFORMAT_BGR24, SDL_TEXTUREACCESS_STREAMING, width, height);
+    m_texture = SDL_CreateTexture(m_renderer, SDL_PIXELFORMAT_BGR24, SDL_TEXTUREACCESS_STREAMING, width, height);
     if (m_texture == nullptr) {
         LOG_ERROR("SdlDisplayWindow::Open: SDL_CreateTexture failed: {}", SDL_GetError());
         Close();
@@ -71,8 +70,9 @@ bool SdlDisplayWindow::Open(const std::string& title, int width, int height) {
     (void)title;
     (void)width;
     (void)height;
-    LOG_ERROR("SdlDisplayWindow::Open: built without SDL3 support (NF_GPU_HAS_SDL3=0). "
-              "Rebuild with -DSDL3_DIR=<path> or run with --headless.");
+    LOG_ERROR(
+        "SdlDisplayWindow::Open: built without SDL3 support (NF_GPU_HAS_SDL3=0). "
+        "Rebuild with -DSDL3_DIR=<path> or run with --headless.");
     return false;
 #endif
 }
@@ -88,8 +88,7 @@ bool SdlDisplayWindow::Present(const DisplayFrame& frame) {
         return false;
     }
     const std::size_t dibPitch = ((width * 3u) + 3u) & ~static_cast<std::size_t>(3u);
-    if (height > std::numeric_limits<std::size_t>::max() / dibPitch ||
-        frame.rgb.size() < dibPitch * height) {
+    if (height > std::numeric_limits<std::size_t>::max() / dibPitch || frame.rgb.size() < dibPitch * height) {
         return false;
     }
 
@@ -98,14 +97,13 @@ bool SdlDisplayWindow::Present(const DisplayFrame& frame) {
             SDL_DestroyTexture(m_texture);
             m_texture = nullptr;
         }
-        m_texture = SDL_CreateTexture(m_renderer,
-                                      SDL_PIXELFORMAT_BGR24,
-                                      SDL_TEXTUREACCESS_STREAMING,
-                                      frame.width,
-                                      frame.height);
+        m_texture = SDL_CreateTexture(
+            m_renderer, SDL_PIXELFORMAT_BGR24, SDL_TEXTUREACCESS_STREAMING, frame.width, frame.height);
         if (m_texture == nullptr) {
             LOG_ERROR("SdlDisplayWindow::Present: SDL_CreateTexture({}x{}) failed: {}",
-                      frame.width, frame.height, SDL_GetError());
+                      frame.width,
+                      frame.height,
+                      SDL_GetError());
             m_texWidth = 0;
             m_texHeight = 0;
             return false;
@@ -218,6 +216,6 @@ void SdlDisplayWindow::Close() {
 #endif
 }
 
-} // namespace demo
-} // namespace gpu
-} // namespace nexusflow
+}  // namespace demo
+}  // namespace gpu
+}  // namespace nexusflow

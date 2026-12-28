@@ -1,9 +1,10 @@
 #ifndef NEXUSFLOW_GPU_INFERENCE_I_INFERENCE_ENGINE_HPP
 #define NEXUSFLOW_GPU_INFERENCE_I_INFERENCE_ENGINE_HPP
 
-#include <nexusflow/ErrorCode.hpp>
 #include <nexusflow_gpu/core/GpuStream.hpp>
 #include <nexusflow_gpu/payload/GpuPayload.hpp>
+
+#include <nexusflow/ErrorCode.hpp>
 
 #include <cstdint>
 #include <functional>
@@ -66,9 +67,8 @@ public:
     /// - If @p outputs is empty, the engine allocates output GpuTensor(s) and populates @p outputs.
     /// - If @p outputs is pre-allocated by the caller, the engine may reuse those buffers.
     /// - The engine should avoid blocking the host CPU; completion is tracked via @p stream.
-    virtual ErrorCode InferAsync(const std::vector<GpuTensor>& inputs,
-                                 std::vector<GpuTensor>& outputs,
-                                 GpuStream& stream) = 0;
+    virtual ErrorCode
+    InferAsync(const std::vector<GpuTensor>& inputs, std::vector<GpuTensor>& outputs, GpuStream& stream) = 0;
 };
 
 /// Registry/factory for inference backends.
@@ -93,7 +93,7 @@ private:
     std::unordered_map<std::string, CreatorFunc> m_creators;
 };
 
-} // namespace gpu
-} // namespace nexusflow
+}  // namespace gpu
+}  // namespace nexusflow
 
-#endif // NEXUSFLOW_GPU_INFERENCE_I_INFERENCE_ENGINE_HPP
+#endif  // NEXUSFLOW_GPU_INFERENCE_I_INFERENCE_ENGINE_HPP

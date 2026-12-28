@@ -19,7 +19,7 @@ std::string CoreReleaseVersion();
 /// Safe to call multiple times.
 void RegisterBuiltinGpuModules();
 
-} // namespace gpu
-} // namespace nexusflow
+}  // namespace gpu
+}  // namespace nexusflow
 
-#endif // NEXUSFLOW_GPU_EXTENSION_HPP
+#endif  // NEXUSFLOW_GPU_EXTENSION_HPP

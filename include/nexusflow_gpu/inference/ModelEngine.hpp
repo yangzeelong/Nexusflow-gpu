@@ -1,8 +1,9 @@
 #ifndef NEXUSFLOW_GPU_INFERENCE_MODEL_ENGINE_HPP
 #define NEXUSFLOW_GPU_INFERENCE_MODEL_ENGINE_HPP
 
-#include <nexusflow/ErrorCode.hpp>
 #include <nexusflow_gpu/inference/IInferenceEngine.hpp>
+
+#include <nexusflow/ErrorCode.hpp>
 
 #include <atomic>
 #include <cstddef>
@@ -100,15 +101,13 @@ private:
         // Per input tensor and dimension, the inclusive [min, max] shape range
         // admitted by TensorRT optimization profile 0 (or a mock test profile).
         // Empty when the backend has no profile constraints.
-        std::vector<std::vector<std::pair<std::int64_t, std::int64_t> > >
-            inputProfileRanges;
+        std::vector<std::vector<std::pair<std::int64_t, std::int64_t>>> inputProfileRanges;
         // Per output tensor and dimension, the static [v, v] constraint declared
         // by the backend, or [-1, -1] when the output dimension is dynamic.
         // Submit checks a declared static output batch before touching the
         // stream; non-batch dynamic output dimensions are checked after shape
         // inference when the backend resolves concrete output shapes.
-        std::vector<std::vector<std::pair<std::int64_t, std::int64_t> > >
-            outputStaticRanges;
+        std::vector<std::vector<std::pair<std::int64_t, std::int64_t>>> outputStaticRanges;
         bool mockFillEnabled = false;
         float mockFillValue = 0.0f;
         std::shared_ptr<void> backendState;
@@ -122,7 +121,7 @@ private:
     std::shared_ptr<Impl> m_impl;
 };
 
-} // namespace gpu
-} // namespace nexusflow
+}  // namespace gpu
+}  // namespace nexusflow
 
-#endif // NEXUSFLOW_GPU_INFERENCE_MODEL_ENGINE_HPP
+#endif  // NEXUSFLOW_GPU_INFERENCE_MODEL_ENGINE_HPP

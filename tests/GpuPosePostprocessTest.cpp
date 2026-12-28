@@ -1,9 +1,3 @@
-#include <nexusflow/Message.hpp>
-#include <nexusflow/Metrics.hpp>
-#include <nexusflow/ModuleFactory.hpp>
-#include <nexusflow/Pipeline.hpp>
-#include <nexusflow/PipelineBuilder.hpp>
-#include <nexusflow/PipelineContext.hpp>
 #include <nexusflow_gpu/GpuExtension.hpp>
 #include <nexusflow_gpu/core/GpuBuffer.hpp>
 #include <nexusflow_gpu/core/GpuDevice.hpp>
@@ -16,7 +10,12 @@
 #include <nexusflow_gpu/ops/PostprocessOp.hpp>
 #include <nexusflow_gpu/payload/GpuPayload.hpp>
 
-#include <gtest/gtest.h>
+#include <nexusflow/Message.hpp>
+#include <nexusflow/Metrics.hpp>
+#include <nexusflow/ModuleFactory.hpp>
+#include <nexusflow/Pipeline.hpp>
+#include <nexusflow/PipelineBuilder.hpp>
+#include <nexusflow/PipelineContext.hpp>
 
 #include <algorithm>
 #include <array>
@@ -32,12 +31,14 @@
 #include <utility>
 #include <vector>
 
+#include <gtest/gtest.h>
+
 namespace {
 
 using namespace nexusflow;
 using namespace nexusflow::gpu;
 
-constexpr std::size_t kChannels = 56;   // 4 box + 1 person score + 17 * 3 keypoints
+constexpr std::size_t kChannels = 56;  // 4 box + 1 person score + 17 * 3 keypoints
 constexpr std::size_t kAnchors = 8400;
 constexpr std::size_t kKeypoints = 17;
 
@@ -50,8 +51,7 @@ public:
 
 class FramePosesSink : public Module {
 public:
-    FramePosesSink(std::string name, std::promise<FramePoses>& promise)
-        : Module(std::move(name)), m_promise(promise) {}
+    FramePosesSink(std::string name, std::promise<FramePoses>& promise) : Module(std::move(name)), m_promise(promise) {}
 
     void Process(Message& inputMessage) override {
         if (inputMessage.HasType<FramePoses>()) {
@@ -88,9 +88,9 @@ void SetAnchor(std::vector<float>& data,
 }
 
 FramePoses RunPosePostprocessFromTensor(GpuTensor tensor,
-                                       float scoreThreshold = 0.25f,
-                                       float nmsIouThreshold = 0.45f,
-                                       int maxDetections = 100) {
+                                        float scoreThreshold = 0.25f,
+                                        float nmsIouThreshold = 0.45f,
+                                        int maxDetections = 100) {
     Config cfg;
     cfg.Add("scoreThreshold", scoreThreshold);
     cfg.Add("nmsIouThreshold", nmsIouThreshold);
@@ -142,8 +142,7 @@ FramePoses RunPosePostprocess(const std::vector<float>& data,
     if (tensor.buffer) {
         EXPECT_TRUE(tensor.buffer->CopyFromHost(data.data(), data.size() * sizeof(float)));
     }
-    return RunPosePostprocessFromTensor(std::move(tensor), scoreThreshold, nmsIouThreshold,
-                                        maxDetections);
+    return RunPosePostprocessFromTensor(std::move(tensor), scoreThreshold, nmsIouThreshold, maxDetections);
 }
 
 TEST(GpuPosePostprocessTest, DecodesHighScorePoseAndFiltersLowScorePose) {
@@ -234,8 +233,7 @@ TEST(GpuPosePostprocessTest, LegacyModuleRejectsBatchTensorAndCountsMetric) {
 
     GpuTensor tensor;
     tensor.name = "pose";
-    tensor.shape = {2, static_cast<std::int64_t>(kChannels),
-                    static_cast<std::int64_t>(kAnchors)};
+    tensor.shape = {2, static_cast<std::int64_t>(kChannels), static_cast<std::int64_t>(kAnchors)};
     tensor.dtype = DataType::kFloat32;
     const std::size_t elements = 2u * kChannels * kAnchors;
     tensor.buffer = GpuBuffer::Allocate(elements * sizeof(float), 0, MemoryType::kDevice);
@@ -245,8 +243,7 @@ TEST(GpuPosePostprocessTest, LegacyModuleRejectsBatchTensorAndCountsMetric) {
     EXPECT_THROW(posePost->Process(msg), std::runtime_error);
 
     CounterSnapshot unsupported;
-    ASSERT_TRUE(
-        ctx->GetMetrics().GetCounter("pose_batch_reject.unsupportedBatchTotal", unsupported));
+    ASSERT_TRUE(ctx->GetMetrics().GetCounter("pose_batch_reject.unsupportedBatchTotal", unsupported));
     EXPECT_EQ(1u, unsupported.total);
 
     ASSERT_EQ(ErrorCode::SUCCESS, pipeline->DeInit());
@@ -323,15 +320,20 @@ TEST(GpuPosePostprocessTest, PoseOpDecodesBatchWithPerFrameIdentityAndValues) {
     }
 
     constexpr std::size_t kBatch = 3;
-    std::vector<std::vector<float>> frames(
-        kBatch, std::vector<float>(kChannels * kAnchors, 0.0f));
+    std::vector<std::vector<float>> frames(kBatch, std::vector<float>(kChannels * kAnchors, 0.0f));
     const float expectedScores[kBatch] = {0.90f, 0.80f, 0.70f};
     for (std::size_t b = 0; b < kBatch; ++b) {
         const float shift = 100.0f * static_cast<float>(b);
-        SetAnchor(frames[b], 0,
-                  100.0f + shift, 120.0f + shift, 40.0f - 10.0f * static_cast<float>(b),
-                  60.0f - 10.0f * static_cast<float>(b), expectedScores[b],
-                  100.0f + shift, 125.0f + shift, 0.50f + 0.10f * static_cast<float>(b));
+        SetAnchor(frames[b],
+                  0,
+                  100.0f + shift,
+                  120.0f + shift,
+                  40.0f - 10.0f * static_cast<float>(b),
+                  60.0f - 10.0f * static_cast<float>(b),
+                  expectedScores[b],
+                  100.0f + shift,
+                  125.0f + shift,
+                  0.50f + 0.10f * static_cast<float>(b));
     }
 
     std::vector<float> data;
@@ -342,9 +344,8 @@ TEST(GpuPosePostprocessTest, PoseOpDecodesBatchWithPerFrameIdentityAndValues) {
 
     GpuTensor tensor;
     tensor.name = "pose_batch";
-    tensor.shape = {static_cast<std::int64_t>(kBatch),
-                    static_cast<std::int64_t>(kChannels),
-                    static_cast<std::int64_t>(kAnchors)};
+    tensor.shape = {
+        static_cast<std::int64_t>(kBatch), static_cast<std::int64_t>(kChannels), static_cast<std::int64_t>(kAnchors)};
     tensor.dtype = DataType::kFloat32;
     tensor.buffer = GpuBuffer::Allocate(data.size() * sizeof(float), 0, MemoryType::kDevice);
     ASSERT_NE(nullptr, tensor.buffer);
@@ -441,8 +442,7 @@ bool FileExists(const std::string& path) {
     return file.good();
 }
 
-std::string LocatePoseAsset(const std::vector<const char*>& envNames,
-                            const std::string& relativePath) {
+std::string LocatePoseAsset(const std::vector<const char*>& envNames, const std::string& relativePath) {
     for (const char* envName : envNames) {
         const std::string value = GetEnvString(envName);
         if (!value.empty()) {
@@ -470,8 +470,7 @@ std::vector<unsigned char> ReadBinaryFile(const std::string& path) {
     }
     file.seekg(0, std::ios::beg);
     std::vector<unsigned char> bytes(static_cast<std::size_t>(size));
-    if (!file.read(reinterpret_cast<char*>(bytes.data()),
-                   static_cast<std::streamsize>(size))) {
+    if (!file.read(reinterpret_cast<char*>(bytes.data()), static_cast<std::streamsize>(size))) {
         return std::vector<unsigned char>();
     }
     return bytes;
@@ -485,8 +484,7 @@ std::vector<float> PoseTestImageNchw(const std::vector<unsigned char>& rgb, bool
             const std::size_t pixel = (y * kPoseImageSize + srcX) * 3u;
             const std::size_t offset = y * kPoseImageSize + x;
             for (std::size_t channel = 0; channel < 3; ++channel) {
-                nchw[channel * kPoseImagePlane + offset] =
-                    static_cast<float>(rgb[pixel + channel]) * (1.0f / 255.0f);
+                nchw[channel * kPoseImagePlane + offset] = static_cast<float>(rgb[pixel + channel]) * (1.0f / 255.0f);
             }
         }
     }
@@ -534,12 +532,9 @@ void ValidatePoseEngineIo(const ModelEngine& engine, bool dynamicBatch) {
         // Ultralytics dynamic export also marks H/W and the output anchor
         // dimension dynamic. TensorRT still pins the execution profile to
         // 640x640, which RunPoseInference exercises with concrete shapes.
-        EXPECT_TRUE(inputs[0].shape[2] == static_cast<std::int64_t>(kPoseImageSize) ||
-                    inputs[0].shape[2] == -1);
-        EXPECT_TRUE(inputs[0].shape[3] == static_cast<std::int64_t>(kPoseImageSize) ||
-                    inputs[0].shape[3] == -1);
-        EXPECT_TRUE(outputs[0].shape[2] == static_cast<std::int64_t>(kAnchors) ||
-                    outputs[0].shape[2] == -1);
+        EXPECT_TRUE(inputs[0].shape[2] == static_cast<std::int64_t>(kPoseImageSize) || inputs[0].shape[2] == -1);
+        EXPECT_TRUE(inputs[0].shape[3] == static_cast<std::int64_t>(kPoseImageSize) || inputs[0].shape[3] == -1);
+        EXPECT_TRUE(outputs[0].shape[2] == static_cast<std::int64_t>(kAnchors) || outputs[0].shape[2] == -1);
     } else {
         EXPECT_EQ(1, inputs[0].shape[0]);
         EXPECT_EQ(static_cast<std::int64_t>(kPoseImageSize), inputs[0].shape[2]);
@@ -554,12 +549,9 @@ ErrorCode RunPoseInference(ModelEngine& engine,
                            GpuTensor& output,
                            std::string& error) {
     const std::vector<TensorBindingSpec> specs = engine.GetInputSpecs();
-    if (specs.size() != 1u || specs[0].shape.size() != 4u ||
-        specs[0].shape[1] != 3 ||
-        (specs[0].shape[2] != static_cast<std::int64_t>(kPoseImageSize) &&
-         specs[0].shape[2] != -1) ||
-        (specs[0].shape[3] != static_cast<std::int64_t>(kPoseImageSize) &&
-         specs[0].shape[3] != -1)) {
+    if (specs.size() != 1u || specs[0].shape.size() != 4u || specs[0].shape[1] != 3 ||
+        (specs[0].shape[2] != static_cast<std::int64_t>(kPoseImageSize) && specs[0].shape[2] != -1) ||
+        (specs[0].shape[3] != static_cast<std::int64_t>(kPoseImageSize) && specs[0].shape[3] != -1)) {
         error = "pose engine does not expose a single NCHW 3x640x640 float input";
         return ErrorCode::FAILURE;
     }
@@ -579,18 +571,18 @@ ErrorCode RunPoseInference(ModelEngine& engine,
             error = "pose inference received an invalid host input";
             return ErrorCode::FAILURE;
         }
-        std::copy(frames[b]->begin(), frames[b]->end(),
-                  host.begin() + static_cast<std::ptrdiff_t>(b * kPoseInputElements));
+        std::copy(
+            frames[b]->begin(), frames[b]->end(), host.begin() + static_cast<std::ptrdiff_t>(b * kPoseInputElements));
     }
 
     GpuTensor input;
     input.name = specs[0].name;
-    input.shape = {static_cast<std::int64_t>(batch), 3,
+    input.shape = {static_cast<std::int64_t>(batch),
+                   3,
                    static_cast<std::int64_t>(kPoseImageSize),
                    static_cast<std::int64_t>(kPoseImageSize)};
     input.dtype = DataType::kFloat32;
-    input.buffer =
-        GpuBuffer::Allocate(host.size() * sizeof(float), 0, MemoryType::kDevice);
+    input.buffer = GpuBuffer::Allocate(host.size() * sizeof(float), 0, MemoryType::kDevice);
     if (!input.buffer) {
         error = "failed to allocate pose input buffer";
         return ErrorCode::FAILURE;
@@ -650,9 +642,7 @@ PoseBatchResult DecodePoseBatch(const GpuTensor& output,
     return op.WaitAndComplete(*job).poses;
 }
 
-void ExpectPoseResultIdentity(const PoseResult& result,
-                              const FrameStamp& stamp,
-                              const FrameRef& frameRef) {
+void ExpectPoseResultIdentity(const PoseResult& result, const FrameStamp& stamp, const FrameRef& frameRef) {
     EXPECT_EQ(stamp.key.frameIndex, result.frameId);
     EXPECT_EQ(stamp.key.sourceId, result.streamId);
     EXPECT_EQ(stamp, result.stamp);
@@ -687,15 +677,14 @@ TEST(GpuPosePostprocessTest, DynamicPoseGoldenBatchesMatchB1) {
     if (GpuDevice::GetDeviceCount() == 0) {
         GTEST_SKIP() << "No GPU device available on this host";
     }
-    const std::string enginePath = LocatePoseAsset(
-        {"NF_GPU_TENSORRT_POSE_DYNAMIC_ENGINE"}, "third_party/yolov8n-pose_dynamic.engine");
+    const std::string enginePath =
+        LocatePoseAsset({"NF_GPU_TENSORRT_POSE_DYNAMIC_ENGINE"}, "third_party/yolov8n-pose_dynamic.engine");
     if (enginePath.empty()) {
         GTEST_SKIP() << "No dynamic pose engine available; set "
                         "NF_GPU_TENSORRT_POSE_DYNAMIC_ENGINE or export it to "
                         "third_party/yolov8n-pose_dynamic.engine";
     }
-    const std::string imagePath = LocatePoseAsset(
-        {"NF_GPU_TENSORRT_POSE_TEST_IMAGE"}, "third_party/bus_640x640.rgb");
+    const std::string imagePath = LocatePoseAsset({"NF_GPU_TENSORRT_POSE_TEST_IMAGE"}, "third_party/bus_640x640.rgb");
     if (imagePath.empty()) {
         GTEST_SKIP() << "No pose golden fixture image found; set NF_GPU_TENSORRT_POSE_TEST_IMAGE";
     }
@@ -725,18 +714,14 @@ TEST(GpuPosePostprocessTest, DynamicPoseGoldenBatchesMatchB1) {
         const FrameRef frameRef = MakePoseFrameRef(stamp);
         GpuTensor output;
         std::string error;
-        ASSERT_EQ(ErrorCode::SUCCESS,
-                  RunPoseInference(model, *context, {&frames[i]}, output, error))
-            << error;
+        ASSERT_EQ(ErrorCode::SUCCESS, RunPoseInference(model, *context, {&frames[i]}, output, error)) << error;
         const PoseBatchResult decoded =
-            DecodePoseBatch(output, {stamp}, {frameRef}, context->GetStream(),
-                            context->GetMemoryPool(), postConfig);
+            DecodePoseBatch(output, {stamp}, {frameRef}, context->GetStream(), context->GetMemoryPool(), postConfig);
         ASSERT_EQ(1u, decoded.size());
         ExpectPoseResultIdentity(decoded[0], stamp, frameRef);
         references.push_back(decoded);
     }
-    ASSERT_FALSE(references[0].empty())
-        << "bus fixture should produce high-confidence poses";
+    ASSERT_FALSE(references[0].empty()) << "bus fixture should produce high-confidence poses";
 
     const std::array<std::size_t, 4> batchSizes = {1u, 2u, 8u, 32u};
     for (std::size_t batch : batchSizes) {
@@ -748,27 +733,23 @@ TEST(GpuPosePostprocessTest, DynamicPoseGoldenBatchesMatchB1) {
         frameRefs.reserve(batch);
         for (std::size_t b = 0; b < batch; ++b) {
             batchFrames.push_back(&frames[b % frames.size()]);
-            const FrameStamp stamp =
-                MakePoseStamp(1000 + b, 3000u + static_cast<std::uint32_t>(b));
+            const FrameStamp stamp = MakePoseStamp(1000 + b, 3000u + static_cast<std::uint32_t>(b));
             stamps.push_back(stamp);
             frameRefs.push_back(MakePoseFrameRef(stamp));
         }
 
         GpuTensor output;
         std::string error;
-        ASSERT_EQ(ErrorCode::SUCCESS,
-                  RunPoseInference(model, *context, batchFrames, output, error))
+        ASSERT_EQ(ErrorCode::SUCCESS, RunPoseInference(model, *context, batchFrames, output, error))
             << "batch " << batch << ": " << error;
         const PoseBatchResult decoded =
-            DecodePoseBatch(output, stamps, frameRefs, context->GetStream(),
-                            context->GetMemoryPool(), postConfig);
+            DecodePoseBatch(output, stamps, frameRefs, context->GetStream(), context->GetMemoryPool(), postConfig);
         ASSERT_EQ(batch, decoded.size()) << "batch " << batch;
         for (std::size_t b = 0; b < batch; ++b) {
             SCOPED_TRACE(batch);
             SCOPED_TRACE(b);
             ExpectPoseResultIdentity(decoded[b], stamps[b], frameRefs[b]);
-            ExpectPosesNear(decoded[b].poses, references[b % frames.size()][0].poses,
-                            0.5f, 0.5f, 0.01f);
+            ExpectPosesNear(decoded[b].poses, references[b % frames.size()][0].poses, 0.5f, 0.5f, 0.01f);
         }
     }
 }
@@ -777,22 +758,21 @@ TEST(GpuPosePostprocessTest, DynamicPoseB1MatchesLegacySingleFrameModule) {
     if (GpuDevice::GetDeviceCount() == 0) {
         GTEST_SKIP() << "No GPU device available on this host";
     }
-    const std::string dynamicEnginePath = LocatePoseAsset(
-        {"NF_GPU_TENSORRT_POSE_DYNAMIC_ENGINE"}, "third_party/yolov8n-pose_dynamic.engine");
+    const std::string dynamicEnginePath =
+        LocatePoseAsset({"NF_GPU_TENSORRT_POSE_DYNAMIC_ENGINE"}, "third_party/yolov8n-pose_dynamic.engine");
     if (dynamicEnginePath.empty()) {
         GTEST_SKIP() << "No dynamic pose engine available; set "
                         "NF_GPU_TENSORRT_POSE_DYNAMIC_ENGINE or export it to "
                         "third_party/yolov8n-pose_dynamic.engine";
     }
-    const std::string staticEnginePath = LocatePoseAsset(
-        {"NF_GPU_TENSORRT_POSE_STATIC_ENGINE"}, "third_party/yolov8n-pose.engine");
+    const std::string staticEnginePath =
+        LocatePoseAsset({"NF_GPU_TENSORRT_POSE_STATIC_ENGINE"}, "third_party/yolov8n-pose.engine");
     if (staticEnginePath.empty()) {
         GTEST_SKIP() << "No static pose engine available; set "
                         "NF_GPU_TENSORRT_POSE_STATIC_ENGINE or place it at "
                         "third_party/yolov8n-pose.engine";
     }
-    const std::string imagePath = LocatePoseAsset(
-        {"NF_GPU_TENSORRT_POSE_TEST_IMAGE"}, "third_party/bus_640x640.rgb");
+    const std::string imagePath = LocatePoseAsset({"NF_GPU_TENSORRT_POSE_TEST_IMAGE"}, "third_party/bus_640x640.rgb");
     if (imagePath.empty()) {
         GTEST_SKIP() << "No pose golden fixture image found; set NF_GPU_TENSORRT_POSE_TEST_IMAGE";
     }
@@ -807,8 +787,7 @@ TEST(GpuPosePostprocessTest, DynamicPoseB1MatchesLegacySingleFrameModule) {
     dynamicConfig.modelPath = dynamicEnginePath;
     dynamicConfig.deviceId = 0;
     dynamicConfig.maxBatchSize = 32;
-    ASSERT_EQ(ErrorCode::SUCCESS, dynamicModel.Load(dynamicConfig))
-        << dynamicModel.GetLastError();
+    ASSERT_EQ(ErrorCode::SUCCESS, dynamicModel.Load(dynamicConfig)) << dynamicModel.GetLastError();
     ValidatePoseEngineIo(dynamicModel, true);
     std::unique_ptr<InferContext> dynamicContext = dynamicModel.CreateContext();
     ASSERT_NE(nullptr, dynamicContext) << dynamicModel.GetLastError();
@@ -819,8 +798,7 @@ TEST(GpuPosePostprocessTest, DynamicPoseB1MatchesLegacySingleFrameModule) {
     staticConfig.modelPath = staticEnginePath;
     staticConfig.deviceId = 0;
     staticConfig.maxBatchSize = 1;
-    ASSERT_EQ(ErrorCode::SUCCESS, staticModel.Load(staticConfig))
-        << staticModel.GetLastError();
+    ASSERT_EQ(ErrorCode::SUCCESS, staticModel.Load(staticConfig)) << staticModel.GetLastError();
     ValidatePoseEngineIo(staticModel, false);
     std::unique_ptr<InferContext> staticContext = staticModel.CreateContext();
     ASSERT_NE(nullptr, staticContext) << staticModel.GetLastError();
@@ -830,37 +808,35 @@ TEST(GpuPosePostprocessTest, DynamicPoseB1MatchesLegacySingleFrameModule) {
 
     GpuTensor dynamicOutput;
     std::string error;
-    ASSERT_EQ(ErrorCode::SUCCESS,
-              RunPoseInference(dynamicModel, *dynamicContext, {&frame}, dynamicOutput, error))
+    ASSERT_EQ(ErrorCode::SUCCESS, RunPoseInference(dynamicModel, *dynamicContext, {&frame}, dynamicOutput, error))
         << error;
-    const PoseBatchResult dynamicDecoded =
-        DecodePoseBatch(dynamicOutput, {stamp}, {frameRef}, dynamicContext->GetStream(),
-                        dynamicContext->GetMemoryPool(), PoseGoldenConfig());
+    const PoseBatchResult dynamicDecoded = DecodePoseBatch(dynamicOutput,
+                                                           {stamp},
+                                                           {frameRef},
+                                                           dynamicContext->GetStream(),
+                                                           dynamicContext->GetMemoryPool(),
+                                                           PoseGoldenConfig());
     ASSERT_EQ(1u, dynamicDecoded.size());
     ExpectPoseResultIdentity(dynamicDecoded[0], stamp, frameRef);
-    ASSERT_FALSE(dynamicDecoded[0].poses.empty())
-        << "bus fixture should produce high-confidence poses";
+    ASSERT_FALSE(dynamicDecoded[0].poses.empty()) << "bus fixture should produce high-confidence poses";
 
     GpuTensor staticOutput;
-    ASSERT_EQ(ErrorCode::SUCCESS,
-              RunPoseInference(staticModel, *staticContext, {&frame}, staticOutput, error))
+    ASSERT_EQ(ErrorCode::SUCCESS, RunPoseInference(staticModel, *staticContext, {&frame}, staticOutput, error))
         << error;
     staticOutput.frameId = stamp.key.frameIndex;
     staticOutput.streamId = stamp.key.sourceId;
     staticOutput.stamp = stamp;
     staticOutput.frameRef = frameRef;
-    const FramePoses legacy =
-        RunPosePostprocessFromTensor(staticOutput, 0.5f, 0.45f, 100);
+    const FramePoses legacy = RunPosePostprocessFromTensor(staticOutput, 0.5f, 0.45f, 100);
     EXPECT_EQ(stamp.key.frameIndex, legacy.frameId);
     EXPECT_EQ(stamp.key.sourceId, legacy.streamId);
     EXPECT_EQ(stamp, legacy.stamp);
     EXPECT_EQ(frameRef.get(), legacy.frameRef.get());
-    ASSERT_FALSE(legacy.poses.empty())
-        << "bus fixture should produce high-confidence poses";
+    ASSERT_FALSE(legacy.poses.empty()) << "bus fixture should produce high-confidence poses";
 
     ExpectPosesNear(dynamicDecoded[0].poses, legacy.poses, 1.0f, 1.0f, 0.02f);
 }
 
 #endif
 
-} // namespace
+}  // namespace

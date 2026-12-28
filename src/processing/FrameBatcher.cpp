@@ -9,11 +9,10 @@ namespace gpu {
 namespace {
 
 bool IsValidOverflowPolicy(FrameBatcherOverflowPolicy policy) {
-    return policy == FrameBatcherOverflowPolicy::kDropOldest ||
-           policy == FrameBatcherOverflowPolicy::kBlock;
+    return policy == FrameBatcherOverflowPolicy::kDropOldest || policy == FrameBatcherOverflowPolicy::kBlock;
 }
 
-} // namespace
+}  // namespace
 
 FrameBatcher::FrameBatcher(const FrameBatcherConfig& config) {
     // A failed Configure() leaves the members at their documented defaults
@@ -29,9 +28,8 @@ ErrorCode FrameBatcher::Configure(const FrameBatcherConfig& config) {
         return ErrorCode::FAILURE;
     }
 
-    const std::size_t capacity = config.maxBufferedFramesPerCamera == 0
-                                     ? config.maxBatchSize
-                                     : config.maxBufferedFramesPerCamera;
+    const std::size_t capacity =
+        config.maxBufferedFramesPerCamera == 0 ? config.maxBatchSize : config.maxBufferedFramesPerCamera;
 
     // Reconfiguration never evicts frames: keep Block's no-drop guarantee and
     // avoid unaccounted drops in DropOldest. Leaving state untouched on failure
@@ -49,8 +47,7 @@ ErrorCode FrameBatcher::Configure(const FrameBatcherConfig& config) {
 
 FrameBatchPushResult FrameBatcher::Push(std::uint32_t cameraId, GpuFrame frame) {
     auto it = m_cameraQueues.find(cameraId);
-    const bool atCapacity = it != m_cameraQueues.end() &&
-                            it->second.size() >= m_perCameraCapacity;
+    const bool atCapacity = it != m_cameraQueues.end() && it->second.size() >= m_perCameraCapacity;
 
     if (atCapacity && m_config.overflowPolicy == FrameBatcherOverflowPolicy::kBlock) {
         // Only the rejection counter changes; buffered frames, per-camera
@@ -153,5 +150,5 @@ FrameBatcherStats FrameBatcher::GetStats() const {
     return stats;
 }
 
-} // namespace gpu
-} // namespace nexusflow
+}  // namespace gpu
+}  // namespace nexusflow

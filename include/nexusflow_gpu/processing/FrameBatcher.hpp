@@ -1,8 +1,9 @@
 #ifndef NEXUSFLOW_GPU_PROCESSING_FRAME_BATCHER_HPP
 #define NEXUSFLOW_GPU_PROCESSING_FRAME_BATCHER_HPP
 
-#include <nexusflow/ErrorCode.hpp>
 #include <nexusflow_gpu/payload/GpuPayload.hpp>
+
+#include <nexusflow/ErrorCode.hpp>
 
 #include <cstddef>
 #include <cstdint>
@@ -188,7 +189,7 @@ private:
     std::uint64_t m_rejectedFullTotal = 0;
 };
 
-} // namespace gpu
-} // namespace nexusflow
+}  // namespace gpu
+}  // namespace nexusflow
 
-#endif // NEXUSFLOW_GPU_PROCESSING_FRAME_BATCHER_HPP
+#endif  // NEXUSFLOW_GPU_PROCESSING_FRAME_BATCHER_HPP

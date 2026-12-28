@@ -47,7 +47,7 @@ bool ClearRectZeroBgr24(GpuBuffer& dstCanvas,
                         int dstHeight,
                         GpuStream& stream);
 
-} // namespace gpu
-} // namespace nexusflow
+}  // namespace gpu
+}  // namespace nexusflow
 
-#endif // NEXUSFLOW_GPU_CORE_GPU_IMAGE_OPS_HPP
+#endif  // NEXUSFLOW_GPU_CORE_GPU_IMAGE_OPS_HPP

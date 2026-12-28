@@ -1,6 +1,5 @@
-#include <nexusflow_gpu/ops/PreprocessOp.hpp>
-
 #include <nexusflow_gpu/core/GpuDevice.hpp>
+#include <nexusflow_gpu/ops/PreprocessOp.hpp>
 
 #include <algorithm>
 #include <cmath>
@@ -12,8 +11,9 @@
 #include <vector>
 
 #if NF_GPU_HAS_CUDA
-#include <cuda_runtime.h>
 #include "../cuda/GpuKernels.hpp"
+
+#include <cuda_runtime.h>
 #endif
 
 namespace nexusflow {
@@ -56,13 +56,14 @@ SourceGeometry ValidateFrame(const GpuFrame& frame) {
     if (geometry.channels == 0) {
         throw std::runtime_error("PreprocessOp: unsupported pixel format");
     }
-    const std::size_t minRowBytes =
-        CheckedMultiply(static_cast<std::size_t>(frame.width), static_cast<std::size_t>(geometry.channels), "row width");
+    const std::size_t minRowBytes = CheckedMultiply(
+        static_cast<std::size_t>(frame.width), static_cast<std::size_t>(geometry.channels), "row width");
     geometry.rowStride = frame.pitch > 0 ? static_cast<std::size_t>(frame.pitch) : minRowBytes;
     if (geometry.rowStride < minRowBytes) {
         throw std::runtime_error("PreprocessOp: GpuFrame pitch smaller than row width");
     }
-    geometry.requiredBytes = CheckedMultiply(geometry.rowStride, static_cast<std::size_t>(frame.height), "source bytes");
+    geometry.requiredBytes =
+        CheckedMultiply(geometry.rowStride, static_cast<std::size_t>(frame.height), "source bytes");
     if (frame.buffer->SizeBytes() < geometry.requiredBytes) {
         throw std::runtime_error("PreprocessOp: GpuFrame buffer smaller than geometry");
     }
@@ -90,8 +91,7 @@ void ConvertFrameHost(const SourceGeometry& geometry,
         if (sy >= roiY + roiHeight) {
             sy = roiY + roiHeight - 1;
         }
-        const std::uint8_t* srcRow =
-            hostSrc + static_cast<std::size_t>(sy) * geometry.rowStride;
+        const std::uint8_t* srcRow = hostSrc + static_cast<std::size_t>(sy) * geometry.rowStride;
         for (int dx = 0; dx < config.targetWidth; ++dx) {
             int sx = roiX + (dx * roiWidth) / config.targetWidth;
             if (sx >= roiX + roiWidth) {
@@ -102,46 +102,39 @@ void ConvertFrameHost(const SourceGeometry& geometry,
             const float c0 = static_cast<float>(swapChannels ? px[2] : px[0]);
             const float c1 = static_cast<float>(px[1]);
             const float c2 = static_cast<float>(swapChannels ? px[0] : px[2]);
-            const std::size_t dstIdx =
-                static_cast<std::size_t>(dy) * static_cast<std::size_t>(config.targetWidth) +
-                static_cast<std::size_t>(dx);
-            dstFrame[0u * planeSize + dstIdx] =
-                (c0 * config.scale - config.mean[0]) / config.std[0];
-            dstFrame[1u * planeSize + dstIdx] =
-                (c1 * config.scale - config.mean[1]) / config.std[1];
-            dstFrame[2u * planeSize + dstIdx] =
-                (c2 * config.scale - config.mean[2]) / config.std[2];
+            const std::size_t dstIdx = static_cast<std::size_t>(dy) * static_cast<std::size_t>(config.targetWidth) +
+                                       static_cast<std::size_t>(dx);
+            dstFrame[0u * planeSize + dstIdx] = (c0 * config.scale - config.mean[0]) / config.std[0];
+            dstFrame[1u * planeSize + dstIdx] = (c1 * config.scale - config.mean[1]) / config.std[1];
+            dstFrame[2u * planeSize + dstIdx] = (c2 * config.scale - config.mean[2]) / config.std[2];
         }
     }
 }
 
-} // namespace
+}  // namespace
 
 PreprocessOp::PreprocessOp(PreprocessConfig config) {
     Configure(config);
 }
 
 ErrorCode PreprocessOp::Configure(const PreprocessConfig& config) {
-    if (config.targetWidth <= 0 || config.targetHeight <= 0 || config.std[0] == 0.0f ||
-        config.std[1] == 0.0f || config.std[2] == 0.0f) {
+    if (config.targetWidth <= 0 || config.targetHeight <= 0 || config.std[0] == 0.0f || config.std[1] == 0.0f ||
+        config.std[2] == 0.0f) {
         return ErrorCode::FAILURE;
     }
     m_config = config;
     return ErrorCode::SUCCESS;
 }
 
-PreprocessOutput PreprocessOp::RunSingle(const GpuFrame& frame,
-                                         GpuMemoryPool& outputPool,
-                                         GpuStream& stream) const {
+PreprocessOutput PreprocessOp::RunSingle(const GpuFrame& frame, GpuMemoryPool& outputPool, GpuStream& stream) const {
     const SourceGeometry geometry = ValidateFrame(frame);
     ScopedDeviceGuard deviceGuard(stream.DeviceId());
     if (!deviceGuard.IsValid()) {
-        throw std::runtime_error("PreprocessOp: failed to bind GPU device " +
-                                 std::to_string(stream.DeviceId()));
+        throw std::runtime_error("PreprocessOp: failed to bind GPU device " + std::to_string(stream.DeviceId()));
     }
-    const std::size_t planeSize =
-        CheckedMultiply(static_cast<std::size_t>(m_config.targetWidth),
-                        static_cast<std::size_t>(m_config.targetHeight), "output plane");
+    const std::size_t planeSize = CheckedMultiply(static_cast<std::size_t>(m_config.targetWidth),
+                                                  static_cast<std::size_t>(m_config.targetHeight),
+                                                  "output plane");
     const std::size_t outFloats = CheckedMultiply(3u, planeSize, "output elements");
     const std::size_t outBytes = CheckedMultiply(outFloats, sizeof(float), "output bytes");
 
@@ -159,20 +152,19 @@ PreprocessOutput PreprocessOp::RunSingle(const GpuFrame& frame,
 #if NF_GPU_HAS_CUDA
     if (frame.buffer->Type() == MemoryType::kDevice && outBuf->Type() == MemoryType::kDevice) {
         const float invStd[3] = {1.0f / m_config.std[0], 1.0f / m_config.std[1], 1.0f / m_config.std[2]};
-        const cudaError_t err = cuda::LaunchPreprocess(
-            static_cast<const std::uint8_t*>(frame.buffer->Data()),
-            frame.width,
-            frame.height,
-            geometry.rowStride,
-            geometry.channels,
-            swapChannels,
-            static_cast<float*>(outBuf->Data()),
-            m_config.targetWidth,
-            m_config.targetHeight,
-            m_config.scale,
-            m_config.mean.data(),
-            invStd,
-            static_cast<cudaStream_t>(stream.NativeHandle()));
+        const cudaError_t err = cuda::LaunchPreprocess(static_cast<const std::uint8_t*>(frame.buffer->Data()),
+                                                       frame.width,
+                                                       frame.height,
+                                                       geometry.rowStride,
+                                                       geometry.channels,
+                                                       swapChannels,
+                                                       static_cast<float*>(outBuf->Data()),
+                                                       m_config.targetWidth,
+                                                       m_config.targetHeight,
+                                                       m_config.scale,
+                                                       m_config.mean.data(),
+                                                       invStd,
+                                                       static_cast<cudaStream_t>(stream.NativeHandle()));
         if (err != cudaSuccess) {
             throw std::runtime_error(std::string("PreprocessOp: CUDA preprocess kernel failed: ") +
                                      cudaGetErrorString(err));
@@ -207,12 +199,9 @@ PreprocessOutput PreprocessOp::RunSingle(const GpuFrame& frame,
                 const std::size_t dstIdx =
                     static_cast<std::size_t>(dy) * static_cast<std::size_t>(m_config.targetWidth) +
                     static_cast<std::size_t>(dx);
-                hostDst[0u * planeSize + dstIdx] =
-                    (c0 * m_config.scale - m_config.mean[0]) / m_config.std[0];
-                hostDst[1u * planeSize + dstIdx] =
-                    (c1 * m_config.scale - m_config.mean[1]) / m_config.std[1];
-                hostDst[2u * planeSize + dstIdx] =
-                    (c2 * m_config.scale - m_config.mean[2]) / m_config.std[2];
+                hostDst[0u * planeSize + dstIdx] = (c0 * m_config.scale - m_config.mean[0]) / m_config.std[0];
+                hostDst[1u * planeSize + dstIdx] = (c1 * m_config.scale - m_config.mean[1]) / m_config.std[1];
+                hostDst[2u * planeSize + dstIdx] = (c2 * m_config.scale - m_config.mean[2]) / m_config.std[2];
             }
         }
 
@@ -245,9 +234,8 @@ PreprocessOutput PreprocessOp::RunSingle(const GpuFrame& frame,
     return output;
 }
 
-PreprocessOutput PreprocessOp::RunBatchDirect(const std::vector<GpuFrame>& frames,
-                                               GpuMemoryPool& outputPool,
-                                               GpuStream& stream) const {
+PreprocessOutput
+PreprocessOp::RunBatchDirect(const std::vector<GpuFrame>& frames, GpuMemoryPool& outputPool, GpuStream& stream) const {
     if (frames.empty()) {
         throw std::runtime_error("PreprocessOp: RunBatchDirect requires at least one frame");
     }
@@ -260,14 +248,13 @@ PreprocessOutput PreprocessOp::RunBatchDirect(const std::vector<GpuFrame>& frame
 
     ScopedDeviceGuard deviceGuard(stream.DeviceId());
     if (!deviceGuard.IsValid()) {
-        throw std::runtime_error("PreprocessOp: failed to bind GPU device " +
-                                 std::to_string(stream.DeviceId()));
+        throw std::runtime_error("PreprocessOp: failed to bind GPU device " + std::to_string(stream.DeviceId()));
     }
 
     const std::size_t batchSize = frames.size();
-    const std::size_t planeSize =
-        CheckedMultiply(static_cast<std::size_t>(m_config.targetWidth),
-                        static_cast<std::size_t>(m_config.targetHeight), "output plane");
+    const std::size_t planeSize = CheckedMultiply(static_cast<std::size_t>(m_config.targetWidth),
+                                                  static_cast<std::size_t>(m_config.targetHeight),
+                                                  "output plane");
     const std::size_t floatsPerFrame = CheckedMultiply(3u, planeSize, "per-frame output elements");
     const std::size_t outFloats = CheckedMultiply(batchSize, floatsPerFrame, "batch output elements");
     const std::size_t outBytes = CheckedMultiply(outFloats, sizeof(float), "batch output bytes");
@@ -293,23 +280,21 @@ PreprocessOutput PreprocessOp::RunBatchDirect(const std::vector<GpuFrame>& frame
         auto* dstBase = static_cast<float*>(outBuf->Data());
         for (std::size_t b = 0; b < batchSize; ++b) {
             const GpuFrame& frame = frames[b];
-            const bool implicitBgr =
-                (frame.format == PixelFormat::kBGR8 || frame.format == PixelFormat::kBGRA8);
+            const bool implicitBgr = (frame.format == PixelFormat::kBGR8 || frame.format == PixelFormat::kBGRA8);
             const bool swapChannels = (m_config.swapRB != implicitBgr);
-            const cudaError_t err = cuda::LaunchPreprocess(
-                static_cast<const std::uint8_t*>(frame.buffer->Data()),
-                frame.width,
-                frame.height,
-                geometries[b].rowStride,
-                geometries[b].channels,
-                swapChannels,
-                dstBase + b * floatsPerFrame,
-                m_config.targetWidth,
-                m_config.targetHeight,
-                m_config.scale,
-                m_config.mean.data(),
-                invStd,
-                static_cast<cudaStream_t>(stream.NativeHandle()));
+            const cudaError_t err = cuda::LaunchPreprocess(static_cast<const std::uint8_t*>(frame.buffer->Data()),
+                                                           frame.width,
+                                                           frame.height,
+                                                           geometries[b].rowStride,
+                                                           geometries[b].channels,
+                                                           swapChannels,
+                                                           dstBase + b * floatsPerFrame,
+                                                           m_config.targetWidth,
+                                                           m_config.targetHeight,
+                                                           m_config.scale,
+                                                           m_config.mean.data(),
+                                                           invStd,
+                                                           static_cast<cudaStream_t>(stream.NativeHandle()));
             if (err != cudaSuccess) {
                 throw std::runtime_error(std::string("PreprocessOp: CUDA batch preprocess kernel failed: ") +
                                          cudaGetErrorString(err));
@@ -341,21 +326,12 @@ PreprocessOutput PreprocessOp::RunBatchDirect(const std::vector<GpuFrame>& frame
             const GpuFrame& frame = frames[b];
             const SourceGeometry& geometry = geometries[b];
             const auto& hostSrc = hostSrcs[b];
-            const bool implicitBgr =
-                (frame.format == PixelFormat::kBGR8 || frame.format == PixelFormat::kBGRA8);
+            const bool implicitBgr = (frame.format == PixelFormat::kBGR8 || frame.format == PixelFormat::kBGRA8);
             const bool swapChannels = (m_config.swapRB != implicitBgr);
             float* dstFrame = hostDst.data() + b * floatsPerFrame;
 
-            ConvertFrameHost(geometry,
-                             m_config,
-                             0,
-                             0,
-                             frame.width,
-                             frame.height,
-                             hostSrc.data(),
-                             dstFrame,
-                             planeSize,
-                             swapChannels);
+            ConvertFrameHost(
+                geometry, m_config, 0, 0, frame.width, frame.height, hostSrc.data(), dstFrame, planeSize, swapChannels);
         }
 
         if (!outBuf->CopyFromHost(hostDst.data(), outBytes, &stream) || !stream.Synchronize()) {
@@ -392,9 +368,9 @@ PreprocessOutput PreprocessOp::RunBatchDirect(const std::vector<GpuFrame>& frame
 }
 
 PreprocessOutput PreprocessOp::RunRoiBatch(const std::vector<GpuFrame>& frames,
-                                            const std::vector<RoiCrop>& crops,
-                                            GpuMemoryPool& outputPool,
-                                            GpuStream& stream) const {
+                                           const std::vector<RoiCrop>& crops,
+                                           GpuMemoryPool& outputPool,
+                                           GpuStream& stream) const {
     if (crops.empty()) {
         return PreprocessOutput();
     }
@@ -422,14 +398,13 @@ PreprocessOutput PreprocessOp::RunRoiBatch(const std::vector<GpuFrame>& frames,
 
     ScopedDeviceGuard deviceGuard(stream.DeviceId());
     if (!deviceGuard.IsValid()) {
-        throw std::runtime_error("PreprocessOp: failed to bind GPU device " +
-                                 std::to_string(stream.DeviceId()));
+        throw std::runtime_error("PreprocessOp: failed to bind GPU device " + std::to_string(stream.DeviceId()));
     }
 
     const std::size_t roiCount = crops.size();
-    const std::size_t planeSize =
-        CheckedMultiply(static_cast<std::size_t>(m_config.targetWidth),
-                        static_cast<std::size_t>(m_config.targetHeight), "ROI output plane");
+    const std::size_t planeSize = CheckedMultiply(static_cast<std::size_t>(m_config.targetWidth),
+                                                  static_cast<std::size_t>(m_config.targetHeight),
+                                                  "ROI output plane");
     const std::size_t floatsPerRoi = CheckedMultiply(3u, planeSize, "per-ROI output elements");
     const std::size_t outFloats = CheckedMultiply(roiCount, floatsPerRoi, "ROI batch output elements");
     const std::size_t outBytes = CheckedMultiply(outFloats, sizeof(float), "ROI batch output bytes");
@@ -459,27 +434,25 @@ PreprocessOutput PreprocessOp::RunRoiBatch(const std::vector<GpuFrame>& frames,
             const RoiCrop& crop = crops[r];
             const GpuFrame& frame = frames[crop.frameIndex];
             const SourceGeometry& geometry = geometries[crop.frameIndex];
-            const bool implicitBgr =
-                (frame.format == PixelFormat::kBGR8 || frame.format == PixelFormat::kBGRA8);
+            const bool implicitBgr = (frame.format == PixelFormat::kBGR8 || frame.format == PixelFormat::kBGRA8);
             const bool swapChannels = (m_config.swapRB != implicitBgr);
-            const cudaError_t err = cuda::LaunchPreprocessRoi(
-                static_cast<const std::uint8_t*>(frame.buffer->Data()),
-                frame.width,
-                frame.height,
-                geometry.rowStride,
-                geometry.channels,
-                swapChannels,
-                dstBase + r * floatsPerRoi,
-                m_config.targetWidth,
-                m_config.targetHeight,
-                crop.x,
-                crop.y,
-                crop.width,
-                crop.height,
-                m_config.scale,
-                m_config.mean.data(),
-                invStd,
-                static_cast<cudaStream_t>(stream.NativeHandle()));
+            const cudaError_t err = cuda::LaunchPreprocessRoi(static_cast<const std::uint8_t*>(frame.buffer->Data()),
+                                                              frame.width,
+                                                              frame.height,
+                                                              geometry.rowStride,
+                                                              geometry.channels,
+                                                              swapChannels,
+                                                              dstBase + r * floatsPerRoi,
+                                                              m_config.targetWidth,
+                                                              m_config.targetHeight,
+                                                              crop.x,
+                                                              crop.y,
+                                                              crop.width,
+                                                              crop.height,
+                                                              m_config.scale,
+                                                              m_config.mean.data(),
+                                                              invStd,
+                                                              static_cast<cudaStream_t>(stream.NativeHandle()));
             if (err != cudaSuccess) {
                 throw std::runtime_error(std::string("PreprocessOp: CUDA ROI preprocess kernel failed: ") +
                                          cudaGetErrorString(err));
@@ -511,8 +484,7 @@ PreprocessOutput PreprocessOp::RunRoiBatch(const std::vector<GpuFrame>& frames,
             const RoiCrop& crop = crops[r];
             const GpuFrame& frame = frames[crop.frameIndex];
             const SourceGeometry& geometry = geometries[crop.frameIndex];
-            const bool implicitBgr =
-                (frame.format == PixelFormat::kBGR8 || frame.format == PixelFormat::kBGRA8);
+            const bool implicitBgr = (frame.format == PixelFormat::kBGR8 || frame.format == PixelFormat::kBGRA8);
             const bool swapChannels = (m_config.swapRB != implicitBgr);
             ConvertFrameHost(geometry,
                              m_config,
@@ -563,5 +535,5 @@ PreprocessOutput PreprocessOp::RunRoiBatch(const std::vector<GpuFrame>& frames,
     return output;
 }
 
-} // namespace gpu
-} // namespace nexusflow
+}  // namespace gpu
+}  // namespace nexusflow

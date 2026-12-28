@@ -68,9 +68,7 @@ public:
     void SetFocusedRoute(int routeId);
     void ClearFocus();
 
-    std::uint64_t GetTotalRenderedFrames() const {
-        return m_totalRenderedFrames.load(std::memory_order_relaxed);
-    }
+    std::uint64_t GetTotalRenderedFrames() const { return m_totalRenderedFrames.load(std::memory_order_relaxed); }
 
 protected:
     ErrorCode OnGpuInit() override;
@@ -94,12 +92,9 @@ private:
 
     static std::uint64_t PackViewState(int page, int focusedRoute) {
         return (static_cast<std::uint64_t>(static_cast<std::uint32_t>(page)) << 32) |
-               static_cast<std::uint64_t>(
-                   static_cast<std::uint32_t>(static_cast<std::int32_t>(focusedRoute)));
+               static_cast<std::uint64_t>(static_cast<std::uint32_t>(static_cast<std::int32_t>(focusedRoute)));
     }
-    static int UnpackPage(std::uint64_t packed) {
-        return static_cast<int>(static_cast<std::int32_t>(packed >> 32));
-    }
+    static int UnpackPage(std::uint64_t packed) { return static_cast<int>(static_cast<std::int32_t>(packed >> 32)); }
     static int UnpackFocusedRoute(std::uint64_t packed) {
         return static_cast<int>(static_cast<std::int32_t>(packed & 0xFFFFFFFFu));
     }
@@ -108,10 +103,9 @@ private:
     void ClearVisibleSlotOnCanvas(std::size_t slotIdx, GpuStream& stream);
     std::size_t AllocateOrResetSlot(std::uint32_t routeId, std::uint64_t routeEpoch, GpuStream& stream);
     void HandleRouteControl(const GpuRouteControlSignal& ctrl, GpuStream& stream);
-    void RenderBatch(
-        const DetectionBatch& batch,
-        GpuStream& stream,
-        const std::vector<std::vector<DetectionAttr>>* cascadeGroups = nullptr);
+    void RenderBatch(const DetectionBatch& batch,
+                     GpuStream& stream,
+                     const std::vector<std::vector<DetectionAttr>>* cascadeGroups = nullptr);
 
     std::size_t m_routeCount = 1;
     bool m_dynamicMode = false;
@@ -149,7 +143,7 @@ private:
     std::string m_metricImplicitRouteEpochAdvanceTotal;
 };
 
-} // namespace gpu
-} // namespace nexusflow
+}  // namespace gpu
+}  // namespace nexusflow
 
-#endif // NEXUSFLOW_GPU_MODULES_GPU_TILING_OSD_MODULE_HPP
+#endif  // NEXUSFLOW_GPU_MODULES_GPU_TILING_OSD_MODULE_HPP

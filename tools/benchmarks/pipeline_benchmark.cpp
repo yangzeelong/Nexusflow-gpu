@@ -14,18 +14,6 @@
 // (routeCount == 0) so B can exceed the number of input routes; fused batches
 // per camera inside GpuModelInferModule. See tools/benchmarks/README.md.
 
-#include "pipeline_benchmark_support.hpp"
-
-#include <nexusflow/Config.hpp>
-#include <nexusflow/Logging.hpp>
-#include <nexusflow/Metrics.hpp>
-#include <nexusflow/Message.hpp>
-#include <nexusflow/Module.hpp>
-#include <nexusflow/Pipeline.hpp>
-#include <nexusflow/PipelineBuilder.hpp>
-#include <nexusflow/PipelineContext.hpp>
-#include <nexusflow/Stats.hpp>
-
 #include <nexusflow_gpu/GpuExtension.hpp>
 #include <nexusflow_gpu/core/GpuBuffer.hpp>
 #include <nexusflow_gpu/core/GpuDevice.hpp>
@@ -37,6 +25,18 @@
 #include <nexusflow_gpu/modules/GpuPreprocessModule.hpp>
 #include <nexusflow_gpu/ops/PostprocessTypes.hpp>
 #include <nexusflow_gpu/payload/GpuPayload.hpp>
+
+#include "pipeline_benchmark_support.hpp"
+
+#include <nexusflow/Config.hpp>
+#include <nexusflow/Logging.hpp>
+#include <nexusflow/Message.hpp>
+#include <nexusflow/Metrics.hpp>
+#include <nexusflow/Module.hpp>
+#include <nexusflow/Pipeline.hpp>
+#include <nexusflow/PipelineBuilder.hpp>
+#include <nexusflow/PipelineContext.hpp>
+#include <nexusflow/Stats.hpp>
 
 #include <algorithm>
 #include <cerrno>
@@ -88,8 +88,7 @@ static const std::size_t kProgressCheckEvery = 32;
 // Small formatting helpers
 // ---------------------------------------------------------------------------
 template <typename T>
-static typename std::enable_if<std::is_integral<T>::value && !std::is_same<T, bool>::value,
-                               std::string>::type
+static typename std::enable_if<std::is_integral<T>::value && !std::is_same<T, bool>::value, std::string>::type
 Integer(T value) {
     std::ostringstream os;
     os << value;
@@ -102,11 +101,12 @@ static std::string Real(double value) {
     return os.str();
 }
 
-static std::string BoolText(bool value) { return value ? "true" : "false"; }
+static std::string BoolText(bool value) {
+    return value ? "true" : "false";
+}
 
 static bool EndsWith(const std::string& text, const std::string& suffix) {
-    return text.size() >= suffix.size() &&
-           text.compare(text.size() - suffix.size(), suffix.size(), suffix) == 0;
+    return text.size() >= suffix.size() && text.compare(text.size() - suffix.size(), suffix.size(), suffix) == 0;
 }
 
 static std::string LocalTimestamp() {
@@ -183,13 +183,20 @@ private:
 
 static const char* FrameworkLevelName(nexusflow::log::Level level) {
     switch (level) {
-        case nexusflow::log::Level::TRACE: return "TRACE";
-        case nexusflow::log::Level::DEBUG: return "DEBUG";
-        case nexusflow::log::Level::INFO: return "INFO";
-        case nexusflow::log::Level::WARN: return "WARN";
-        case nexusflow::log::Level::ERR: return "ERR";
-        case nexusflow::log::Level::CRITICAL: return "CRITICAL";
-        case nexusflow::log::Level::OFF: return "OFF";
+        case nexusflow::log::Level::TRACE:
+            return "TRACE";
+        case nexusflow::log::Level::DEBUG:
+            return "DEBUG";
+        case nexusflow::log::Level::INFO:
+            return "INFO";
+        case nexusflow::log::Level::WARN:
+            return "WARN";
+        case nexusflow::log::Level::ERR:
+            return "ERR";
+        case nexusflow::log::Level::CRITICAL:
+            return "CRITICAL";
+        case nexusflow::log::Level::OFF:
+            return "OFF";
     }
     return "LOG";
 }
@@ -244,8 +251,8 @@ static bool EnsureDirectory(const std::string& path, std::string& error) {
         return true;
     }
     std::string normalized = path;
-    while (normalized.size() > 1 && (normalized[normalized.size() - 1] == '/' ||
-                                     normalized[normalized.size() - 1] == '\\')) {
+    while (normalized.size() > 1 &&
+           (normalized[normalized.size() - 1] == '/' || normalized[normalized.size() - 1] == '\\')) {
         normalized.erase(normalized.size() - 1);
     }
     if (PathIsDirectory(normalized)) {
@@ -346,32 +353,44 @@ static std::string ShapeToString(const std::vector<std::int64_t>& shape) {
 
 static std::string DataTypeName(DataType dtype) {
     switch (dtype) {
-        case DataType::kUnknown: return "unknown";
-        case DataType::kUInt8: return "uint8";
-        case DataType::kInt8: return "int8";
-        case DataType::kInt32: return "int32";
-        case DataType::kFloat16: return "float16";
-        case DataType::kFloat32: return "float32";
+        case DataType::kUnknown:
+            return "unknown";
+        case DataType::kUInt8:
+            return "uint8";
+        case DataType::kInt8:
+            return "int8";
+        case DataType::kInt32:
+            return "int32";
+        case DataType::kFloat16:
+            return "float16";
+        case DataType::kFloat32:
+            return "float32";
     }
     return "unrecognized";
 }
 
 static std::string SpecToString(const TensorBindingSpec& spec) {
     std::ostringstream os;
-    os << "name=" << spec.name << " dtype=" << DataTypeName(spec.dtype)
-       << " shape=" << ShapeToString(spec.shape);
+    os << "name=" << spec.name << " dtype=" << DataTypeName(spec.dtype) << " shape=" << ShapeToString(spec.shape);
     return os.str();
 }
 
 static const char* PushResultName(PushResult result) {
     switch (result) {
-        case PushResult::kOk: return "kOk";
-        case PushResult::kNotRunning: return "kNotRunning";
-        case PushResult::kUnknownModule: return "kUnknownModule";
-        case PushResult::kNotSource: return "kNotSource";
-        case PushResult::kNotPassiveSource: return "kNotPassiveSource";
-        case PushResult::kQueueFull: return "kQueueFull";
-        case PushResult::kClosed: return "kClosed";
+        case PushResult::kOk:
+            return "kOk";
+        case PushResult::kNotRunning:
+            return "kNotRunning";
+        case PushResult::kUnknownModule:
+            return "kUnknownModule";
+        case PushResult::kNotSource:
+            return "kNotSource";
+        case PushResult::kNotPassiveSource:
+            return "kNotPassiveSource";
+        case PushResult::kQueueFull:
+            return "kQueueFull";
+        case PushResult::kClosed:
+            return "kClosed";
     }
     return "unrecognized";
 }
@@ -401,19 +420,19 @@ static bool ProbeEngine(const AbOptions& options, RawLog& log, EngineInfo& info,
     const ErrorCode loadCode = engine.Load(config);
     if (loadCode != ErrorCode::SUCCESS) {
         const std::string detail = engine.GetLastError();
-        error = "TensorRT engine load failed for '" + options.engine + "': " +
-                std::string(ToString(loadCode)) + (detail.empty() ? "" : " (" + detail + ")");
+        error = "TensorRT engine load failed for '" + options.engine + "': " + std::string(ToString(loadCode)) +
+                (detail.empty() ? "" : " (" + detail + ")");
         log.Line("ERROR", error);
         return false;
     }
-    log.Line("INFO", "engine.loaded=true backend=" + engine.BackendName() +
-                         " max_batch_size=" + Integer(engine.MaxBatchSize()) +
-                         " model_version=" + engine.ModelVersion());
+    log.Line("INFO",
+             "engine.loaded=true backend=" + engine.BackendName() +
+                 " max_batch_size=" + Integer(engine.MaxBatchSize()) + " model_version=" + engine.ModelVersion());
 
     const std::vector<TensorBindingSpec> inputs = engine.GetInputSpecs();
     const std::vector<TensorBindingSpec> outputs = engine.GetOutputSpecs();
-    log.Line("INFO", "engine.input_count=" + Integer(inputs.size()) +
-                         " engine.output_count=" + Integer(outputs.size()));
+    log.Line("INFO",
+             "engine.input_count=" + Integer(inputs.size()) + " engine.output_count=" + Integer(outputs.size()));
     for (std::size_t i = 0; i < inputs.size(); ++i) {
         log.Line("INFO", "engine.input[" + Integer(i) + "]=" + SpecToString(inputs[i]));
     }
@@ -435,14 +454,12 @@ static bool ProbeEngine(const AbOptions& options, RawLog& log, EngineInfo& info,
     const TensorBindingSpec& input = inputs[0];
     const TensorBindingSpec& output = outputs[0];
     if (input.dtype != DataType::kFloat32 && input.dtype != DataType::kUnknown) {
-        error = "engine probe: input '" + input.name + "' dtype " + DataTypeName(input.dtype) +
-                " is not float32";
+        error = "engine probe: input '" + input.name + "' dtype " + DataTypeName(input.dtype) + " is not float32";
         log.Line("ERROR", error);
         return false;
     }
     if (input.shape.size() != 4) {
-        error = "engine probe: input '" + input.name + "' must be rank 4 [B,3,H,W], got " +
-                ShapeToString(input.shape);
+        error = "engine probe: input '" + input.name + "' must be rank 4 [B,3,H,W], got " + ShapeToString(input.shape);
         log.Line("ERROR", error);
         return false;
     }
@@ -453,14 +470,13 @@ static bool ProbeEngine(const AbOptions& options, RawLog& log, EngineInfo& info,
         return false;
     }
     if (input.shape[0] > 0 && input.shape[0] != options.batch) {
-        error = "engine probe: static input batch dimension " + Integer(input.shape[0]) +
-                " does not match --batch " + Integer(options.batch);
+        error = "engine probe: static input batch dimension " + Integer(input.shape[0]) + " does not match --batch " +
+                Integer(options.batch);
         log.Line("ERROR", error);
         return false;
     }
     if (input.shape[2] == 0 || input.shape[3] == 0) {
-        error = "engine probe: input '" + input.name + "' has a zero spatial dimension: " +
-                ShapeToString(input.shape);
+        error = "engine probe: input '" + input.name + "' has a zero spatial dimension: " + ShapeToString(input.shape);
         log.Line("ERROR", error);
         return false;
     }
@@ -471,8 +487,7 @@ static bool ProbeEngine(const AbOptions& options, RawLog& log, EngineInfo& info,
         return false;
     }
     if (output.dtype != DataType::kFloat32 && output.dtype != DataType::kUnknown) {
-        error = "engine probe: output '" + output.name + "' dtype " + DataTypeName(output.dtype) +
-                " is not float32";
+        error = "engine probe: output '" + output.name + "' dtype " + DataTypeName(output.dtype) + " is not float32";
         log.Line("ERROR", error);
         return false;
     }
@@ -495,14 +510,13 @@ static bool ProbeEngine(const AbOptions& options, RawLog& log, EngineInfo& info,
         } else if (outputRank == 3) {
             if (output.shape[2] == 6 || output.shape[2] < 0) {
                 format = "xyxy6";
-            } else if ((output.shape[1] >= 5 || output.shape[1] < 0) &&
-                       (output.shape[2] > 6 || output.shape[2] < 0)) {
+            } else if ((output.shape[1] >= 5 || output.shape[1] < 0) && (output.shape[2] > 6 || output.shape[2] < 0)) {
                 format = "yolov8";
             }
         }
         if (format.empty()) {
-            reject("cannot auto-detect detection output format from output shape " +
-                   ShapeToString(output.shape) + "; pass --format xyxy6|yolov8 only if the layout is known");
+            reject("cannot auto-detect detection output format from output shape " + ShapeToString(output.shape) +
+                   "; pass --format xyxy6|yolov8 only if the layout is known");
             return false;
         }
     } else {
@@ -525,8 +539,8 @@ static bool ProbeEngine(const AbOptions& options, RawLog& log, EngineInfo& info,
             return false;
         }
         if (outputRank == 2 && options.batch != 1) {
-            reject("output shape " + ShapeToString(output.shape) +
-                   " has no batch dimension and cannot serve --batch " + Integer(options.batch));
+            reject("output shape " + ShapeToString(output.shape) + " has no batch dimension and cannot serve --batch " +
+                   Integer(options.batch));
             return false;
         }
     } else {
@@ -542,8 +556,8 @@ static bool ProbeEngine(const AbOptions& options, RawLog& log, EngineInfo& info,
         }
     }
     if (outputRank == 3 && output.shape[0] > 0 && output.shape[0] != options.batch) {
-        reject("static output batch dimension " + Integer(output.shape[0]) +
-               " does not match --batch " + Integer(options.batch));
+        reject("static output batch dimension " + Integer(output.shape[0]) + " does not match --batch " +
+               Integer(options.batch));
         return false;
     }
 
@@ -555,10 +569,10 @@ static bool ProbeEngine(const AbOptions& options, RawLog& log, EngineInfo& info,
     info.targetWidth = targetWidth;
     info.targetHeight = targetHeight;
     info.maxBatchSize = engine.MaxBatchSize();
-    log.Line("INFO", "engine.probe_result=ok format=" + info.format +
-                         " target_width=" + Integer(info.targetWidth) +
-                         " target_height=" + Integer(info.targetHeight) +
-                         " input_name=" + info.inputName + " output_name=" + info.outputName);
+    log.Line("INFO",
+             "engine.probe_result=ok format=" + info.format + " target_width=" + Integer(info.targetWidth) +
+                 " target_height=" + Integer(info.targetHeight) + " input_name=" + info.inputName +
+                 " output_name=" + info.outputName);
     return true;
 }
 
@@ -567,11 +581,9 @@ static bool ProbeEngine(const AbOptions& options, RawLog& log, EngineInfo& info,
 // ---------------------------------------------------------------------------
 class FrameFeeder {
 public:
-    FrameFeeder()
-        : m_channels(0), m_width(0), m_height(0), m_deviceId(0), m_cameraBase(0), m_bytesPerChannel(0) {}
+    FrameFeeder() : m_channels(0), m_width(0), m_height(0), m_deviceId(0), m_cameraBase(0), m_bytesPerChannel(0) {}
 
-    bool Init(int channels, int width, int height, int deviceId, std::uint32_t cameraBase,
-              std::string& error) {
+    bool Init(int channels, int width, int height, int deviceId, std::uint32_t cameraBase, std::string& error) {
         m_channels = channels;
         m_width = width;
         m_height = height;
@@ -596,18 +608,17 @@ public:
             for (int y = 0; y < height; ++y) {
                 for (int x = 0; x < width; ++x) {
                     const std::size_t offset =
-                        (static_cast<std::size_t>(y) * static_cast<std::size_t>(width) +
-                         static_cast<std::size_t>(x)) * 3u;
+                        (static_cast<std::size_t>(y) * static_cast<std::size_t>(width) + static_cast<std::size_t>(x)) *
+                        3u;
                     pixels[offset + 0] = static_cast<std::uint8_t>((baseR + x * 3 + y * 5) & 0xff);
                     pixels[offset + 1] = static_cast<std::uint8_t>((baseG + x * 7 + y * 2) & 0xff);
                     pixels[offset + 2] = static_cast<std::uint8_t>((baseB + x * 11 + y * 3) & 0xff);
                 }
             }
-            std::shared_ptr<GpuBuffer> buffer =
-                GpuBuffer::Allocate(m_bytesPerChannel, deviceId, MemoryType::kDevice);
+            std::shared_ptr<GpuBuffer> buffer = GpuBuffer::Allocate(m_bytesPerChannel, deviceId, MemoryType::kDevice);
             if (!buffer || !buffer->IsValid()) {
-                error = "GpuBuffer::Allocate failed for channel " + Integer(c) + " (" +
-                        Integer(m_bytesPerChannel) + " bytes, device " + Integer(deviceId) + ")";
+                error = "GpuBuffer::Allocate failed for channel " + Integer(c) + " (" + Integer(m_bytesPerChannel) +
+                        " bytes, device " + Integer(deviceId) + ")";
                 return false;
             }
             if (!buffer->CopyFromHost(&pixels[0], m_bytesPerChannel, nullptr)) {
@@ -663,8 +674,8 @@ private:
     int m_deviceId;
     std::uint32_t m_cameraBase;
     std::size_t m_bytesPerChannel;
-    std::vector<std::shared_ptr<GpuBuffer> > m_buffers;
-    std::vector<std::shared_ptr<FrameRecord> > m_records;
+    std::vector<std::shared_ptr<GpuBuffer>> m_buffers;
+    std::vector<std::shared_ptr<FrameRecord>> m_records;
     std::vector<std::uint64_t> m_nextSeq;
 };
 
@@ -682,26 +693,22 @@ public:
         std::string invalidSample;
     };
 
-    SinkState(std::uint32_t cameraBase, int channels)
-        : m_cameraBase(cameraBase), m_channels(channels) {}
+    SinkState(std::uint32_t cameraBase, int channels) : m_cameraBase(cameraBase), m_channels(channels) {}
 
-    void Add(const FrameStamp& rawStamp, std::uint64_t legacyFrameId, std::uint32_t legacyStreamId,
-             std::size_t detections) {
+    void
+    Add(const FrameStamp& rawStamp, std::uint64_t legacyFrameId, std::uint32_t legacyStreamId, std::size_t detections) {
         const FrameStamp stamp = ResolveFrameStamp(rawStamp, legacyFrameId, legacyStreamId, 0);
         std::lock_guard<std::mutex> lock(m_mutex);
         ++m_messages;
         m_detections += static_cast<std::uint64_t>(detections);
         const bool validSource = stamp.key.sourceId >= m_cameraBase &&
-                                 stamp.key.sourceId < m_cameraBase +
-                                                           static_cast<std::uint32_t>(m_channels);
-        if (!validSource || stamp.key.frameIndex == 0 || stamp.key.epoch != 0 ||
-            stamp.key.routeEpoch != 0) {
+                                 stamp.key.sourceId < m_cameraBase + static_cast<std::uint32_t>(m_channels);
+        if (!validSource || stamp.key.frameIndex == 0 || stamp.key.epoch != 0 || stamp.key.routeEpoch != 0) {
             ++m_invalid;
             if (m_invalidSample.empty()) {
                 m_invalidSample = "sourceId=" + Integer(stamp.key.sourceId) +
                                   " frameIndex=" + Integer(stamp.key.frameIndex) +
-                                  " epoch=" + Integer(stamp.key.epoch) +
-                                  " routeEpoch=" + Integer(stamp.key.routeEpoch);
+                                  " epoch=" + Integer(stamp.key.epoch) + " routeEpoch=" + Integer(stamp.key.routeEpoch);
             }
             return;
         }
@@ -755,8 +762,7 @@ public:
 
 class FusedSink : public Module {
 public:
-    FusedSink(const std::string& name, std::shared_ptr<SinkState> state)
-        : Module(name), m_state(std::move(state)) {}
+    FusedSink(const std::string& name, std::shared_ptr<SinkState> state) : Module(name), m_state(std::move(state)) {}
 
     void Process(Message& inputMessage) override {
         if (!inputMessage.HasType<DetectBatchResult>()) {
@@ -765,8 +771,7 @@ public:
         }
         const DetectBatchResult& batch = inputMessage.Borrow<DetectBatchResult>();
         for (std::size_t i = 0; i < batch.size(); ++i) {
-            m_state->Add(batch[i].stamp, batch[i].frameId, batch[i].streamId,
-                         batch[i].detections.size());
+            m_state->Add(batch[i].stamp, batch[i].frameId, batch[i].streamId, batch[i].detections.size());
         }
     }
 
@@ -776,8 +781,7 @@ private:
 
 class StagedSink : public Module {
 public:
-    StagedSink(const std::string& name, std::shared_ptr<SinkState> state)
-        : Module(name), m_state(std::move(state)) {}
+    StagedSink(const std::string& name, std::shared_ptr<SinkState> state) : Module(name), m_state(std::move(state)) {}
 
     void Process(Message& inputMessage) override {
         if (!inputMessage.HasType<DetectionBatch>()) {
@@ -822,9 +826,8 @@ struct CellOutcome {
     bool hasFinalSnapshot = false;
 };
 
-static bool CheckRuntimeFailure(const Pipeline& pipeline,
-                                const std::shared_ptr<GpuModelInferModule>& fused,
-                                std::string& error) {
+static bool
+CheckRuntimeFailure(const Pipeline& pipeline, const std::shared_ptr<GpuModelInferModule>& fused, std::string& error) {
     if (fused) {
         std::string moduleError;
         if (fused->IsFailed(&moduleError)) {
@@ -834,8 +837,7 @@ static bool CheckRuntimeFailure(const Pipeline& pipeline,
     }
     const PipelineSnapshot snapshot = pipeline.GetSnapshot();
     if (snapshot.code != ErrorCode::SUCCESS) {
-        error = "pipeline execution failed: code=" + std::string(ToString(snapshot.code)) +
-                " msg=" + snapshot.msg;
+        error = "pipeline execution failed: code=" + std::string(ToString(snapshot.code)) + " msg=" + snapshot.msg;
         return true;
     }
     return false;
@@ -843,8 +845,11 @@ static bool CheckRuntimeFailure(const Pipeline& pipeline,
 
 static bool WaitForEmitted(Pipeline& pipeline,
                            const std::shared_ptr<GpuModelInferModule>& fused,
-                           const std::shared_ptr<SinkState>& sink, std::uint64_t target,
-                           const std::string& phase, int timeoutMs, int& exitCode,
+                           const std::shared_ptr<SinkState>& sink,
+                           std::uint64_t target,
+                           const std::string& phase,
+                           int timeoutMs,
+                           int& exitCode,
                            std::string& error) {
     const std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
     for (;;) {
@@ -869,8 +874,8 @@ static bool WaitForEmitted(Pipeline& pipeline,
             std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
         if (elapsedMs > static_cast<double>(timeoutMs)) {
             exitCode = kExitMeasurement;
-            error = phase + ": drain timed out after " + Real(elapsedMs) + " ms (target=" +
-                    Integer(target) + ", emitted=" + Integer(state.emitted) + ")";
+            error = phase + ": drain timed out after " + Real(elapsedMs) + " ms (target=" + Integer(target) +
+                    ", emitted=" + Integer(state.emitted) + ")";
             return false;
         }
         std::this_thread::sleep_for(std::chrono::milliseconds(2));
@@ -922,16 +927,13 @@ static bool RunCell(const AbOptions& options, const EngineInfo& info, RawLog& lo
 
     RegisterBuiltinGpuModules();
 
-    log.Line("INFO", "cell.begin mode=" + options.mode + " model=" + options.model +
-                         " task=" + options.task + " engine=" + options.engine +
-                         " pattern=" + options.pattern + " channels=" + Integer(options.channels) +
-                         " batch=" + Integer(options.batch) +
-                         " warmup_sec=" + Real(options.warmupSec) +
-                         " measure_sec=" + Real(options.measureSec) +
-                         " burst_busy_ms=" + Real(options.burstBusyMs) +
-                         " burst_idle_ms=" + Real(options.burstIdleMs) +
-                         " format=" + info.format + " target_width=" + Integer(info.targetWidth) +
-                         " target_height=" + Integer(info.targetHeight));
+    log.Line("INFO",
+             "cell.begin mode=" + options.mode + " model=" + options.model + " task=" + options.task + " engine=" +
+                 options.engine + " pattern=" + options.pattern + " channels=" + Integer(options.channels) +
+                 " batch=" + Integer(options.batch) + " warmup_sec=" + Real(options.warmupSec) +
+                 " measure_sec=" + Real(options.measureSec) + " burst_busy_ms=" + Real(options.burstBusyMs) +
+                 " burst_idle_ms=" + Real(options.burstIdleMs) + " format=" + info.format +
+                 " target_width=" + Integer(info.targetWidth) + " target_height=" + Integer(info.targetHeight));
 
     FrameFeeder feeder;
     std::string feederError;
@@ -940,17 +942,14 @@ static bool RunCell(const AbOptions& options, const EngineInfo& info, RawLog& lo
         log.Line("ERROR", feederError);
         return false;
     }
-    log.Line("INFO", "frames.source=rgb8 width=" + Integer(kFrameWidth) +
-                         " height=" + Integer(kFrameHeight) +
-                         " channels=" + Integer(options.channels) +
-                         " camera_id_base=" + Integer(kCameraIdBase) +
-                         " distinct_frame_content_per_channel=true device_buffers=" +
-                         Integer(static_cast<std::uint64_t>(options.channels)) +
-                         " bytes_per_channel=" + Integer(feeder.BytesPerChannel()) +
-                         " total_device_bytes=" + Integer(feeder.TotalBytes()));
+    log.Line("INFO",
+             "frames.source=rgb8 width=" + Integer(kFrameWidth) + " height=" + Integer(kFrameHeight) +
+                 " channels=" + Integer(options.channels) + " camera_id_base=" + Integer(kCameraIdBase) +
+                 " distinct_frame_content_per_channel=true device_buffers=" +
+                 Integer(static_cast<std::uint64_t>(options.channels)) + " bytes_per_channel=" +
+                 Integer(feeder.BytesPerChannel()) + " total_device_bytes=" + Integer(feeder.TotalBytes()));
 
-    const std::shared_ptr<SinkState> sinkState =
-        std::make_shared<SinkState>(kCameraIdBase, options.channels);
+    const std::shared_ptr<SinkState> sinkState = std::make_shared<SinkState>(kCameraIdBase, options.channels);
     const std::shared_ptr<PassiveSource> source = std::make_shared<PassiveSource>("src");
     std::shared_ptr<GpuModelInferModule> fused;
     std::shared_ptr<Module> sinkModule;
@@ -999,31 +998,26 @@ static bool RunCell(const AbOptions& options, const EngineInfo& info, RawLog& lo
 
         const ErrorCode configured = fused->Configure(config);
         if (configured != ErrorCode::SUCCESS) {
-            const std::string message =
-                "GpuModelInferModule::Configure failed: " + std::string(ToString(configured));
+            const std::string message = "GpuModelInferModule::Configure failed: " + std::string(ToString(configured));
             Fail(kExitRuntime, message);
             log.Line("ERROR", message);
             return false;
         }
         sinkModule = std::make_shared<FusedSink>("sink", sinkState);
-        builder.AddModules(source, fused, sinkModule)
-            .Connect("src", "infer")
-            .Connect("infer", "sink");
+        builder.AddModules(source, fused, sinkModule).Connect("src", "infer").Connect("infer", "sink");
         log.Line("INFO", "pipeline.topology=src->infer(GpuModelInferModule standalone detection)->sink");
-        log.Line("INFO", "runtime.fused.max_batch_size=" + Integer(options.batch) +
-                             " num_contexts=1 buffer_policy=block block_wait_timeout_ms=" +
-                             Integer(kBlockWaitTimeoutMs) + " max_buffered_frames_per_camera=" +
-                             Integer(perCameraBuffer) + " max_batch_wait_ms=" +
-                             Integer(kFusedBatchWaitMs) + " output_name=" + info.outputName);
+        log.Line("INFO",
+                 "runtime.fused.max_batch_size=" + Integer(options.batch) +
+                     " num_contexts=1 buffer_policy=block block_wait_timeout_ms=" + Integer(kBlockWaitTimeoutMs) +
+                     " max_buffered_frames_per_camera=" + Integer(perCameraBuffer) +
+                     " max_batch_wait_ms=" + Integer(kFusedBatchWaitMs) + " output_name=" + info.outputName);
     } else {
-        const std::shared_ptr<GpuPreprocessModule> preprocess =
-            std::make_shared<GpuPreprocessModule>("pre", 0);
+        const std::shared_ptr<GpuPreprocessModule> preprocess = std::make_shared<GpuPreprocessModule>("pre", 0);
         Config preprocessConfig;
         AddPreprocessConfig(preprocessConfig, info);
         ErrorCode configured = preprocess->Configure(preprocessConfig);
         if (configured != ErrorCode::SUCCESS) {
-            const std::string message =
-                "GpuPreprocessModule::Configure failed: " + std::string(ToString(configured));
+            const std::string message = "GpuPreprocessModule::Configure failed: " + std::string(ToString(configured));
             Fail(kExitRuntime, message);
             log.Line("ERROR", message);
             return false;
@@ -1040,8 +1034,7 @@ static bool RunCell(const AbOptions& options, const EngineInfo& info, RawLog& lo
         batcherConfig.Add("enableGpuTiming", false);
         configured = batcher->Configure(batcherConfig);
         if (configured != ErrorCode::SUCCESS) {
-            const std::string message =
-                "GpuBatcherModule::Configure failed: " + std::string(ToString(configured));
+            const std::string message = "GpuBatcherModule::Configure failed: " + std::string(ToString(configured));
             Fail(kExitRuntime, message);
             log.Line("ERROR", message);
             return false;
@@ -1056,15 +1049,13 @@ static bool RunCell(const AbOptions& options, const EngineInfo& info, RawLog& lo
         inferConfig.Add("enableGpuTiming", false);
         configured = infer->Configure(inferConfig);
         if (configured != ErrorCode::SUCCESS) {
-            const std::string message =
-                "GpuInferModule::Configure failed: " + std::string(ToString(configured));
+            const std::string message = "GpuInferModule::Configure failed: " + std::string(ToString(configured));
             Fail(kExitRuntime, message);
             log.Line("ERROR", message);
             return false;
         }
 
-        const std::shared_ptr<GpuPostprocessModule> postprocess =
-            std::make_shared<GpuPostprocessModule>("post", 0);
+        const std::shared_ptr<GpuPostprocessModule> postprocess = std::make_shared<GpuPostprocessModule>("post", 0);
         Config postprocessConfig;
         postprocessConfig.Add("format", info.format);
         postprocessConfig.Add("scoreThreshold", 0.25f);
@@ -1075,8 +1066,7 @@ static bool RunCell(const AbOptions& options, const EngineInfo& info, RawLog& lo
         postprocessConfig.Add("enableGpuTiming", false);
         configured = postprocess->Configure(postprocessConfig);
         if (configured != ErrorCode::SUCCESS) {
-            const std::string message =
-                "GpuPostprocessModule::Configure failed: " + std::string(ToString(configured));
+            const std::string message = "GpuPostprocessModule::Configure failed: " + std::string(ToString(configured));
             Fail(kExitRuntime, message);
             log.Line("ERROR", message);
             return false;
@@ -1089,18 +1079,19 @@ static bool RunCell(const AbOptions& options, const EngineInfo& info, RawLog& lo
             .Connect("batch", "infer")
             .Connect("infer", "post")
             .Connect("post", "sink");
-        log.Line("INFO", "pipeline.topology=src->pre(GpuPreprocessModule)->batch(GpuBatcherModule)->"
-                             "infer(GpuInferModule TensorRT)->post(GpuPostprocessModule)->sink");
-        log.Line("INFO", "runtime.staged.batcher_mode=single-route-fifo route_count=0 max_batch_size=" +
-                             Integer(options.batch) + " max_wait_ms=" + Integer(kBatcherMaxWaitMs) +
-                             " postprocess_format=" + info.format + " nms_backend=gpu");
+        log.Line("INFO",
+                 "pipeline.topology=src->pre(GpuPreprocessModule)->batch(GpuBatcherModule)->"
+                 "infer(GpuInferModule TensorRT)->post(GpuPostprocessModule)->sink");
+        log.Line("INFO",
+                 "runtime.staged.batcher_mode=single-route-fifo route_count=0 max_batch_size=" +
+                     Integer(options.batch) + " max_wait_ms=" + Integer(kBatcherMaxWaitMs) +
+                     " postprocess_format=" + info.format + " nms_backend=gpu");
     }
 
     ErrorCode buildCode = ErrorCode::SUCCESS;
     std::unique_ptr<Pipeline> pipeline = builder.Build(kQueueCapacity, &buildCode);
     if (!pipeline) {
-        const std::string message =
-            "PipelineBuilder::Build failed: " + std::string(ToString(buildCode));
+        const std::string message = "PipelineBuilder::Build failed: " + std::string(ToString(buildCode));
         Fail(kExitRuntime, message);
         log.Line("ERROR", message);
         return false;
@@ -1108,13 +1099,11 @@ static bool RunCell(const AbOptions& options, const EngineInfo& info, RawLog& lo
     if (options.threads > 0) {
         pipeline->GetContext()->WithThreadPoolSize(static_cast<std::size_t>(options.threads));
     }
-    log.Line("INFO", "scheduler.threads=" + Integer(options.threads) +
-                         " (0 means one thread per module)");
+    log.Line("INFO", "scheduler.threads=" + Integer(options.threads) + " (0 means one thread per module)");
 
     const ErrorCode initCode = pipeline->Init();
     if (initCode != ErrorCode::SUCCESS) {
-        std::string message =
-            "pipeline Init failed: " + std::string(ToString(initCode));
+        std::string message = "pipeline Init failed: " + std::string(ToString(initCode));
         const PipelineSnapshot snapshot = pipeline->GetSnapshot();
         if (!snapshot.msg.empty()) {
             message += " snapshot_msg=" + snapshot.msg;
@@ -1134,8 +1123,7 @@ static bool RunCell(const AbOptions& options, const EngineInfo& info, RawLog& lo
 
     const ErrorCode startCode = pipeline->Start();
     if (startCode != ErrorCode::SUCCESS) {
-        std::string message =
-            "pipeline Start failed: " + std::string(ToString(startCode));
+        std::string message = "pipeline Start failed: " + std::string(ToString(startCode));
         const PipelineSnapshot snapshot = pipeline->GetSnapshot();
         if (!snapshot.msg.empty()) {
             message += " snapshot_msg=" + snapshot.msg;
@@ -1144,21 +1132,19 @@ static bool RunCell(const AbOptions& options, const EngineInfo& info, RawLog& lo
         log.Line("ERROR", message);
         const ErrorCode stopCode = pipeline->Stop();
         const ErrorCode deinitCode = pipeline->DeInit();
-        log.Line("INFO", "pipeline.start_failed.cleanup_stop=" + std::string(ToString(stopCode)) +
-                             " cleanup_deinit=" + std::string(ToString(deinitCode)));
+        log.Line("INFO",
+                 "pipeline.start_failed.cleanup_stop=" + std::string(ToString(stopCode)) +
+                     " cleanup_deinit=" + std::string(ToString(deinitCode)));
         return false;
     }
-    log.Line("INFO", "pipeline.init=SUCCESS pipeline.start=SUCCESS edge_queue_capacity=" +
-                         Integer(kQueueCapacity));
+    log.Line("INFO", "pipeline.init=SUCCESS pipeline.start=SUCCESS edge_queue_capacity=" + Integer(kQueueCapacity));
 
     std::uint64_t baselineEmitted = 0;
 
     // ---- warm-up load (pattern applies to both warm-up and measure) ----
     if (ok) {
-        log.Line("INFO", "phase.warmup.start planned_sec=" + Real(options.warmupSec) +
-                             " pattern=" + options.pattern);
-        const std::chrono::steady_clock::time_point phaseStart =
-            std::chrono::steady_clock::now();
+        log.Line("INFO", "phase.warmup.start planned_sec=" + Real(options.warmupSec) + " pattern=" + options.pattern);
+        const std::chrono::steady_clock::time_point phaseStart = std::chrono::steady_clock::now();
         const std::chrono::steady_clock::time_point deadline =
             phaseStart + std::chrono::duration_cast<std::chrono::steady_clock::duration>(
                              std::chrono::duration<double>(options.warmupSec));
@@ -1172,28 +1158,24 @@ static bool RunCell(const AbOptions& options, const EngineInfo& info, RawLog& lo
             if (options.pattern == "burst") {
                 const double elapsed = std::chrono::duration<double>(now - phaseStart).count();
                 if (!BurstBusyAt(elapsed, options.burstBusyMs, options.burstIdleMs)) {
-                    const double waitMs =
-                        BurstMsUntilBusy(elapsed, options.burstBusyMs, options.burstIdleMs);
-                    const double remainMs =
-                        std::chrono::duration<double, std::milli>(deadline - now).count();
+                    const double waitMs = BurstMsUntilBusy(elapsed, options.burstBusyMs, options.burstIdleMs);
+                    const double remainMs = std::chrono::duration<double, std::milli>(deadline - now).count();
                     const double sleepMs = std::min(waitMs, remainMs);
                     if (sleepMs > 0.0) {
-                        std::this_thread::sleep_for(
-                            std::chrono::duration_cast<std::chrono::steady_clock::duration>(
-                                std::chrono::duration<double>(sleepMs / 1000.0)));
+                        std::this_thread::sleep_for(std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+                            std::chrono::duration<double>(sleepMs / 1000.0)));
                     }
                     continue;
                 }
             }
-            const int channel =
-                static_cast<int>(channelIndex % static_cast<std::uint64_t>(options.channels));
+            const int channel = static_cast<int>(channelIndex % static_cast<std::uint64_t>(options.channels));
             ++channelIndex;
             GpuFrame frame = feeder.MakeFrame(channel);
             const PushResult pushResult = pipeline->Push("src", MakeMessage(frame));
             if (pushResult != PushResult::kOk) {
-                Fail(kExitRuntime, "warmup: Pipeline::Push returned " +
-                                       std::string(PushResultName(pushResult)) + " after " +
-                                       Integer(pushed) + " accepted frames");
+                Fail(kExitRuntime,
+                     "warmup: Pipeline::Push returned " + std::string(PushResultName(pushResult)) + " after " +
+                         Integer(pushed) + " accepted frames");
                 break;
             }
             ++pushed;
@@ -1205,29 +1187,32 @@ static bool RunCell(const AbOptions& options, const EngineInfo& info, RawLog& lo
                 }
             }
         }
-        const double generationMs = std::chrono::duration<double, std::milli>(
-                                        std::chrono::steady_clock::now() - phaseStart)
-                                        .count();
+        const double generationMs =
+            std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - phaseStart).count();
         out.warmupFrames = pushed;
-        log.Line("INFO", "phase.warmup.generated frames=" + Integer(pushed) +
-                             " elapsed_ms=" + Real(generationMs));
+        log.Line("INFO", "phase.warmup.generated frames=" + Integer(pushed) + " elapsed_ms=" + Real(generationMs));
         if (ok && pushed == 0) {
             Fail(kExitMeasurement, "warmup generated 0 frames");
         }
         if (ok) {
             int waitExit = kExitOk;
             std::string waitError;
-            if (!WaitForEmitted(*pipeline, fused, sinkState,
-                                static_cast<std::uint64_t>(out.warmupFrames), "warmup",
-                                kDrainTimeoutMs, waitExit, waitError)) {
+            if (!WaitForEmitted(*pipeline,
+                                fused,
+                                sinkState,
+                                static_cast<std::uint64_t>(out.warmupFrames),
+                                "warmup",
+                                kDrainTimeoutMs,
+                                waitExit,
+                                waitError)) {
                 Fail(waitExit, waitError);
             } else {
                 const SinkState::Snapshot state = sinkState->Get();
                 baselineEmitted = state.emitted;
                 out.baselineEmitted = baselineEmitted;
-                log.Line("INFO", "phase.warmup.drained emitted=" + Integer(state.emitted) +
-                                     " duplicates=" + Integer(state.duplicates) +
-                                     " invalid=" + Integer(state.invalid));
+                log.Line("INFO",
+                         "phase.warmup.drained emitted=" + Integer(state.emitted) +
+                             " duplicates=" + Integer(state.duplicates) + " invalid=" + Integer(state.invalid));
                 log.Line("INFO", "measure.baseline_emitted=" + Integer(baselineEmitted));
             }
         }
@@ -1235,10 +1220,8 @@ static bool RunCell(const AbOptions& options, const EngineInfo& info, RawLog& lo
 
     // ---- measured load ----
     if (ok) {
-        log.Line("INFO", "phase.measure.start planned_sec=" + Real(options.measureSec) +
-                             " pattern=" + options.pattern);
-        const std::chrono::steady_clock::time_point measureStart =
-            std::chrono::steady_clock::now();
+        log.Line("INFO", "phase.measure.start planned_sec=" + Real(options.measureSec) + " pattern=" + options.pattern);
+        const std::chrono::steady_clock::time_point measureStart = std::chrono::steady_clock::now();
         const std::chrono::steady_clock::time_point deadline =
             measureStart + std::chrono::duration_cast<std::chrono::steady_clock::duration>(
                                std::chrono::duration<double>(options.measureSec));
@@ -1252,28 +1235,24 @@ static bool RunCell(const AbOptions& options, const EngineInfo& info, RawLog& lo
             if (options.pattern == "burst") {
                 const double elapsed = std::chrono::duration<double>(now - measureStart).count();
                 if (!BurstBusyAt(elapsed, options.burstBusyMs, options.burstIdleMs)) {
-                    const double waitMs =
-                        BurstMsUntilBusy(elapsed, options.burstBusyMs, options.burstIdleMs);
-                    const double remainMs =
-                        std::chrono::duration<double, std::milli>(deadline - now).count();
+                    const double waitMs = BurstMsUntilBusy(elapsed, options.burstBusyMs, options.burstIdleMs);
+                    const double remainMs = std::chrono::duration<double, std::milli>(deadline - now).count();
                     const double sleepMs = std::min(waitMs, remainMs);
                     if (sleepMs > 0.0) {
-                        std::this_thread::sleep_for(
-                            std::chrono::duration_cast<std::chrono::steady_clock::duration>(
-                                std::chrono::duration<double>(sleepMs / 1000.0)));
+                        std::this_thread::sleep_for(std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+                            std::chrono::duration<double>(sleepMs / 1000.0)));
                     }
                     continue;
                 }
             }
-            const int channel =
-                static_cast<int>(channelIndex % static_cast<std::uint64_t>(options.channels));
+            const int channel = static_cast<int>(channelIndex % static_cast<std::uint64_t>(options.channels));
             ++channelIndex;
             GpuFrame frame = feeder.MakeFrame(channel);
             const PushResult pushResult = pipeline->Push("src", MakeMessage(frame));
             if (pushResult != PushResult::kOk) {
-                Fail(kExitRuntime, "measure: Pipeline::Push returned " +
-                                       std::string(PushResultName(pushResult)) + " after " +
-                                       Integer(pushed) + " accepted frames");
+                Fail(kExitRuntime,
+                     "measure: Pipeline::Push returned " + std::string(PushResultName(pushResult)) + " after " +
+                         Integer(pushed) + " accepted frames");
                 break;
             }
             ++pushed;
@@ -1285,18 +1264,14 @@ static bool RunCell(const AbOptions& options, const EngineInfo& info, RawLog& lo
                 }
             }
         }
-        const std::chrono::steady_clock::time_point generationEnd =
-            std::chrono::steady_clock::now();
-        const double generationMs =
-            std::chrono::duration<double, std::milli>(generationEnd - measureStart).count();
+        const std::chrono::steady_clock::time_point generationEnd = std::chrono::steady_clock::now();
+        const double generationMs = std::chrono::duration<double, std::milli>(generationEnd - measureStart).count();
         out.framesIn = pushed;
-        log.Line("INFO", "phase.measure.generated frames_in=" + Integer(pushed) +
-                             " elapsed_ms=" + Real(generationMs));
+        log.Line("INFO", "phase.measure.generated frames_in=" + Integer(pushed) + " elapsed_ms=" + Real(generationMs));
 
         if (!ok) {
             const SinkState::Snapshot state = sinkState->Get();
-            out.framesOut =
-                state.emitted >= baselineEmitted ? state.emitted - baselineEmitted : 0;
+            out.framesOut = state.emitted >= baselineEmitted ? state.emitted - baselineEmitted : 0;
             out.durationMs = generationMs;
         } else if (pushed == 0) {
             out.framesOut = 0;
@@ -1306,26 +1281,23 @@ static bool RunCell(const AbOptions& options, const EngineInfo& info, RawLog& lo
             const std::uint64_t target = baselineEmitted + pushed;
             int waitExit = kExitOk;
             std::string waitError;
-            const bool waited = WaitForEmitted(*pipeline, fused, sinkState, target, "measure",
-                                               kDrainTimeoutMs, waitExit, waitError);
-            const std::chrono::steady_clock::time_point measureDone =
-                std::chrono::steady_clock::now();
-            out.durationMs =
-                std::chrono::duration<double, std::milli>(measureDone - measureStart).count();
+            const bool waited =
+                WaitForEmitted(*pipeline, fused, sinkState, target, "measure", kDrainTimeoutMs, waitExit, waitError);
+            const std::chrono::steady_clock::time_point measureDone = std::chrono::steady_clock::now();
+            out.durationMs = std::chrono::duration<double, std::milli>(measureDone - measureStart).count();
             const SinkState::Snapshot state = sinkState->Get();
-            out.framesOut =
-                state.emitted >= baselineEmitted ? state.emitted - baselineEmitted : 0;
+            out.framesOut = state.emitted >= baselineEmitted ? state.emitted - baselineEmitted : 0;
             if (!waited) {
                 Fail(waitExit, waitError);
             }
             if (ok && out.framesOut != out.framesIn) {
-                Fail(kExitMeasurement, "frames_out (" + Integer(out.framesOut) +
-                                           ") != frames_in (" + Integer(out.framesIn) + ")");
+                Fail(kExitMeasurement,
+                     "frames_out (" + Integer(out.framesOut) + ") != frames_in (" + Integer(out.framesIn) + ")");
             }
-            log.Line("INFO", "phase.measure.finished frames_in=" + Integer(out.framesIn) +
-                                 " frames_out=" + Integer(out.framesOut) +
-                                 " duration_ms=" + FormatDurationMs(out.durationMs) +
-                                 " measurement_ok=" + BoolText(ok));
+            log.Line("INFO",
+                     "phase.measure.finished frames_in=" + Integer(out.framesIn) +
+                         " frames_out=" + Integer(out.framesOut) + " duration_ms=" + FormatDurationMs(out.durationMs) +
+                         " measurement_ok=" + BoolText(ok));
             if (ok) {
                 out.measurementCompleted = true;
             }
@@ -1334,9 +1306,9 @@ static bool RunCell(const AbOptions& options, const EngineInfo& info, RawLog& lo
 
     // ---- cleanup, snapshots, metrics and final validation ----
     const PipelineSnapshot snapshotBeforeStop = pipeline->GetSnapshot();
-    log.Line("INFO", "pipeline.snapshot.before_stop code=" +
-                         std::string(ToString(snapshotBeforeStop.code)) +
-                         " msg=" + snapshotBeforeStop.msg);
+    log.Line("INFO",
+             "pipeline.snapshot.before_stop code=" + std::string(ToString(snapshotBeforeStop.code)) +
+                 " msg=" + snapshotBeforeStop.msg);
     if (fused) {
         std::string moduleError;
         if (fused->IsFailed(&moduleError)) {
@@ -1369,9 +1341,9 @@ static bool RunCell(const AbOptions& options, const EngineInfo& info, RawLog& lo
     out.hasFinalSnapshot = true;
     log.Line("INFO", "pipeline.snapshot.after_stop=" + snapshotAfterStop.ToString());
     if (snapshotAfterStop.code != ErrorCode::SUCCESS) {
-        Fail(kExitRuntime, "pipeline execution failed: code=" +
-                               std::string(ToString(snapshotAfterStop.code)) +
-                               " msg=" + snapshotAfterStop.msg);
+        Fail(kExitRuntime,
+             "pipeline execution failed: code=" + std::string(ToString(snapshotAfterStop.code)) +
+                 " msg=" + snapshotAfterStop.msg);
     }
     if (out.fusedFailed) {
         Fail(kExitRuntime, "GpuModelInferModule terminal failure: " + out.fusedError);
@@ -1397,22 +1369,20 @@ static bool RunCell(const AbOptions& options, const EngineInfo& info, RawLog& lo
             Fail(kExitMeasurement, "frames_in == 0");
         }
         if (out.framesOut != out.framesIn) {
-            Fail(kExitMeasurement, "frames_out (" + Integer(out.framesOut) +
-                                       ") != frames_in (" + Integer(out.framesIn) + ")");
+            Fail(kExitMeasurement,
+                 "frames_out (" + Integer(out.framesOut) + ") != frames_in (" + Integer(out.framesIn) + ")");
         }
         if (!out.measurementCompleted) {
             Fail(kExitMeasurement, "measurement did not complete");
         }
     }
     if (out.sinkDuplicates != 0) {
-        Fail(kExitMeasurement, "duplicate output frames observed: " +
-                                   Integer(out.sinkDuplicates));
+        Fail(kExitMeasurement, "duplicate output frames observed: " + Integer(out.sinkDuplicates));
     }
     if (out.sinkInvalid != 0) {
-        Fail(kExitMeasurement, "invalid output frames observed: " +
-                                   Integer(out.sinkInvalid) +
-                                   (finalSink.invalidSample.empty() ? ""
-                                                                    : " (" + finalSink.invalidSample + ")"));
+        Fail(kExitMeasurement,
+             "invalid output frames observed: " + Integer(out.sinkInvalid) +
+                 (finalSink.invalidSample.empty() ? "" : " (" + finalSink.invalidSample + ")"));
     }
 
     for (std::size_t i = 0; i < out.counters.size(); ++i) {
@@ -1427,17 +1397,17 @@ static bool RunCell(const AbOptions& options, const EngineInfo& info, RawLog& lo
     }
     for (std::size_t i = 0; i < out.summaries.size(); ++i) {
         const Summary& summary = out.summaries[i];
-        log.Line("INFO", "summary." + summary.name + " items_total=" + Integer(summary.itemsTotal) +
-                             " last_ms=" + Real(summary.last) + " mean_ms=" + Real(summary.average) +
-                             " p95_ms=" + Real(summary.p95) + " p99_ms=" + Real(summary.p99));
+        log.Line("INFO",
+                 "summary." + summary.name + " items_total=" + Integer(summary.itemsTotal) +
+                     " last_ms=" + Real(summary.last) + " mean_ms=" + Real(summary.average) +
+                     " p95_ms=" + Real(summary.p95) + " p99_ms=" + Real(summary.p99));
     }
     for (std::size_t i = 0; i < snapshotAfterStop.edges.size(); ++i) {
         const EdgeSnapshot& edge = snapshotAfterStop.edges[i];
-        log.Line("INFO", "edge." + edge.Name() + " pushed_total=" + Integer(edge.pushedTotal) +
-                             " popped_total=" + Integer(edge.poppedTotal) +
-                             " dropped_total=" + Integer(edge.droppedTotal) +
-                             " discarded_total=" + Integer(edge.discardedTotal) +
-                             " size=" + Integer(edge.size));
+        log.Line("INFO",
+                 "edge." + edge.Name() + " pushed_total=" + Integer(edge.pushedTotal) +
+                     " popped_total=" + Integer(edge.poppedTotal) + " dropped_total=" + Integer(edge.droppedTotal) +
+                     " discarded_total=" + Integer(edge.discardedTotal) + " size=" + Integer(edge.size));
         out.moduleDropped += edge.droppedTotal + edge.discardedTotal;
     }
     if (out.moduleDropped != 0) {
@@ -1451,17 +1421,15 @@ static bool RunCell(const AbOptions& options, const EngineInfo& info, RawLog& lo
     log.Line("INFO", "measurement_completed=" + BoolText(out.measurementCompleted));
     log.Line("INFO", "frames_in=" + Integer(out.framesIn));
     log.Line("INFO", "frames_out=" + Integer(out.framesOut));
-    const std::uint64_t inferredMissing =
-        out.framesIn >= out.framesOut ? out.framesIn - out.framesOut : 0;
+    const std::uint64_t inferredMissing = out.framesIn >= out.framesOut ? out.framesIn - out.framesOut : 0;
     log.Line("INFO", "frames_dropped=" + Integer(out.moduleDropped + inferredMissing));
-    log.Line("INFO", "sink.emitted_total=" + Integer(out.sinkEmittedTotal) +
-                         " sink.messages=" + Integer(out.sinkMessages) +
-                         " sink.duplicates=" + Integer(out.sinkDuplicates) +
-                         " sink.invalid=" + Integer(out.sinkInvalid) +
-                         " detections_total=" + Integer(out.detections));
-    log.Line("INFO", "module_dropped_total=" + Integer(out.moduleDropped) +
-                         " module_errors_total=" + Integer(out.moduleErrors) +
-                         " fused_failed=" + BoolText(out.fusedFailed));
+    log.Line("INFO",
+             "sink.emitted_total=" + Integer(out.sinkEmittedTotal) + " sink.messages=" + Integer(out.sinkMessages) +
+                 " sink.duplicates=" + Integer(out.sinkDuplicates) + " sink.invalid=" + Integer(out.sinkInvalid) +
+                 " detections_total=" + Integer(out.detections));
+    log.Line("INFO",
+             "module_dropped_total=" + Integer(out.moduleDropped) +
+                 " module_errors_total=" + Integer(out.moduleErrors) + " fused_failed=" + BoolText(out.fusedFailed));
 
     if (!ok) {
         if (out.exitCode == kExitOk) {
@@ -1470,9 +1438,9 @@ static bool RunCell(const AbOptions& options, const EngineInfo& info, RawLog& lo
         log.Line("ERROR", "cell.failed exit_code=" + Integer(out.exitCode) + " error=" + out.error);
     } else {
         out.exitCode = kExitOk;
-        log.Line("INFO", "cell.ok frames_in=" + Integer(out.framesIn) +
-                             " frames_out=" + Integer(out.framesOut) +
-                             " duration_ms=" + FormatDurationMs(out.durationMs));
+        log.Line("INFO",
+                 "cell.ok frames_in=" + Integer(out.framesIn) + " frames_out=" + Integer(out.framesOut) +
+                     " duration_ms=" + FormatDurationMs(out.durationMs));
     }
     return ok;
 }
@@ -1522,17 +1490,20 @@ static std::string ShapeJson(const std::vector<std::int64_t>& shape) {
     return ShapeToString(shape);
 }
 
-static bool WriteMetricsJson(const std::string& path, const AbResult& result,
-                             const AbOptions& options, const EngineInfo& info,
-                             const Provenance& provenance, const CellOutcome& outcome,
-                             const std::string& errorText, std::string& error) {
+static bool WriteMetricsJson(const std::string& path,
+                             const AbResult& result,
+                             const AbOptions& options,
+                             const EngineInfo& info,
+                             const Provenance& provenance,
+                             const CellOutcome& outcome,
+                             const std::string& errorText,
+                             std::string& error) {
     std::ofstream file(path.c_str(), std::ios::out | std::ios::trunc | std::ios::binary);
     if (!file) {
         error = "cannot open metrics JSON '" + path + "' for writing";
         return false;
     }
-    const std::uint64_t missing =
-        outcome.framesIn >= outcome.framesOut ? outcome.framesIn - outcome.framesOut : 0;
+    const std::uint64_t missing = outcome.framesIn >= outcome.framesOut ? outcome.framesIn - outcome.framesOut : 0;
     const std::uint64_t gpuErrors =
         outcome.moduleErrors + (outcome.fusedFailed ? 1u : 0u) +
         ((outcome.hasFinalSnapshot && outcome.finalSnapshot.code != ErrorCode::SUCCESS) ? 1u : 0u);
@@ -1572,8 +1543,7 @@ static bool WriteMetricsJson(const std::string& path, const AbResult& result,
     file << "  \"module_dropped_total\": " << outcome.moduleDropped << ",\n";
     file << "  \"module_errors_total\": " << outcome.moduleErrors << ",\n";
     file << "  \"gpu_errors_total\": " << gpuErrors << ",\n";
-    file << "  \"measurement_completed\": "
-         << (outcome.measurementCompleted ? "true" : "false") << ",\n";
+    file << "  \"measurement_completed\": " << (outcome.measurementCompleted ? "true" : "false") << ",\n";
     file << "  \"warmup_frames\": " << outcome.warmupFrames << ",\n";
     file << "  \"baseline_emitted\": " << outcome.baselineEmitted << ",\n";
     file << "  \"sink_emitted_total\": " << outcome.sinkEmittedTotal << ",\n";
@@ -1581,12 +1551,10 @@ static bool WriteMetricsJson(const std::string& path, const AbResult& result,
     file << "  \"sink_invalid\": " << outcome.sinkInvalid << ",\n";
     file << "  \"detections_total\": " << outcome.detections << ",\n";
     file << "  \"pipeline_code\": \""
-         << JsonEscape(outcome.hasFinalSnapshot
-                           ? std::string(ToString(outcome.finalSnapshot.code))
-                           : std::string("NOT_RUN"))
+         << JsonEscape(outcome.hasFinalSnapshot ? std::string(ToString(outcome.finalSnapshot.code))
+                                                : std::string("NOT_RUN"))
          << "\",\n";
-    file << "  \"pipeline_msg\": \""
-         << JsonEscape(outcome.hasFinalSnapshot ? outcome.finalSnapshot.msg : std::string())
+    file << "  \"pipeline_msg\": \"" << JsonEscape(outcome.hasFinalSnapshot ? outcome.finalSnapshot.msg : std::string())
          << "\",\n";
     file << "  \"fused_failed\": " << (outcome.fusedFailed ? "true" : "false") << ",\n";
     file << "  \"fused_error\": \"" << JsonEscape(outcome.fusedError) << "\",\n";
@@ -1597,8 +1565,8 @@ static bool WriteMetricsJson(const std::string& path, const AbResult& result,
         if (i != 0) {
             file << ", ";
         }
-        file << "{\"name\": \"" << JsonEscape(outcome.counters[i].name) << "\", \"total\": "
-             << outcome.counters[i].total << "}";
+        file << "{\"name\": \"" << JsonEscape(outcome.counters[i].name)
+             << "\", \"total\": " << outcome.counters[i].total << "}";
     }
     file << "]\n}\n";
     file.flush();
@@ -1609,7 +1577,7 @@ static bool WriteMetricsJson(const std::string& path, const AbResult& result,
     return true;
 }
 
-} // namespace nf_ab_driver
+}  // namespace nf_ab_driver
 
 int main(int argc, char** argv) {
     using namespace nf_ab_driver;
@@ -1617,11 +1585,21 @@ int main(int argc, char** argv) {
     const std::chrono::steady_clock::time_point toolStart = std::chrono::steady_clock::now();
 
     static const char* const kEnvNames[] = {
-        "NF_AB_MODE",          "NF_AB_MODEL",          "NF_AB_TASK",
-        "NF_AB_ENGINE",        "NF_AB_ONNX",           "NF_AB_CHANNELS",
-        "NF_AB_BATCH",         "NF_AB_PATTERN",        "NF_AB_FORMAT",
-        "NF_AB_WARMUP_SEC",    "NF_AB_MEASURE_SEC",    "NF_AB_BURST_BUSY_MS",
-        "NF_AB_BURST_IDLE_MS", "NF_AB_THREADS",        "NF_AB_OUT_DIR",
+        "NF_AB_MODE",
+        "NF_AB_MODEL",
+        "NF_AB_TASK",
+        "NF_AB_ENGINE",
+        "NF_AB_ONNX",
+        "NF_AB_CHANNELS",
+        "NF_AB_BATCH",
+        "NF_AB_PATTERN",
+        "NF_AB_FORMAT",
+        "NF_AB_WARMUP_SEC",
+        "NF_AB_MEASURE_SEC",
+        "NF_AB_BURST_BUSY_MS",
+        "NF_AB_BURST_IDLE_MS",
+        "NF_AB_THREADS",
+        "NF_AB_OUT_DIR",
     };
 
     AbEnv env;
@@ -1658,9 +1636,7 @@ int main(int argc, char** argv) {
     std::string logError;
     const bool logOpen = directoryOk && raw->Open(JoinPath(outDir, kRawLogName), logError);
 
-    auto Log = [&raw](const std::string& level, const std::string& text) {
-        raw->Line(level, text);
-    };
+    auto Log = [&raw](const std::string& level, const std::string& text) { raw->Line(level, text); };
 
     if (!directoryOk) {
         std::fprintf(stderr, "[nexusflow-gpu ab] %s\n", directoryError.c_str());
@@ -1676,8 +1652,7 @@ int main(int argc, char** argv) {
         nexusflow::log::SetSink(frameworkSink);
     }
     struct SinkRestorer {
-        explicit SinkRestorer(std::shared_ptr<nexusflow::log::LogSink> sink)
-            : previous(std::move(sink)) {}
+        explicit SinkRestorer(std::shared_ptr<nexusflow::log::LogSink> sink) : previous(std::move(sink)) {}
         ~SinkRestorer() { nexusflow::log::SetSink(previous); }
         std::shared_ptr<nexusflow::log::LogSink> previous;
     } sinkRestorer(previousSink);
@@ -1689,8 +1664,7 @@ int main(int argc, char** argv) {
     auto Finish = [&](int exitCode, bool passed, const std::string& errorText) -> int {
         if (!std::isfinite(result.durationMs) || result.durationMs <= 0.0) {
             const double elapsedMs =
-                std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - toolStart)
-                    .count();
+                std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - toolStart).count();
             result.durationMs = (std::isfinite(elapsedMs) && elapsedMs > 0.0) ? elapsedMs : 0.001;
         }
         // Match the three decimals written to results.csv.
@@ -1731,27 +1705,30 @@ int main(int argc, char** argv) {
             drops += outcome.framesIn - outcome.framesOut;
         }
         Log("INFO", "measurement_completed=" + BoolText(outcome.measurementCompleted));
-        Log("INFO", "frames_in=" + Integer(outcome.framesIn) + " frames_out=" +
-                         Integer(outcome.framesOut));
-        Log("INFO", "frames_dropped=" + Integer(drops) + " module_dropped_total=" +
-                         Integer(outcome.moduleDropped));
-        Log("INFO", "gpu_errors_total=" + Integer(gpuErrors) +
-                         " module_errors_total=" + Integer(outcome.moduleErrors) +
-                         " fused_failed=" + BoolText(outcome.fusedFailed));
+        Log("INFO", "frames_in=" + Integer(outcome.framesIn) + " frames_out=" + Integer(outcome.framesOut));
+        Log("INFO", "frames_dropped=" + Integer(drops) + " module_dropped_total=" + Integer(outcome.moduleDropped));
+        Log("INFO",
+            "gpu_errors_total=" + Integer(gpuErrors) + " module_errors_total=" + Integer(outcome.moduleErrors) +
+                " fused_failed=" + BoolText(outcome.fusedFailed));
         Log("INFO", "detections_total=" + Integer(outcome.detections));
         Log("INFO", "duration_ms=" + FormatDurationMs(result.durationMs));
         Log("INFO", "status=" + result.status);
 
         const std::string effectiveError = !errorText.empty() ? errorText : outcome.error;
         std::string jsonError;
-        if (!WriteMetricsJson(JoinPath(outDir, kMetricsJsonName), result, options, engineInfo,
-                              provenance, outcome, effectiveError, jsonError)) {
+        if (!WriteMetricsJson(JoinPath(outDir, kMetricsJsonName),
+                              result,
+                              options,
+                              engineInfo,
+                              provenance,
+                              outcome,
+                              effectiveError,
+                              jsonError)) {
             Log("WARN", "metrics_json_write_failed: " + jsonError);
         }
 
         std::string csvError;
-        const bool csvWritten =
-            WriteResultsCsvFile(JoinPath(outDir, kResultsCsvName), result, csvError);
+        const bool csvWritten = WriteResultsCsvFile(JoinPath(outDir, kResultsCsvName), result, csvError);
         int returnCode = exitCode;
         if (!csvWritten) {
             Log("ERROR", csvError);
@@ -1767,19 +1744,23 @@ int main(int argc, char** argv) {
                      << "  \"drops\": " << drops << ",\n"
                      << "  \"gpu_errors\": " << gpuErrors << "\n"
                      << "}\n";
-        if (!WriteTextFile(JoinPath(outDir, kMetricsContractJsonName), contractJson.str(),
-                           metricsError)) {
+        if (!WriteTextFile(JoinPath(outDir, kMetricsContractJsonName), contractJson.str(), metricsError)) {
             Log("WARN", "metrics_contract_json_write_failed: " + metricsError);
         }
         Log("INFO", "driver_completed=true");
         Log("INFO", "exit_code=" + Integer(returnCode));
         raw->Close();
-        std::printf("pipeline_benchmark mode=%s model=%s status=%s exit_code=%d duration_ms=%s "
-                    "frames_in=%llu frames_out=%llu log=%s\n",
-                    result.mode.c_str(), result.model.c_str(), result.status.c_str(), returnCode,
-                    FormatDurationMs(result.durationMs).c_str(),
-                    static_cast<unsigned long long>(outcome.framesIn),
-                    static_cast<unsigned long long>(outcome.framesOut), kRawLogName);
+        std::printf(
+            "pipeline_benchmark mode=%s model=%s status=%s exit_code=%d duration_ms=%s "
+            "frames_in=%llu frames_out=%llu log=%s\n",
+            result.mode.c_str(),
+            result.model.c_str(),
+            result.status.c_str(),
+            returnCode,
+            FormatDurationMs(result.durationMs).c_str(),
+            static_cast<unsigned long long>(outcome.framesIn),
+            static_cast<unsigned long long>(outcome.framesOut),
+            kRawLogName);
         std::fflush(stdout);
         std::fflush(stderr);
         return returnCode;
@@ -1811,17 +1792,14 @@ int main(int argc, char** argv) {
             }
         }
     }
-    Log("INFO", "options.mode=" + options.mode + " options.model=" + options.model +
-                     " options.task=" + options.task + " options.engine=" + options.engine +
-                     " options.onnx=" + (options.onnx.empty() ? std::string("<none>") : options.onnx) +
-                     " options.pattern=" + options.pattern + " options.format=" + options.format +
-                     " options.channels=" + Integer(options.channels) +
-                     " options.batch=" + Integer(options.batch) +
-                     " options.warmup_sec=" + Real(options.warmupSec) +
-                     " options.measure_sec=" + Real(options.measureSec) +
-                     " options.burst_busy_ms=" + Real(options.burstBusyMs) +
-                     " options.burst_idle_ms=" + Real(options.burstIdleMs) +
-                     " options.out_dir=" + outDir);
+    Log("INFO",
+        "options.mode=" + options.mode + " options.model=" + options.model + " options.task=" + options.task +
+            " options.engine=" + options.engine + " options.onnx=" +
+            (options.onnx.empty() ? std::string("<none>") : options.onnx) + " options.pattern=" + options.pattern +
+            " options.format=" + options.format + " options.channels=" + Integer(options.channels) +
+            " options.batch=" + Integer(options.batch) + " options.warmup_sec=" + Real(options.warmupSec) +
+            " options.measure_sec=" + Real(options.measureSec) + " options.burst_busy_ms=" + Real(options.burstBusyMs) +
+            " options.burst_idle_ms=" + Real(options.burstIdleMs) + " options.out_dir=" + outDir);
 
     if (!directoryOk) {
         return Finish(kExitRuntime, false, "cannot prepare output directory: " + directoryError);
@@ -1843,12 +1821,11 @@ int main(int argc, char** argv) {
     }
     const GpuDeviceInfo deviceInfo = GpuDevice::GetDeviceInfo(0);
     Log("INFO", "gpu.device_count=" + Integer(GpuDevice::GetDeviceCount()));
-    Log("INFO", "gpu.device0.id=" + Integer(deviceInfo.deviceId) +
-                     " gpu.device0.name=" + deviceInfo.name +
-                     " gpu.device0.total_memory_bytes=" + Integer(deviceInfo.totalMemoryBytes) +
-                     " gpu.device0.compute_capability=" + Integer(deviceInfo.computeMajor) + "." +
-                     Integer(deviceInfo.computeMinor) +
-                     " gpu.device0.is_mock=" + BoolText(deviceInfo.isMock));
+    Log("INFO",
+        "gpu.device0.id=" + Integer(deviceInfo.deviceId) + " gpu.device0.name=" + deviceInfo.name +
+            " gpu.device0.total_memory_bytes=" + Integer(deviceInfo.totalMemoryBytes) +
+            " gpu.device0.compute_capability=" + Integer(deviceInfo.computeMajor) + "." +
+            Integer(deviceInfo.computeMinor) + " gpu.device0.is_mock=" + BoolText(deviceInfo.isMock));
     if (deviceInfo.isMock) {
         const std::string message = "GPU device 0 reports is_mock=true; refusing to run";
         Log("ERROR", message);

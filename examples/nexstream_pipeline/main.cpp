@@ -1,3 +1,12 @@
+#include <nexusflow_gpu/GpuExtension.hpp>
+#include <nexusflow_gpu/modules/GpuBatcherModule.hpp>
+#include <nexusflow_gpu/modules/GpuInferModule.hpp>
+#include <nexusflow_gpu/modules/GpuPosePostprocessModule.hpp>
+#include <nexusflow_gpu/modules/GpuPostprocessModule.hpp>
+#include <nexusflow_gpu/modules/GpuPreprocessModule.hpp>
+#include <nexusflow_gpu/modules/GpuStructuredOutputModule.hpp>
+#include <nexusflow_gpu/modules/GpuTilingOsdModule.hpp>
+
 #include "DisplaySink.hpp"
 #include "FrameSlot.hpp"
 #include "NexStreamSourceModule.hpp"
@@ -8,14 +17,6 @@
 #include <nexusflow/Pipeline.hpp>
 #include <nexusflow/PipelineBuilder.hpp>
 #include <nexusflow/PipelineContext.hpp>
-#include <nexusflow_gpu/GpuExtension.hpp>
-#include <nexusflow_gpu/modules/GpuBatcherModule.hpp>
-#include <nexusflow_gpu/modules/GpuInferModule.hpp>
-#include <nexusflow_gpu/modules/GpuPosePostprocessModule.hpp>
-#include <nexusflow_gpu/modules/GpuPostprocessModule.hpp>
-#include <nexusflow_gpu/modules/GpuPreprocessModule.hpp>
-#include <nexusflow_gpu/modules/GpuStructuredOutputModule.hpp>
-#include <nexusflow_gpu/modules/GpuTilingOsdModule.hpp>
 
 #if NF_GPU_HAS_CUDA
 #include <cuda_runtime.h>
@@ -191,10 +192,8 @@ void ComputeTileSize(int routes, int width, int height, int& tileWidth, int& til
     double scale = 1.0;
     scale = std::min(scale, static_cast<double>(kMaxTileWidth) / width);
     scale = std::min(scale, static_cast<double>(kMaxTileHeight) / height);
-    scale = std::min(scale, static_cast<double>(kMaxCanvasWidth) /
-                                (static_cast<double>(grid.cols) * width));
-    scale = std::min(scale, static_cast<double>(kMaxCanvasHeight) /
-                                (static_cast<double>(grid.rows) * height));
+    scale = std::min(scale, static_cast<double>(kMaxCanvasWidth) / (static_cast<double>(grid.cols) * width));
+    scale = std::min(scale, static_cast<double>(kMaxCanvasHeight) / (static_cast<double>(grid.rows) * height));
 
     const int rawW = std::max(4, static_cast<int>(width * scale));
     const int rawH = std::max(2, static_cast<int>(height * scale));
@@ -291,12 +290,17 @@ void PrintRunSummary(const std::shared_ptr<PipelineContext>& ctx,
         maxRouteFrames = singleRouteDisplayed;
     }
 
-    const double avgAggregateFps =
-        elapsedSec > 0.0 ? static_cast<double>(totalFrames) / elapsedSec : 0.0;
-    LOG_INFO("Summary: mode={} elapsed={:.2f}s routes={} totalFrames={} avgAggregateFps={:.2f} "
-             "routeFramesMin={} routeFramesMax={}",
-             OutputModeName(outputMode), elapsedSec, routeCount, totalFrames, avgAggregateFps,
-             minRouteFrames, maxRouteFrames);
+    const double avgAggregateFps = elapsedSec > 0.0 ? static_cast<double>(totalFrames) / elapsedSec : 0.0;
+    LOG_INFO(
+        "Summary: mode={} elapsed={:.2f}s routes={} totalFrames={} avgAggregateFps={:.2f} "
+        "routeFramesMin={} routeFramesMax={}",
+        OutputModeName(outputMode),
+        elapsedSec,
+        routeCount,
+        totalFrames,
+        avgAggregateFps,
+        minRouteFrames,
+        maxRouteFrames);
 
     if (outputMode == OutputMode::kBoth && handles.structuredModule) {
         LOG_INFO("Summary (GpuStructuredOutputModule): emittedFrames={}",
@@ -312,7 +316,8 @@ void PrintRunSummary(const std::shared_ptr<PipelineContext>& ctx,
     }
     if (totalPlaceholders > 0) {
         LOG_WARN("Summary: {} placeholder frame(s) were emitted across {} source(s)",
-                 totalPlaceholders, handles.sources.size());
+                 totalPlaceholders,
+                 handles.sources.size());
     }
     if (totalReconnects > 0) {
         LOG_INFO("Summary: totalLiveReconnects={}", totalReconnects);
@@ -325,25 +330,25 @@ void PrintRunSummary(const std::shared_ptr<PipelineContext>& ctx,
     const Metrics& metrics = ctx->GetMetrics();
     const auto counters = metrics.GetAllCounters();
     for (const auto& counter : counters) {
-        if (counter.name.find("Display.") == 0 ||
-            counter.name.find("StructuredOutput.") == 0 ||
-            counter.name.find("Batcher.") == 0 ||
-            counter.name.find("Infer.") == 0 ||
+        if (counter.name.find("Display.") == 0 || counter.name.find("StructuredOutput.") == 0 ||
+            counter.name.find("Batcher.") == 0 || counter.name.find("Infer.") == 0 ||
             counter.name.find("Postprocess.") == 0) {
             LOG_INFO("Metric counter {} = {}", counter.name, counter.total);
         }
     }
     const auto summaries = metrics.GetAllSummaries();
     for (const auto& summary : summaries) {
-        if (summary.name.find("Display.") == 0 ||
-            summary.name.find("StructuredOutput.") == 0 ||
-            summary.name.find("Batcher.") == 0 ||
-            summary.name.find("Infer.") == 0 ||
+        if (summary.name.find("Display.") == 0 || summary.name.find("StructuredOutput.") == 0 ||
+            summary.name.find("Batcher.") == 0 || summary.name.find("Infer.") == 0 ||
             summary.name.find("Postprocess.") == 0 ||
-            (summary.name.find("Preprocess") == 0 &&
-             summary.name.find(".preprocessMs") != std::string::npos)) {
+            (summary.name.find("Preprocess") == 0 && summary.name.find(".preprocessMs") != std::string::npos)) {
             LOG_INFO("Metric summary {} items={} avg={:.3f}ms p95={:.3f}ms p99={:.3f}ms max={:.3f}ms",
-                     summary.name, summary.itemsTotal, summary.average, summary.p95, summary.p99, summary.max);
+                     summary.name,
+                     summary.itemsTotal,
+                     summary.average,
+                     summary.p95,
+                     summary.p99,
+                     summary.max);
         }
     }
     std::fflush(stdout);
@@ -481,8 +486,7 @@ std::unique_ptr<Pipeline> BuildMultiRoutePipeline(const std::vector<std::string>
     const int effectiveBatch = std::min(routes, maxBatch);
     const int visibleCells = std::min(routes, pageSize);
     const GridLayout grid = ComputeGrid(visibleCells);
-    const std::size_t preprocessGroupCount =
-        (routeCount + kRoutesPerPreprocessGroup - 1u) / kRoutesPerPreprocessGroup;
+    const std::size_t preprocessGroupCount = (routeCount + kRoutesPerPreprocessGroup - 1u) / kRoutesPerPreprocessGroup;
     const int maxInFlightFrames = (routes > 16) ? 4 : 8;
 
     auto batcher = std::make_shared<GpuBatcherModule>("Batcher", static_cast<std::size_t>(effectiveBatch));
@@ -541,10 +545,21 @@ std::unique_ptr<Pipeline> BuildMultiRoutePipeline(const std::vector<std::string>
     int srcOutWidth = 640;
     int srcOutHeight = 360;
     ComputeMultiRouteSourceSize(width, height, srcOutWidth, srcOutHeight);
-    LOG_INFO("Multi-route config: routes={} maxBatch={} skipInterval={} pageSize={} ({}x{} grid) "
-             "preprocessGroups={} maxInFlight={} srcDecode={}x{} (ref {}x{})",
-             routes, effectiveBatch, skipInterval, visibleCells, grid.cols, grid.rows,
-             preprocessGroupCount, maxInFlightFrames, srcOutWidth, srcOutHeight, width, height);
+    LOG_INFO(
+        "Multi-route config: routes={} maxBatch={} skipInterval={} pageSize={} ({}x{} grid) "
+        "preprocessGroups={} maxInFlight={} srcDecode={}x{} (ref {}x{})",
+        routes,
+        effectiveBatch,
+        skipInterval,
+        visibleCells,
+        grid.cols,
+        grid.rows,
+        preprocessGroupCount,
+        maxInFlightFrames,
+        srcOutWidth,
+        srcOutHeight,
+        width,
+        height);
 
     PipelineBuilder builder;
     builder.AddModules(batcher, infer, postprocess);
@@ -553,9 +568,8 @@ std::unique_ptr<Pipeline> BuildMultiRoutePipeline(const std::vector<std::string>
     }
 
     auto isLiveNetworkUri = [](const std::string& u) -> bool {
-        return u.rfind("rtsp://", 0) == 0 || u.rfind("rtsps://", 0) == 0 ||
-               u.rfind("rtmp://", 0) == 0 || u.rfind("http://", 0) == 0 ||
-               u.rfind("https://", 0) == 0 || u.rfind("srt://", 0) == 0 ||
+        return u.rfind("rtsp://", 0) == 0 || u.rfind("rtsps://", 0) == 0 || u.rfind("rtmp://", 0) == 0 ||
+               u.rfind("http://", 0) == 0 || u.rfind("https://", 0) == 0 || u.rfind("srt://", 0) == 0 ||
                u.rfind("udp://", 0) == 0;
     };
 
@@ -590,8 +604,7 @@ std::unique_ptr<Pipeline> BuildMultiRoutePipeline(const std::vector<std::string>
         builder.Connect(prep, batcher);
         builder.SetModuleConfig(prep->GetModuleName(), preprocessCfg);
     }
-    builder.Connect(batcher, infer)
-        .Connect(infer, postprocess);
+    builder.Connect(batcher, infer).Connect(infer, postprocess);
 
     if (outputMode == OutputMode::kOsd || outputMode == OutputMode::kBoth) {
         auto tiler = std::make_shared<GpuTilingOsdModule>("Display");
@@ -656,7 +669,7 @@ std::unique_ptr<Pipeline> BuildMultiRoutePipeline(const std::vector<std::string>
     return pipeline;
 }
 
-} // namespace
+}  // namespace
 
 int main(int argc, char** argv) {
     std::string uri = "third_party/test_clip_1080p.mp4";
@@ -815,9 +828,10 @@ int main(int argc, char** argv) {
             std::string parsedHost;
             std::uint16_t parsedPort = 0;
             if (!GpuStructuredOutputModule::ParseHostPort(metaUdpEndpoint, parsedHost, parsedPort)) {
-                LOG_ERROR("--meta-udp invalid endpoint '{}' (expected host:port or [ipv6]:port "
-                          "with port in 1..65535)",
-                          metaUdpEndpoint);
+                LOG_ERROR(
+                    "--meta-udp invalid endpoint '{}' (expected host:port or [ipv6]:port "
+                    "with port in 1..65535)",
+                    metaUdpEndpoint);
                 return 1;
             }
         } else if (arg == "--headless") {
@@ -831,8 +845,8 @@ int main(int argc, char** argv) {
             errno = 0;
             char* endPtr = nullptr;
             durationSec = std::strtod(valStr, &endPtr);
-            if (errno == ERANGE || endPtr == valStr || *endPtr != '\0' ||
-                !std::isfinite(durationSec) || durationSec <= 0.0) {
+            if (errno == ERANGE || endPtr == valStr || *endPtr != '\0' || !std::isfinite(durationSec) ||
+                durationSec <= 0.0) {
                 LOG_ERROR("--duration must be a finite number > 0, got '{}'", valStr);
                 return 1;
             }
@@ -874,26 +888,25 @@ int main(int argc, char** argv) {
         LOG_ERROR("--pose currently supports --output-mode osd only");
         return 1;
     }
-    if (outputMode == OutputMode::kOsd &&
-        (!metaJsonlPath.empty() || !metaUdpEndpoint.empty())) {
-        LOG_WARN("--meta-jsonl / --meta-udp have no effect in --output-mode osd; "
-                 "use --output-mode raw or --output-mode both to emit structured metadata");
+    if (outputMode == OutputMode::kOsd && (!metaJsonlPath.empty() || !metaUdpEndpoint.empty())) {
+        LOG_WARN(
+            "--meta-jsonl / --meta-udp have no effect in --output-mode osd; "
+            "use --output-mode raw or --output-mode both to emit structured metadata");
     }
     if (staggerMs < 0) {
         LOG_WARN("--stagger-ms must be >= 0, clamping {} to 0", staggerMs);
         staggerMs = 0;
     }
-    if (routes > 1 && staggerMs > 0 &&
-        staggerMs > std::numeric_limits<int>::max() / (routes - 1)) {
-        LOG_ERROR("--stagger-ms {} overflows int when multiplied by routes - 1 ({})",
-                  staggerMs, routes - 1);
+    if (routes > 1 && staggerMs > 0 && staggerMs > std::numeric_limits<int>::max() / (routes - 1)) {
+        LOG_ERROR("--stagger-ms {} overflows int when multiplied by routes - 1 ({})", staggerMs, routes - 1);
         return 1;
     }
 
     const bool needWindow = (!headless && outputMode != OutputMode::kRaw);
     if (needWindow && !SdlDisplayWindow::IsSupported()) {
-        LOG_ERROR("GUI display requires SDL3, which was not found at configure time "
-                  "(NF_GPU_HAS_SDL3=0). Rebuild with -DSDL3_DIR=<path> or pass --headless.");
+        LOG_ERROR(
+            "GUI display requires SDL3, which was not found at configure time "
+            "(NF_GPU_HAS_SDL3=0). Rebuild with -DSDL3_DIR=<path> or pass --headless.");
         return 1;
     }
 
@@ -901,8 +914,7 @@ int main(int argc, char** argv) {
     {
         const cudaError_t flagErr = cudaSetDeviceFlags(cudaDeviceScheduleBlockingSync);
         if (flagErr != cudaSuccess) {
-            LOG_WARN("cudaSetDeviceFlags(cudaDeviceScheduleBlockingSync) failed: {}",
-                     cudaGetErrorString(flagErr));
+            LOG_WARN("cudaSetDeviceFlags(cudaDeviceScheduleBlockingSync) failed: {}", cudaGetErrorString(flagErr));
         }
     }
 #endif
@@ -994,12 +1006,13 @@ int main(int argc, char** argv) {
         if (routes == 1) {
             std::snprintf(title, sizeof(title), "Nexusflow-gpu + NexStream demo (SDL3)");
         } else if (handles.tilingOsd && handles.tilingOsd->GetTotalPages() > 1) {
-            std::snprintf(title, sizeof(title),
+            std::snprintf(title,
+                          sizeof(title),
                           "Nexusflow-gpu + NexStream demo (SDL3)  |  %d routes  |  Page 1/%d",
-                          routes, handles.tilingOsd->GetTotalPages());
+                          routes,
+                          handles.tilingOsd->GetTotalPages());
         } else {
-            std::snprintf(title, sizeof(title),
-                          "Nexusflow-gpu + NexStream demo (SDL3)  |  %d routes", routes);
+            std::snprintf(title, sizeof(title), "Nexusflow-gpu + NexStream demo (SDL3)  |  %d routes", routes);
         }
         if (!window.Open(title, winW, winH)) {
             for (const auto& source : handles.sources) {
@@ -1043,17 +1056,16 @@ int main(int argc, char** argv) {
                     const int canvasW = handles.tilingOsd->GetCanvasWidth();
                     const int canvasH = handles.tilingOsd->GetCanvasHeight();
                     if (canvasW > 0 && canvasH > 0) {
-                        const double scale = std::min(
-                            static_cast<double>(action.windowWidth) / static_cast<double>(canvasW),
-                            static_cast<double>(action.windowHeight) / static_cast<double>(canvasH));
+                        const double scale =
+                            std::min(static_cast<double>(action.windowWidth) / static_cast<double>(canvasW),
+                                     static_cast<double>(action.windowHeight) / static_cast<double>(canvasH));
                         const double drawW = static_cast<double>(canvasW) * scale;
                         const double drawH = static_cast<double>(canvasH) * scale;
                         const double offsetX = (static_cast<double>(action.windowWidth) - drawW) * 0.5;
                         const double offsetY = (static_cast<double>(action.windowHeight) - drawH) * 0.5;
                         const double relX = static_cast<double>(action.clickX) - offsetX;
                         const double relY = static_cast<double>(action.clickY) - offsetY;
-                        if (scale > 0.0 && relX >= 0.0 && relX < drawW &&
-                            relY >= 0.0 && relY < drawH) {
+                        if (scale > 0.0 && relX >= 0.0 && relX < drawW && relY >= 0.0 && relY < drawH) {
                             const int cx = static_cast<int>(relX / scale);
                             const int cy = static_cast<int>(relY / scale);
                             if (handles.tilingOsd->GetFocusedRoute() >= 0) {
@@ -1113,38 +1125,58 @@ int main(int argc, char** argv) {
             const double fps = static_cast<double>(currentFrames - lastFpsFrames) / elapsed;
             if (!needWindow) {
                 LOG_INFO("Headless [{}]: routes={} frames={} fps={:.1f} detections={} poses={}",
-                         OutputModeName(outputMode), routes, currentFrames, fps, detections, poses);
+                         OutputModeName(outputMode),
+                         routes,
+                         currentFrames,
+                         fps,
+                         detections,
+                         poses);
             } else {
                 char title[192];
                 if (routes == 1) {
                     if (pose) {
-                        std::snprintf(title, sizeof(title),
+                        std::snprintf(title,
+                                      sizeof(title),
                                       "Nexusflow-gpu + NexStream (SDL3)  |  %.1f FPS  |  %zu poses",
-                                      fps, poses);
+                                      fps,
+                                      poses);
                     } else {
-                        std::snprintf(title, sizeof(title),
+                        std::snprintf(title,
+                                      sizeof(title),
                                       "Nexusflow-gpu + NexStream (SDL3)  |  %.1f FPS  |  %zu detections",
-                                      fps, detections);
+                                      fps,
+                                      detections);
                     }
                 } else {
-                    const int focused =
-                        handles.tilingOsd ? handles.tilingOsd->GetFocusedRoute() : -1;
-                    const int curPage =
-                        handles.tilingOsd ? handles.tilingOsd->GetCurrentPage() : 0;
-                    const int totalPages =
-                        handles.tilingOsd ? handles.tilingOsd->GetTotalPages() : 1;
+                    const int focused = handles.tilingOsd ? handles.tilingOsd->GetFocusedRoute() : -1;
+                    const int curPage = handles.tilingOsd ? handles.tilingOsd->GetCurrentPage() : 0;
+                    const int totalPages = handles.tilingOsd ? handles.tilingOsd->GetTotalPages() : 1;
                     if (focused >= 0) {
-                        std::snprintf(title, sizeof(title),
-                                      "Nexusflow-gpu + NexStream (SDL3)  |  %d routes  |  %.1f FPS  |  %zu detections  |  Focus CH %02d",
-                                      routes, fps, detections, focused);
+                        std::snprintf(title,
+                                      sizeof(title),
+                                      "Nexusflow-gpu + NexStream (SDL3)  |  %d routes  |  %.1f FPS  |  %zu detections  "
+                                      "|  Focus CH %02d",
+                                      routes,
+                                      fps,
+                                      detections,
+                                      focused);
                     } else if (totalPages > 1) {
-                        std::snprintf(title, sizeof(title),
-                                      "Nexusflow-gpu + NexStream (SDL3)  |  %d routes  |  %.1f FPS  |  %zu detections  |  Page %d/%d",
-                                      routes, fps, detections, curPage + 1, totalPages);
+                        std::snprintf(title,
+                                      sizeof(title),
+                                      "Nexusflow-gpu + NexStream (SDL3)  |  %d routes  |  %.1f FPS  |  %zu detections  "
+                                      "|  Page %d/%d",
+                                      routes,
+                                      fps,
+                                      detections,
+                                      curPage + 1,
+                                      totalPages);
                     } else {
-                        std::snprintf(title, sizeof(title),
+                        std::snprintf(title,
+                                      sizeof(title),
                                       "Nexusflow-gpu + NexStream (SDL3)  |  %d routes  |  %.1f FPS  |  %zu detections",
-                                      routes, fps, detections);
+                                      routes,
+                                      fps,
+                                      detections);
                     }
                 }
                 window.SetTitle(title);
@@ -1153,8 +1185,7 @@ int main(int argc, char** argv) {
             lastFpsTime = now;
         }
 
-        if (durationSec > 0.0 &&
-            std::chrono::duration<double>(now - runStart).count() >= durationSec) {
+        if (durationSec > 0.0 && std::chrono::duration<double>(now - runStart).count() >= durationSec) {
             break;
         }
 
@@ -1165,8 +1196,7 @@ int main(int argc, char** argv) {
         window.Close();
     }
 
-    const double totalElapsedSec =
-        std::chrono::duration<double>(std::chrono::steady_clock::now() - runStart).count();
+    const double totalElapsedSec = std::chrono::duration<double>(std::chrono::steady_clock::now() - runStart).count();
     auto ctx = pipeline->GetContext();
     for (const auto& source : handles.sources) {
         if (source) {

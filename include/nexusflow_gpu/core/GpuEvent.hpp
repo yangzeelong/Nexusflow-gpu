@@ -81,7 +81,7 @@ private:
     std::atomic<int> m_testStatusOverride{static_cast<int>(GpuEventStatus::kReady)};
 };
 
-} // namespace gpu
-} // namespace nexusflow
+}  // namespace gpu
+}  // namespace nexusflow
 
-#endif // NEXUSFLOW_GPU_CORE_GPU_EVENT_HPP
+#endif  // NEXUSFLOW_GPU_CORE_GPU_EVENT_HPP

@@ -1,16 +1,17 @@
 #include <nexusflow_gpu/GpuExtension.hpp>
+
 #include <nexusflow/Message.hpp>
 #include <nexusflow/Module.hpp>
 #include <nexusflow/Pipeline.hpp>
 #include <nexusflow/PipelineBuilder.hpp>
-
-#include <gtest/gtest.h>
 
 #include <atomic>
 #include <chrono>
 #include <future>
 #include <memory>
 #include <string>
+
+#include <gtest/gtest.h>
 
 namespace {
 
@@ -71,4 +72,4 @@ TEST(GpuScaffoldTest, RunsMinimalPipelineThroughGpuTarget) {
     EXPECT_EQ(42, sum.load());
 }
 
-} // namespace
+}  // namespace

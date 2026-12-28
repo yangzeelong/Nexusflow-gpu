@@ -1,12 +1,13 @@
 #ifndef NEXUSFLOW_GPU_OPS_PREPROCESS_OP_HPP
 #define NEXUSFLOW_GPU_OPS_PREPROCESS_OP_HPP
 
-#include <nexusflow/ErrorCode.hpp>
 #include <nexusflow_gpu/core/GpuBuffer.hpp>
 #include <nexusflow_gpu/core/GpuMemoryPool.hpp>
 #include <nexusflow_gpu/core/GpuStream.hpp>
 #include <nexusflow_gpu/payload/GpuPayload.hpp>
 #include <nexusflow_gpu/types/CoordTransform.hpp>
+
+#include <nexusflow/ErrorCode.hpp>
 
 #include <array>
 #include <cstddef>
@@ -80,13 +81,10 @@ public:
     ErrorCode Configure(const PreprocessConfig& config);
     const PreprocessConfig& GetConfig() const { return m_config; }
 
-    PreprocessOutput RunSingle(const GpuFrame& frame,
-                               GpuMemoryPool& outputPool,
-                               GpuStream& stream) const;
+    PreprocessOutput RunSingle(const GpuFrame& frame, GpuMemoryPool& outputPool, GpuStream& stream) const;
 
-    PreprocessOutput RunBatchDirect(const std::vector<GpuFrame>& frames,
-                                    GpuMemoryPool& outputPool,
-                                    GpuStream& stream) const;
+    PreprocessOutput
+    RunBatchDirect(const std::vector<GpuFrame>& frames, GpuMemoryPool& outputPool, GpuStream& stream) const;
 
     /// Crops @p crops from @p frames and resizes each to the configured target
     /// size with the same nearest-sample, channel-swap and normalization
@@ -101,7 +99,7 @@ private:
     PreprocessConfig m_config;
 };
 
-} // namespace gpu
-} // namespace nexusflow
+}  // namespace gpu
+}  // namespace nexusflow
 
-#endif // NEXUSFLOW_GPU_OPS_PREPROCESS_OP_HPP
+#endif  // NEXUSFLOW_GPU_OPS_PREPROCESS_OP_HPP

@@ -1,11 +1,12 @@
 #include "DisplaySink.hpp"
+#include <nexusflow_gpu/core/GpuImageOps.hpp>
+#include <nexusflow_gpu/ops/PostprocessTypes.hpp>
+
 #include "OsdStyle.hpp"
 
 #include <nexusflow/Logging.hpp>
 #include <nexusflow/Metrics.hpp>
 #include <nexusflow/PipelineContext.hpp>
-#include <nexusflow_gpu/core/GpuImageOps.hpp>
-#include <nexusflow_gpu/ops/PostprocessTypes.hpp>
 
 #include <cstring>
 #include <limits>
@@ -38,8 +39,7 @@ ByteTracker::Params PoseTrackerParams() {
 }
 
 bool SameCascadeFrame(const DetectionAttr& a, const DetectionAttr& b) {
-    if (a.frameId != b.frameId || a.cameraId != b.cameraId || a.streamId != b.streamId ||
-        a.stamp != b.stamp) {
+    if (a.frameId != b.frameId || a.cameraId != b.cameraId || a.streamId != b.streamId || a.stamp != b.stamp) {
         return false;
     }
     return !a.frameRef || !b.frameRef || a.frameRef.get() == b.frameRef.get();
@@ -54,11 +54,9 @@ FrameRef FirstValidCascadeRef(const DetectionAttrBatch& attrs) {
     return attrs.empty() ? FrameRef() : attrs.front().frameRef;
 }
 
-} // namespace
+}  // namespace
 
-DisplaySink::DisplaySink(std::string name,
-                         std::shared_ptr<FrameSlot> slot,
-                         int defaultDeviceId)
+DisplaySink::DisplaySink(std::string name, std::shared_ptr<FrameSlot> slot, int defaultDeviceId)
     : GpuModuleBase(std::move(name), defaultDeviceId),
       m_slot(std::move(slot)),
       m_metricDisplayedTotal(GetModuleName() + ".displayedTotal"),
@@ -72,8 +70,7 @@ ErrorCode DisplaySink::Configure(const Config& config) {
     m_modelWidth = config.GetValueOrDefault<int>("modelWidth", m_modelWidth);
     m_modelHeight = config.GetValueOrDefault<int>("modelHeight", m_modelHeight);
     if (m_modelWidth <= 0 || m_modelHeight <= 0) {
-        LOG_ERROR("DisplaySink '{}': invalid model size {}x{}",
-                  GetModuleName(), m_modelWidth, m_modelHeight);
+        LOG_ERROR("DisplaySink '{}': invalid model size {}x{}", GetModuleName(), m_modelWidth, m_modelHeight);
         return ErrorCode::FAILURE;
     }
     return ErrorCode::SUCCESS;
@@ -108,20 +105,25 @@ void DisplaySink::ProcessGpu(Message& inputMessage, GpuStream& stream) {
         return;
     }
     if (inputMessage.HasType<DetectBatchResult>()) {
-        LOG_WARN("DisplaySink '{}': internal DetectBatchResult is not a public sink input; "
-                 "connect the final DetectionAttrBatch (got {})",
-                 GetModuleName(), inputMessage.ToString());
+        LOG_WARN(
+            "DisplaySink '{}': internal DetectBatchResult is not a public sink input; "
+            "connect the final DetectionAttrBatch (got {})",
+            GetModuleName(),
+            inputMessage.ToString());
         return;
     }
     if (inputMessage.HasType<PoseResult>() || inputMessage.HasType<PoseBatchResult>() ||
         inputMessage.HasType<ClassifyResult>() || inputMessage.HasType<ClassifyBatchResult>()) {
-        LOG_WARN("DisplaySink '{}': raw cascade payload is not a public sink input; "
-                 "connect the final DetectionAttrBatch (got {})",
-                 GetModuleName(), inputMessage.ToString());
+        LOG_WARN(
+            "DisplaySink '{}': raw cascade payload is not a public sink input; "
+            "connect the final DetectionAttrBatch (got {})",
+            GetModuleName(),
+            inputMessage.ToString());
         return;
     }
     LOG_WARN("DisplaySink '{}': expected FrameDetections, FramePoses or DetectionAttrBatch, got {}",
-             GetModuleName(), inputMessage.ToString());
+             GetModuleName(),
+             inputMessage.ToString());
 }
 
 bool DisplaySink::ResolveFrame(const FrameRef& ref, GpuFrame& outFrame) {
@@ -152,26 +154,31 @@ bool DisplaySink::RenderAndDownload(const GpuFrame& frame,
     const int width = frame.width;
     const int height = frame.height;
     if (static_cast<std::size_t>(width) > (std::numeric_limits<std::size_t>::max() - 3u) / 3u) {
-        LOG_WARN("DisplaySink '{}': width {} overflows DIB stride for frame {}",
-                 GetModuleName(), width, frame.frameId);
+        LOG_WARN("DisplaySink '{}': width {} overflows DIB stride for frame {}", GetModuleName(), width, frame.frameId);
         return false;
     }
     const std::size_t rowBytes = static_cast<std::size_t>(width) * 3u;
     const std::size_t dibStride = (rowBytes + 3u) & ~static_cast<std::size_t>(3u);
-    const std::size_t pitchBytes =
-        frame.pitch > 0 ? static_cast<std::size_t>(frame.pitch) : rowBytes;
+    const std::size_t pitchBytes = frame.pitch > 0 ? static_cast<std::size_t>(frame.pitch) : rowBytes;
     if (pitchBytes < rowBytes ||
         static_cast<std::size_t>(height) > std::numeric_limits<std::size_t>::max() / pitchBytes ||
         static_cast<std::size_t>(height) > std::numeric_limits<std::size_t>::max() / dibStride) {
         LOG_WARN("DisplaySink '{}': invalid geometry {}x{} pitch={} for frame {}",
-                 GetModuleName(), width, height, frame.pitch, frame.frameId);
+                 GetModuleName(),
+                 width,
+                 height,
+                 frame.pitch,
+                 frame.frameId);
         return false;
     }
     const std::size_t rawBytes = pitchBytes * static_cast<std::size_t>(height);
     const std::size_t dstBytes = dibStride * static_cast<std::size_t>(height);
     if (frame.buffer->SizeBytes() < rawBytes) {
         LOG_WARN("DisplaySink '{}': buffer size {} smaller than required {} for frame {}",
-                 GetModuleName(), frame.buffer->SizeBytes(), rawBytes, frame.frameId);
+                 GetModuleName(),
+                 frame.buffer->SizeBytes(),
+                 rawBytes,
+                 frame.frameId);
         return false;
     }
 
@@ -179,8 +186,7 @@ bool DisplaySink::RenderAndDownload(const GpuFrame& frame,
     const bool needPinnedRealloc = (!m_pinnedFrame || m_pinnedFrame->SizeBytes() < dstBytes);
     if ((needWorkRealloc && m_workCanvas) || (needPinnedRealloc && m_pinnedFrame)) {
         if (!stream.Synchronize()) {
-            LOG_ERROR("DisplaySink '{}': stream synchronize failed before canvas reallocation",
-                      GetModuleName());
+            LOG_ERROR("DisplaySink '{}': stream synchronize failed before canvas reallocation", GetModuleName());
             return false;
         }
     }
@@ -190,10 +196,8 @@ bool DisplaySink::RenderAndDownload(const GpuFrame& frame,
     if (needPinnedRealloc) {
         m_pinnedFrame = GpuBuffer::Allocate(dstBytes, GetDeviceId(), MemoryType::kPinnedHost);
     }
-    if (!m_workCanvas || !m_workCanvas->IsValid() ||
-        !m_pinnedFrame || !m_pinnedFrame->IsValid()) {
-        LOG_ERROR("DisplaySink '{}': failed to allocate {} bytes work/pinned canvas",
-                  GetModuleName(), dstBytes);
+    if (!m_workCanvas || !m_workCanvas->IsValid() || !m_pinnedFrame || !m_pinnedFrame->IsValid()) {
+        LOG_ERROR("DisplaySink '{}': failed to allocate {} bytes work/pinned canvas", GetModuleName(), dstBytes);
         return false;
     }
 
@@ -207,8 +211,7 @@ bool DisplaySink::RenderAndDownload(const GpuFrame& frame,
     // the shared FrameCache buffer (essential in `--output-mode both`).
     if (pitchBytes == dibStride && frame.buffer->SizeBytes() == dstBytes) {
         if (!m_workCanvas->CopyFrom(*frame.buffer, &stream)) {
-            LOG_ERROR("DisplaySink '{}': CopyFrom failed for frame {}",
-                      GetModuleName(), frame.frameId);
+            LOG_ERROR("DisplaySink '{}': CopyFrom failed for frame {}", GetModuleName(), frame.frameId);
             return false;
         }
     } else {
@@ -225,29 +228,25 @@ bool DisplaySink::RenderAndDownload(const GpuFrame& frame,
                              width,
                              height,
                              stream)) {
-            LOG_ERROR("DisplaySink '{}': ResizeBlitBgr24 copy failed for frame {}",
-                      GetModuleName(), frame.frameId);
+            LOG_ERROR("DisplaySink '{}': ResizeBlitBgr24 copy failed for frame {}", GetModuleName(), frame.frameId);
             return false;
         }
     }
     syncGuard.Activate();
 
     if (!m_osdRenderer.Render(*m_workCanvas, width, height, dibStride, rects, lines, texts, stream)) {
-        LOG_ERROR("DisplaySink '{}': GpuOsdRenderer::Render failed for frame {}",
-                  GetModuleName(), frame.frameId);
+        LOG_ERROR("DisplaySink '{}': GpuOsdRenderer::Render failed for frame {}", GetModuleName(), frame.frameId);
         return false;
     }
 
     if (!m_workCanvas->CopyToHost(m_pinnedFrame->Data(), dstBytes, &stream)) {
-        LOG_ERROR("DisplaySink '{}': failed to download rendered frame {}",
-                  GetModuleName(), frame.frameId);
+        LOG_ERROR("DisplaySink '{}': failed to download rendered frame {}", GetModuleName(), frame.frameId);
         return false;
     }
     const bool synced = stream.Synchronize();
     syncGuard.Dismiss();
     if (!synced) {
-        LOG_ERROR("DisplaySink '{}': stream synchronization failed for frame {}",
-                  GetModuleName(), frame.frameId);
+        LOG_ERROR("DisplaySink '{}': stream synchronization failed for frame {}", GetModuleName(), frame.frameId);
         return false;
     }
 
@@ -373,7 +372,8 @@ void DisplaySink::ProcessCascadeAttrs(const DetectionAttrBatch& attrs, GpuStream
             // the cascade-specific cause actionable instead of silently losing
             // a whole batch.
             LOG_WARN("DisplaySink '{}': dropping final DetectionAttrBatch frame {} with missing or invalid FrameRef",
-                     GetModuleName(), group.front().frameId);
+                     GetModuleName(),
+                     group.front().frameId);
             start = end;
             continue;
         }
@@ -418,13 +418,16 @@ void DisplaySink::ProcessCascadeAttrs(const DetectionAttrBatch& attrs, GpuStream
             }
             if (attr.kind == DetectionAttrKind::kClassification) {
                 char label[80];
-                std::snprintf(label, sizeof(label), "%s %.2f",
+                std::snprintf(label,
+                              sizeof(label),
+                              "%s %.2f",
                               CocoClassName(attr.classId),
                               std::isfinite(attr.score) ? attr.score : 0.0f);
                 OsdText txt;
                 txt.x = static_cast<int>(attr.primary.box.x1);
                 txt.y = static_cast<int>(attr.primary.box.y1) - 36;
-                if (txt.y < 0) txt.y = 0;
+                if (txt.y < 0)
+                    txt.y = 0;
                 txt.utf8Text = label;
                 txt.textColor = OsdColor{255, 255, 255, 255};
                 txt.bgColor = OsdColor{255, 128, 64, 180};
@@ -476,6 +479,6 @@ void DisplaySink::PublishFrame(DisplayFrame frame) {
     }
 }
 
-} // namespace demo
-} // namespace gpu
-} // namespace nexusflow
+}  // namespace demo
+}  // namespace gpu
+}  // namespace nexusflow

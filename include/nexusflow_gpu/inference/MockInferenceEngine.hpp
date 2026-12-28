@@ -30,9 +30,8 @@ public:
     std::vector<TensorBindingSpec> GetInputSpecs() const override { return m_inputSpecs; }
     std::vector<TensorBindingSpec> GetOutputSpecs() const override { return m_outputSpecs; }
 
-    ErrorCode InferAsync(const std::vector<GpuTensor>& inputs,
-                         std::vector<GpuTensor>& outputs,
-                         GpuStream& stream) override;
+    ErrorCode
+    InferAsync(const std::vector<GpuTensor>& inputs, std::vector<GpuTensor>& outputs, GpuStream& stream) override;
 
 private:
     bool m_loaded = false;
@@ -42,7 +41,7 @@ private:
     std::vector<TensorBindingSpec> m_outputSpecs;
 };
 
-} // namespace gpu
-} // namespace nexusflow
+}  // namespace gpu
+}  // namespace nexusflow
 
-#endif // NEXUSFLOW_GPU_INFERENCE_MOCK_INFERENCE_ENGINE_HPP
+#endif  // NEXUSFLOW_GPU_INFERENCE_MOCK_INFERENCE_ENGINE_HPP
