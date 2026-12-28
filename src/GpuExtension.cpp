@@ -8,6 +8,7 @@
 #include <nexusflow_gpu/modules/ByteTrackModule.hpp>
 #include <nexusflow_gpu/modules/GpuBatcherModule.hpp>
 #include <nexusflow_gpu/modules/GpuInferModule.hpp>
+#include <nexusflow_gpu/modules/GpuModelInferModule.hpp>
 #include <nexusflow_gpu/modules/GpuModuleSchema.hpp>
 #include <nexusflow_gpu/modules/GpuPosePostprocessModule.hpp>
 #include <nexusflow_gpu/modules/GpuPostprocessModule.hpp>
@@ -20,7 +21,7 @@ namespace nexusflow {
 namespace gpu {
 
 const char* ExtensionVersion() {
-    return "0.1.0";
+    return NF_GPU_VERSION;
 }
 
 bool HasCudaSupport() {
@@ -40,6 +41,7 @@ void RegisterBuiltinGpuModules() {
     moduleFactory.Register<ByteTrackModule>("ByteTrackModule");
     moduleFactory.Register<GpuBatcherModule>("GpuBatcherModule");
     moduleFactory.Register<GpuInferModule>("GpuInferModule");
+    moduleFactory.Register<GpuModelInferModule>("GpuModelInferModule");
     moduleFactory.Register<GpuPosePostprocessModule>("GpuPosePostprocessModule");
     moduleFactory.Register<GpuPostprocessModule>("GpuPostprocessModule");
     moduleFactory.Register<GpuPreprocessModule>("GpuPreprocessModule");
@@ -49,6 +51,10 @@ void RegisterBuiltinGpuModules() {
 
     auto& schemaRegistry = GpuModuleSchemaRegistry::GetInstance();
     schemaRegistry.Register(ByteTrackModule::GetSchema());
+    schemaRegistry.Register(BuildGpuModelInferModuleSchema());
+    schemaRegistry.Register(BuildGpuPosePostprocessModuleSchema());
+    schemaRegistry.Register(BuildGpuPostprocessModuleSchema());
+    schemaRegistry.Register(BuildGpuPreprocessModuleSchema());
     schemaRegistry.Register(GpuStructuredOutputModule::GetSchema());
     schemaRegistry.Register(GpuTilingOsdModule::GetSchema());
     schemaRegistry.Register(MultiStreamSourceModule::GetSchema());

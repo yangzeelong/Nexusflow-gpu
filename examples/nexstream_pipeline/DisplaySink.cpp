@@ -5,6 +5,7 @@
 #include <nexusflow/Metrics.hpp>
 #include <nexusflow/PipelineContext.hpp>
 #include <nexusflow_gpu/core/GpuImageOps.hpp>
+#include <nexusflow_gpu/ops/PostprocessTypes.hpp>
 
 #include <cstring>
 #include <limits>
@@ -34,6 +35,23 @@ ByteTracker::Params PoseTrackerParams() {
     params.highThreshold = 0.25f;
     params.lowThreshold = 0.1f;
     return params;
+}
+
+bool SameCascadeFrame(const DetectionAttr& a, const DetectionAttr& b) {
+    if (a.frameId != b.frameId || a.cameraId != b.cameraId || a.streamId != b.streamId ||
+        a.stamp != b.stamp) {
+        return false;
+    }
+    return !a.frameRef || !b.frameRef || a.frameRef.get() == b.frameRef.get();
+}
+
+FrameRef FirstValidCascadeRef(const DetectionAttrBatch& attrs) {
+    for (std::size_t i = 0; i < attrs.size(); ++i) {
+        if (attrs[i].frameRef && attrs[i].frameRef->IsValid()) {
+            return attrs[i].frameRef;
+        }
+    }
+    return attrs.empty() ? FrameRef() : attrs.front().frameRef;
 }
 
 } // namespace
@@ -85,7 +103,24 @@ void DisplaySink::ProcessGpu(Message& inputMessage, GpuStream& stream) {
         ProcessPoses(inputMessage.Borrow<FramePoses>(), stream);
         return;
     }
-    LOG_WARN("DisplaySink '{}': expected FrameDetections or FramePoses, got {}",
+    if (const auto* attrs = inputMessage.BorrowPtr<DetectionAttrBatch>()) {
+        ProcessCascadeAttrs(*attrs, stream);
+        return;
+    }
+    if (inputMessage.HasType<DetectBatchResult>()) {
+        LOG_WARN("DisplaySink '{}': internal DetectBatchResult is not a public sink input; "
+                 "connect the final DetectionAttrBatch (got {})",
+                 GetModuleName(), inputMessage.ToString());
+        return;
+    }
+    if (inputMessage.HasType<PoseResult>() || inputMessage.HasType<PoseBatchResult>() ||
+        inputMessage.HasType<ClassifyResult>() || inputMessage.HasType<ClassifyBatchResult>()) {
+        LOG_WARN("DisplaySink '{}': raw cascade payload is not a public sink input; "
+                 "connect the final DetectionAttrBatch (got {})",
+                 GetModuleName(), inputMessage.ToString());
+        return;
+    }
+    LOG_WARN("DisplaySink '{}': expected FrameDetections, FramePoses or DetectionAttrBatch, got {}",
              GetModuleName(), inputMessage.ToString());
 }
 
@@ -319,6 +354,117 @@ void DisplaySink::ProcessPoses(const FramePoses& poses, GpuStream& stream) {
         return;
     }
     PublishFrame(std::move(out));
+}
+
+void DisplaySink::ProcessCascadeAttrs(const DetectionAttrBatch& attrs, GpuStream& stream) {
+    std::size_t start = 0;
+    while (start < attrs.size()) {
+        std::size_t end = start + 1u;
+        while (end < attrs.size() && SameCascadeFrame(attrs[start], attrs[end])) {
+            ++end;
+        }
+
+        std::vector<DetectionAttr> group(attrs.begin() + static_cast<std::ptrdiff_t>(start),
+                                         attrs.begin() + static_cast<std::ptrdiff_t>(end));
+        const FrameRef ref = FirstValidCascadeRef(group);
+        GpuFrame frame;
+        if (!ResolveFrame(ref, frame)) {
+            // Keep the legacy missing-frame behavior (warning + drop), but make
+            // the cascade-specific cause actionable instead of silently losing
+            // a whole batch.
+            LOG_WARN("DisplaySink '{}': dropping final DetectionAttrBatch frame {} with missing or invalid FrameRef",
+                     GetModuleName(), group.front().frameId);
+            start = end;
+            continue;
+        }
+
+        std::vector<Detection> primaries;
+        primaries.reserve(group.size());
+        for (std::size_t i = 0; i < group.size(); ++i) {
+            if (group[i].hasPrimary) {
+                primaries.push_back(group[i].primary);
+            }
+        }
+        const std::vector<int> primaryIds = m_tracker.Update(primaries);
+
+        DisplayFrame out;
+        out.detections = primaries;
+        out.trackIds = primaryIds;
+        // Keep every final cascade record on the UI hand-off.  The image
+        // reference itself is cleared so a display frame never extends the GPU
+        // lifetime of the source frame; all model/result fields stay intact.
+        out.detectionAttrs = group;
+        for (std::size_t i = 0; i < out.detectionAttrs.size(); ++i) {
+            out.detectionAttrs[i].ReleaseImageRef();
+        }
+
+        std::vector<OsdRect> rects;
+        std::vector<OsdLine> lines;
+        std::vector<OsdText> texts;
+        std::size_t primaryIndex = 0;
+        for (std::size_t i = 0; i < group.size(); ++i) {
+            const DetectionAttr& attr = group[i];
+            if (!attr.hasPrimary) {
+                continue;
+            }
+            const int tid = primaryIndex < primaryIds.size() ? primaryIds[primaryIndex] : -1;
+            ++primaryIndex;
+            // Geometry is final source-frame geometry. Do not scale by
+            // frame.width / m_modelWidth here.
+            AppendDetectionOsd(attr.primary, tid, rects, texts);
+
+            if (!attr.hasSecondary) {
+                continue;
+            }
+            if (attr.kind == DetectionAttrKind::kClassification) {
+                char label[80];
+                std::snprintf(label, sizeof(label), "%s %.2f",
+                              CocoClassName(attr.classId),
+                              std::isfinite(attr.score) ? attr.score : 0.0f);
+                OsdText txt;
+                txt.x = static_cast<int>(attr.primary.box.x1);
+                txt.y = static_cast<int>(attr.primary.box.y1) - 36;
+                if (txt.y < 0) txt.y = 0;
+                txt.utf8Text = label;
+                txt.textColor = OsdColor{255, 255, 255, 255};
+                txt.bgColor = OsdColor{255, 128, 64, 180};
+                txt.drawBg = true;
+                texts.push_back(std::move(txt));
+            } else if (attr.kind == DetectionAttrKind::kPose) {
+                std::vector<Detection> boxes;
+                boxes.reserve(attr.poses.size());
+                for (std::size_t p = 0; p < attr.poses.size(); ++p) {
+                    Detection box;
+                    box.box = attr.poses[p].box;
+                    box.classId = 0;
+                    box.score = attr.poses[p].score;
+                    boxes.push_back(box);
+                }
+                const std::vector<int> poseIds = m_poseTracker.Update(boxes);
+                for (std::size_t p = 0; p < attr.poses.size(); ++p) {
+                    const int poseTid = p < poseIds.size() ? poseIds[p] : -1;
+                    AppendPoseOsd(attr.poses[p], poseTid, rects, lines, texts);
+                    out.poses.push_back(attr.poses[p]);
+                    out.poseTrackIds.push_back(poseTid);
+                }
+            } else if (attr.kind == DetectionAttrKind::kSubDetection) {
+                for (std::size_t s = 0; s < attr.subDetections.size(); ++s) {
+                    AppendDetectionOsd(attr.subDetections[s], -1, rects, texts);
+                    out.detections.push_back(attr.subDetections[s]);
+                    out.trackIds.push_back(-1);
+                }
+            }
+        }
+
+        if (!RenderAndDownload(frame, rects, lines, texts, stream, out)) {
+            start = end;
+            continue;
+        }
+        // Payload identity is authoritative for a cascade frame.
+        out.frameId = group.front().frameId;
+        PublishFrame(std::move(out));
+        start = end;
+    }
 }
 
 void DisplaySink::PublishFrame(DisplayFrame frame) {

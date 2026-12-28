@@ -29,7 +29,7 @@ Nexusflow-gpu/
 │   ├── vision_pipeline/           #   Preprocess → Batcher → Infer(demo) → Postprocess 声明式流水线
 │   └── yolov8_trt/                #   YOLOv8n+TensorRT 端到端流水线与单线程直连基线
 ├── tools/                         # 工具程序
-│   ├── nms_ab_benchmark.cpp       #   NMS CPU/GPU A/B 基准
+│   ├── benchmarks/                   #   pipeline benchmark 驱动
 │   └── export_yolov8_trt.py       #   YOLOv8 ONNX → TensorRT engine 导出（封装 trtexec）
 ├── docs/                          # 文档（BENCHMARK.md：端到端实测数据与复现命令）
 ├── third_party/                   # 本地 SDK/模型/测试数据（.gitignore 排除）

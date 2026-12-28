@@ -4,6 +4,7 @@
 #include "ByteTracker.hpp"
 
 #include <nexusflow_gpu/modules/GpuModuleBase.hpp>
+#include <nexusflow_gpu/ops/CascadeTypes.hpp>
 #include <nexusflow_gpu/payload/GpuPayload.hpp>
 
 #include <atomic>
@@ -20,20 +21,30 @@ namespace nexusflow {
 namespace gpu {
 namespace demo {
 
-/// Lossless raw GPU frame handle + source-space structured detection/tracking results.
+/// Lossless raw GPU frame handle + source-space structured results.
+///
+/// Legacy DetectionBatch/FrameDetections inputs fill detections/trackIds.
+/// A final DetectionAttrBatch sets cascade=true and fills detectionAttrs with
+/// the complete lossless primary/secondary data; detections then holds every
+/// primary detection in final source coordinates (including trackId -1).
 ///
 /// The underlying pixel buffer in @ref rawFrame is never modified or downloaded
 /// by @ref StructuredOutputSink.
 struct RouteFrameResult {
     std::uint32_t routeId = 0;
+    std::uint32_t streamId = 0;
+    std::uint32_t cameraId = 0;
     std::uint64_t frameId = 0;
     std::int64_t ptsUs = 0;
     GpuFrame rawFrame;
     std::vector<Detection> detections;
     std::vector<int> trackIds;
+    std::vector<DetectionAttr> detectionAttrs;
+    bool cascade = false;
 };
 
-/// Mode 2.2 sink: pairs `DetectionBatch` or `FrameDetections` with the original
+/// Mode 2.2 sink: pairs `DetectionBatch`, `FrameDetections` or final
+/// `DetectionAttrBatch` with the original
 /// lossless `GpuFrame` (via zero-copy FrameCache lookup), runs per-route
 /// ByteTrack in model space, maps coordinates to original frame size, and emits
 /// `RouteFrameResult` to a C++ callback and optional JSONL file / UDP endpoint.
@@ -72,6 +83,8 @@ protected:
 
 private:
     void EmitRouteDetections(std::uint32_t routeId, const FrameDetections& dets);
+    void ProcessCascadeAttrs(const DetectionAttrBatch& attrs);
+    void EmitCascadeGroup(std::uint32_t routeId, const std::vector<DetectionAttr>& attrs);
     std::string FormatJsonLine(const RouteFrameResult& result) const;
     bool OpenUdpSocket();
     void CloseUdpSocket();

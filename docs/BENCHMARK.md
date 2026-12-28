@@ -134,7 +134,7 @@ $env:PATH = "$PWD\third_party\TensorRT-10.14.1.48\bin;$env:PATH"
 
 ## 4. CPU/GPU NMS A/B
 
-数据来源：README 实测记录与 [tools/nms_ab_benchmark.cpp](../tools/nms_ab_benchmark.cpp)。
+历史数据来源：v0.2.0 的 NMS CPU/GPU A/B 基准（已从 v0.3.0 仓库移除，可在 v0.2.0 tag 查看）。当前复现工具见 [tools/benchmarks/README.md](../tools/benchmarks/README.md)。
 
 `scoreThreshold=0.25`、`nmsIouThreshold=0.45`，每配置预热 10 次后取平均；`parity` 为逐框、逐分数与 CPU 结果严格比对：
 

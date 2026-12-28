@@ -1,0 +1,58 @@
+{
+  "schemaVersion": 1,
+  "environment": {
+    "gpu": "NVIDIA GeForce RTX 4070 SUPER, 12282 MiB",
+    "cuda": "13.4 (nvcc V13.4.59)",
+    "tensorrt": "10.14.1.48 (TensorRT v101401)",
+    "trtexec": "TensorRT v101401 [b48]; third_party/TensorRT-10.14.1.48/bin/trtexec.exe"
+  },
+  "models": [
+    {
+      "name": "tiny-detection",
+      "task": "detection",
+      "onnx": "third_party/tiny_dynamic_b32.onnx",
+      "engine": "third_party/tiny_dynamic_b32.engine",
+      "onnxSha256": "800e8c0aa4184247b7cfc6701a0dd777b70ad00fb8989ed33d9345ce3604b6e1",
+      "profileShapes": {
+        "input": ["-1", "3", "4", "4"],
+        "minBatch": 1,
+        "optBatch": 16,
+        "maxBatch": 32
+      },
+      "trtexecCommand": "\"third_party\\TensorRT-10.14.1.48\\bin\\trtexec.exe\" --onnx=third_party\\tiny_dynamic_b32.onnx --saveEngine=third_party\\tiny_dynamic_b32.engine --builderOptimizationLevel=3 --minShapes=input:1x3x4x4 --optShapes=input:16x3x4x4 --maxShapes=input:32x3x4x4 --fp16"
+    },
+    {
+      "name": "yolov8n-detection",
+      "task": "detection",
+      "onnx": "third_party/yolov8n_dynamic_b32.onnx",
+      "engine": "third_party/yolov8n_dynamic_b32.engine",
+      "onnxSha256": "2ed8d1b81d907e9f9c5056efd45469984b0a4c6c0f927e938dde17d9d8d21149",
+      "profileShapes": {
+        "input": ["-1", "3", "640", "640"],
+        "minBatch": 1,
+        "optBatch": 16,
+        "maxBatch": 32
+      },
+      "trtexecCommand": "\"third_party\\TensorRT-10.14.1.48\\bin\\trtexec.exe\" --onnx=third_party\\yolov8n_dynamic_b32.onnx --saveEngine=third_party\\yolov8n_dynamic_b32.engine --builderOptimizationLevel=3 --minShapes=images:1x3x640x640 --optShapes=images:16x3x640x640 --maxShapes=images:32x3x640x640 --fp16"
+    },
+    {
+      "name": "yolov8m-detection",
+      "task": "detection",
+      "onnx": "third_party/yolov8m_dynamic.onnx",
+      "engine": "third_party/yolov8m_dynamic.engine",
+      "onnxSha256": "f6756f08448b062ee264bded302f466f8a136b7f898a6b1a15bddf553dcdc1d5",
+      "profileShapes": {
+        "input": ["-1", "3", "640", "640"],
+        "minBatch": 1,
+        "optBatch": 16,
+        "maxBatch": 32
+      },
+      "trtexecCommand": "\"third_party\\TensorRT-10.14.1.48\\bin\\trtexec.exe\" --onnx=third_party\\yolov8m_dynamic.onnx --saveEngine=third_party\\yolov8m_dynamic.engine --builderOptimizationLevel=3 --minShapes=images:1x3x640x640 --optShapes=images:16x3x640x640 --maxShapes=images:32x3x640x640 --fp16"
+    }
+  ],
+  "cases": {
+    "batchSizes": [1, 2, 4, 8, 16, 32],
+    "channels": [1, 16, 64],
+    "patterns": ["steady", "burst"]
+  }
+}

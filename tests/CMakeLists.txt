@@ -5,8 +5,10 @@ endif()
 
 set(NF_GPU_TEST_SOURCES
   GpuCoreTest.cpp
+  GpuFrameBatcherTest.cpp
   GpuModuleBaseTest.cpp
   GpuPayloadTest.cpp
+  GpuPostprocessOpTest.cpp
   GpuPhase2Test.cpp
   GpuPhase3Test.cpp
   GpuPosePostprocessTest.cpp
@@ -17,6 +19,13 @@ set(NF_GPU_TEST_SOURCES
   GpuWave1ContractTest.cpp
   GpuWave2IntegrationTest.cpp
   GpuWave3M1ModulesTest.cpp
+  GpuModelInferModuleTest.cpp
+  GpuModelInferHotSwitchTest.cpp
+  GpuModelInferCascadeTest.cpp
+  GpuCascadeTypesTest.cpp
+  GpuRoiPreprocessTest.cpp
+  GpuCascadeSinkTest.cpp
+  GpuPipelineBenchmarkTest.cpp
 )
 if(NF_GPU_ENABLE_TENSORRT)
   list(APPEND NF_GPU_TEST_SOURCES GpuTensorRtTest.cpp)
@@ -30,6 +39,11 @@ target_link_libraries(nexusflow_gpu_tests
   PRIVATE
     Nexusflow::gpu
     gtest_main
+)
+
+target_include_directories(nexusflow_gpu_tests
+  PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/../tools/benchmarks
 )
 
 include(GoogleTest)

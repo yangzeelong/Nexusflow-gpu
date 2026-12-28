@@ -48,6 +48,15 @@ private:
     std::unordered_map<std::string, ModuleSchema> m_schemas;
 };
 
+/// Built-in schemas for modules whose headers are intentionally independent of
+/// the schema registry. The schema strings describe the configuration keys
+/// read by their Configure() implementations (including v0.3 cascade options
+/// on GpuModelInferModule).
+ModuleSchema BuildGpuModelInferModuleSchema();
+ModuleSchema BuildGpuPosePostprocessModuleSchema();
+ModuleSchema BuildGpuPostprocessModuleSchema();
+ModuleSchema BuildGpuPreprocessModuleSchema();
+
 } // namespace gpu
 } // namespace nexusflow
 

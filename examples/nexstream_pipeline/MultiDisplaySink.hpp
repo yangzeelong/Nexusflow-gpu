@@ -6,6 +6,7 @@
 
 #include <nexusflow_gpu/core/GpuOsd.hpp>
 #include <nexusflow_gpu/modules/GpuModuleBase.hpp>
+#include <nexusflow_gpu/ops/CascadeTypes.hpp>
 
 #include <atomic>
 #include <cstddef>
@@ -98,6 +99,9 @@ private:
     void InitCounters(std::size_t routeCount);
     void ProcessPerRoute(const DetectionBatch& batch, GpuStream& stream);
     void ProcessComposite(const DetectionBatch& batch, GpuStream& stream);
+    void ProcessCascadeAttrs(const DetectionAttrBatch& attrs, GpuStream& stream);
+    void ProcessCascadePerRoute(const DetectionAttrBatch& attrs, GpuStream& stream);
+    void ProcessCascadeComposite(const DetectionAttrBatch& attrs, GpuStream& stream);
 
     /// Publishes one already-downloaded frame to route @p routeId (per-route mode).
     void PublishRoute(std::uint32_t routeId,
@@ -107,6 +111,13 @@ private:
                       int width,
                       int height,
                       std::size_t pitchBytes);
+    void PublishCascadeRoute(std::uint32_t routeId,
+                             const std::vector<DetectionAttr>& attrs,
+                             const std::uint8_t* raw,
+                             std::size_t rawBytes,
+                             int width,
+                             int height,
+                             std::size_t pitchBytes);
 
     /// Per-route slots (used only when `m_compositeSlot` is null).
     std::vector<std::shared_ptr<FrameSlot>> m_slots;
@@ -153,6 +164,12 @@ private:
     std::vector<std::vector<int>> m_routeTrackIds;
     std::vector<int> m_routeSrcWidth;
     std::vector<int> m_routeSrcHeight;
+    /// Final cascade display cache, per route. Empty means legacy mode.
+    std::vector<std::vector<DetectionAttr>> m_routeCascadeAttrs;
+    /// Track id parallel to m_routeCascadeAttrs (marker entries carry -1).
+    std::vector<std::vector<int>> m_routeCascadeTrackIds;
+    std::vector<int> m_cascadeSrcWidth;
+    std::vector<int> m_cascadeSrcHeight;
     std::uint64_t m_compositeFrameId = 0;
 
     // Thread-safe per-route and aggregate frame counters.

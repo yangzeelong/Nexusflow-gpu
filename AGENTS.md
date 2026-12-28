@@ -12,7 +12,7 @@
 1. **零拷贝显存载荷与显式 `CloneAble<T>`**：`Message` 拷贝/广播只共享 `shared_ptr` Holder；需要独立显存副本时特化 `nexusflow::CloneAble<T>`。
 2. **禁止修改 `MessageMeta`**：帧号、PTS、Stream/Event 等 GPU 元数据必须放在自定义 Payload 中。
 3. **单消息单输出（ADR-0004）**：`Module::Process()` 每次调用至多发射一条逻辑输出；批处理通过 `GpuBatch` Payload 聚合传递。
-4. **同步 `Stop()` 可中断**：解码阻塞与 GPU 同步等待不可无限死等；源模块等待无帧时调用 `ReportBlockedWaitEnded()`。
+4. **源模块等待无帧时调用 `ReportBlockedWaitEnded()`**。
 5. **指标规范**：通过 `GetContext()->GetMetrics()` 上报，带模块名前缀，计数用 `*Total`，耗时用 `*Ms`。
 
 ## 3. 构建与测试

@@ -26,6 +26,28 @@ cudaError_t LaunchPreprocess(const std::uint8_t* src,
                              const float invStd[3],
                              cudaStream_t stream);
 
+/// Launches the same preprocessing kernel over the half-open source-pixel ROI
+/// [roiX, roiX + roiWidth) x [roiY, roiY + roiHeight). @p srcWidth/@p srcHeight
+/// and @p srcPitchBytes still describe the complete source frame. The ROI must
+/// be non-empty and contained in that frame.
+cudaError_t LaunchPreprocessRoi(const std::uint8_t* src,
+                                int srcWidth,
+                                int srcHeight,
+                                std::size_t srcPitchBytes,
+                                int srcChannels,
+                                bool swapChannels,
+                                float* dst,
+                                int dstWidth,
+                                int dstHeight,
+                                int roiX,
+                                int roiY,
+                                int roiWidth,
+                                int roiHeight,
+                                float scale,
+                                const float mean[3],
+                                const float invStd[3],
+                                cudaStream_t stream);
+
 /// Decodes [N, 6] rows of (x1, y1, x2, y2, score, classId), filtering by
 /// scoreThreshold. Compacted 6-float rows are written to @p dstCandidates and
 /// the candidate count to @p dstCount. @p dstCandidates must hold at least

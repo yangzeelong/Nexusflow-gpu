@@ -6,6 +6,7 @@
 
 #include <nexusflow_gpu/core/GpuOsd.hpp>
 #include <nexusflow_gpu/modules/GpuModuleBase.hpp>
+#include <nexusflow_gpu/ops/CascadeTypes.hpp>
 
 #include <cstddef>
 #include <memory>
@@ -16,9 +17,16 @@ namespace nexusflow {
 namespace gpu {
 namespace demo {
 
-/// Single-route sink that turns `FrameDetections` or `FramePoses` into a
+/// Single-route sink that turns `FrameDetections`, `FramePoses` or final
+/// `DetectionAttrBatch` into a
 /// finished BGR24 `DisplayFrame` with GPU OSD (boxes, skeletons, labels)
 /// already baked in on the GPU before a single D2H transfer.
+///
+/// One sink instance belongs to one pipeline. A `DetectionAttrBatch` is already
+/// in complete-source-frame coordinates: this sink never applies model scaling
+/// to it. It renders primary/secondary annotations and publishes the visual
+/// output only; full lossless cascade fields are available at the callback sink
+/// (GpuStructuredOutputModule).
 class DisplaySink : public GpuModuleBase {
 public:
     DisplaySink(std::string name,
@@ -49,6 +57,9 @@ private:
 
     /// Pose branch: `FramePoses` -> boxes with track ids plus keypoints.
     void ProcessPoses(const FramePoses& poses, GpuStream& stream);
+
+    /// Final cascade branch: complete source-frame annotations -> visual OSD.
+    void ProcessCascadeAttrs(const DetectionAttrBatch& attrs, GpuStream& stream);
 
     /// Hands @p frame to the UI thread and counts it.
     void PublishFrame(DisplayFrame frame);
