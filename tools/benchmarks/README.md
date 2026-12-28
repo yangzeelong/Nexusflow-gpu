@@ -62,9 +62,17 @@ python scripts\pipeline_stats.py compare .tmp\staged\stats.json .tmp\fused\stats
 
 For a comparison across two versions, run the same commands after building
 each checkout separately, then pass both `stats.json` files to `compare`.
+`run` reads `pipeline_benchmark.json` and records the driver's parsed actual
+`format` (e.g. `yolov8`) and `engine_sha256`/`engine_size_bytes`/
+`engine_max_batch_size` alongside the requested CLI values
+(`requested_engine`/`requested_format`).
+
 `compare` always prints the table and warnings, and exits non-zero when any
 run is not `passed`, has a non-zero `exit_code`, or when configuration keys
-(including `engine` and `format`) differ across runs.
+differ across runs. Engine identity is compared by `engine_sha256` when
+available, falling back to the canonical `engine` path for older stats files;
+`format` is compared using the actual driver-parsed value. Config keys missing
+from any input file are skipped with a warning instead of failing.
 
 Defaults: warmup 1.0 s, measure 10.0 s, channels 16, batch 16, pattern steady,
 threads 0, format auto.

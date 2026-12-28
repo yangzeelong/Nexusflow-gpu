@@ -1,6 +1,6 @@
 # GpuModelInferModule（Task 3/4 实现说明）
 
-`GpuModelInferModule` 直接继承 `nexusflow::Module`，在单一 worker 线程内完成：接收 `GpuFrame`、`FrameBatcher` 累积、`PreprocessOp`、向 N 个 `InferContext` 提交 batch、轮询完成事件、`PostprocessOp` 解码与结果发射。一个 `ModelGroup` 内只加载一份 `ModelEngine` 权重，N 个 `InferContext` 各自拥有独立 stream、IO 缓冲、内存池与完成事件。`standalone` 保持 Task 3/4 单级行为；`primary`/`secondary` 复用同一组引擎与调度资源完成 Task 5 级联。
+`GpuModelInferModule` 直接继承 `nexusflow::Module`，在单一 worker 线程内完成：接收 `GpuFrame`、`FrameBatcher` 累积、`PreprocessOp`、向 N 个 `InferContext` 提交 batch、事件驱动等待/收割完成（CUDA host callback 唤醒）、`PostprocessOp` 解码与结果发射。一个 `ModelGroup` 内只加载一份 `ModelEngine` 权重，N 个 `InferContext` 各自拥有独立 stream、IO 缓冲、内存池与完成事件。`standalone` 保持 Task 3/4 单级行为；`primary`/`secondary` 复用同一组引擎与调度资源完成 Task 5 级联。
 
 ## 1. 配置键
 
@@ -17,7 +17,7 @@
 | `bufferPolicy` | `"dropOldest"` | `dropOldest` 或 `block` |
 | `blockWaitTimeoutMs` | `1000` | Block 模式下从首次 `kFull` 起算的超时上限 |
 | `maxBatchWaitMs` | `5` | 未满 batch 的最长等待；0 表示不按时间触发 partial flush |
-| `pollIntervalMs` | `1` | 完成轮询与 Block 等待的粒度 |
+| `pollIntervalMs` | `1` | 非阻塞完成轮询周期；Block/级联等待由 CUDA host callback + `condition_variable`（`StreamCompletionNotifier`）事件驱动唤醒，`pollIntervalMs` 仅作为回调未触发/不可用时的回退超时粒度 |
 | `idleWakeMs` | `10` | 健康空闲时最长 idle 唤醒间隔（保证 reload 能被观察到） |
 | `reloadSwitchTimeoutMs` | `5000` | loader 等待 worker claim/完成切换的上限 |
 | `targetWidth`/`targetHeight` | `640`/`640` | 预处理目标尺寸 |
@@ -74,7 +74,7 @@ void MapPointToSource(float& x, float& y) const;                        // 无 c
 ### 3.3 Block 模式（无新线程/队列）
 
 1. 首次 `Push` 返回 `kFull` 时记录 `blockDeadline = now + blockWaitTimeoutMs`（只设一次）。
-2. 循环：非阻塞轮询 active/draining → `TrySubmitBatches` → 允许时发射一条已就绪结果 → 重试 `Push` → 若仍满且到达 deadline 则超时；否则 `sleep_for(min(pollIntervalMs, 剩余时间))`。
+2. 循环：非阻塞轮询 active/draining → `SubmitAll`（提交 full/到期 partial）→ 允许时发射一条已就绪结果 → 重试 `Push` → 若仍满且到达 deadline 则超时；否则在 `StreamCompletionNotifier` 上等待：每次提交后在 stream 尾部挂 CUDA host callback，完成时递增 generation 并通过 `condition_variable` 立即唤醒，等待上限 `wake = min(now + pollIntervalMs, pendingDeadline)`，`pollIntervalMs` 只作为回调未触发/不可用时的回退超时粒度。
 3. 正在阻塞的 `Process` 不返回，worker 不再拉取后续消息；上游边队列填满后由已有 `kBlock` 策略向上游传播背压。
 4. 正常 Block 模式不丢帧：pending 帧只通过 `Push` 成功进入 batcher，或显式超时/错误计数路径离开；batcher/slot/completed 中的帧不被丢弃。
 5. 超时是**显式软错误并进入 terminal**：`blockWaitTimeoutsTotal++`，pending 帧计入 `framesDroppedOnBlockTimeoutTotal`；其余保留帧在错误清理时计入 `framesDroppedAfterErrorTotal`。已在本调用真正发射输出时，错误延迟到下一次 `Process`/`OnIdleTimeout` 抛出（`GetNextIdleDeadline` 返回 now 立即触发）；否则本调用直接抛出，由框架写入 `PipelineSnapshot::code=FAILURE`/`msg` 并触发 `OnError`。若输出已 staged 后直接 throw 会被 `Module` 清除 staged 输出，因此采用 deferred 机制。下一次调用交付失败前若运行被 Stop 终止，该错误只在日志/指标中记录（限制见 §6）。

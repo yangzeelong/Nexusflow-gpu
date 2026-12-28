@@ -425,6 +425,51 @@ TEST(GpuModelInferModuleTest, BlockWaitMakesRoomWithoutDroppingFrames) {
     ASSERT_EQ(ErrorCode::SUCCESS, pipeline->DeInit());
 }
 
+TEST(GpuModelInferModuleTest, IdleDeadlineAdvancesWhenPartialBatchDueButAllContextsBusy) {
+    Config cfg = MakeBaseConfig();
+    cfg.Add("maxBatchSize", 2);
+    cfg.Add("numContexts", 1);
+    cfg.Add("maxBufferedFramesPerCamera", 4);
+    cfg.Add("maxBatchWaitMs", 5);
+    cfg.Add("pollIntervalMs", 50);
+    cfg.Add("idleWakeMs", 200);
+
+    auto module = std::make_shared<GpuModelInferModule>("infer");
+    ASSERT_EQ(ErrorCode::SUCCESS, module->Configure(cfg));
+    ASSERT_EQ(ErrorCode::SUCCESS, module->Init());
+
+    std::shared_ptr<GpuEvent> event = module->GetTestActiveCompletionEvent(0);
+    ASSERT_NE(nullptr, event);
+    event->SetTestStatusOverride(true, GpuEventStatus::kPending);
+
+    // Frame 1 flushes as a due partial batch and occupies the only context.
+    Message first = MakeMessage(MakeFrame(0, 1));
+    ASSERT_NO_THROW(module->Process(first));
+    std::this_thread::sleep_for(std::chrono::milliseconds(15));
+    module->OnIdleTimeout();
+
+    // Frame 2 is buffered; its partial-batch deadline expires while the only
+    // context is still held pending.
+    Message second = MakeMessage(MakeFrame(0, 2));
+    ASSERT_NO_THROW(module->Process(second));
+    std::this_thread::sleep_for(std::chrono::milliseconds(15));
+    module->OnIdleTimeout();
+
+    const auto before = std::chrono::steady_clock::now();
+    std::chrono::steady_clock::time_point deadline;
+    ASSERT_TRUE(module->GetNextIdleDeadline(deadline));
+    // Regression: when the partial batch is due but every context is busy, the
+    // deadline must advance to the next poll/idle wake instead of returning an
+    // already-expired "now" that makes the worker busy-spin.
+    const auto delta = deadline - before;
+    EXPECT_GE(delta, std::chrono::milliseconds(20));
+    EXPECT_LE(delta, std::chrono::milliseconds(100));
+    EXPECT_FALSE(module->IsFailed());
+
+    event->SetTestStatusOverride(false);
+    ASSERT_EQ(ErrorCode::SUCCESS, module->DeInit());
+}
+
 TEST(GpuModelInferModuleTest, PipelineStopDoesNotWaitForPendingGpuJob) {
     auto src = std::make_shared<PassiveSource>("src");
     auto module = std::make_shared<GpuModelInferModule>("infer");

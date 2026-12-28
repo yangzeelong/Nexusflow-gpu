@@ -3,8 +3,10 @@
 
 The script is a thin reproduction helper around the C++ benchmark driver
 (nexusflow_gpu_pipeline_benchmark).  It runs one pipeline configuration, reads
-the driver's results.csv / metrics.json, writes a normalized stats.json, and
-can compare two or more stats.json files produced by separate builds.
+the driver's results.csv / metrics.json / pipeline_benchmark.json, writes a
+normalized stats.json (recording the driver's parsed actual format, engine
+path/size/SHA-256 alongside the requested CLI values), and can compare two or
+more stats.json files produced by separate builds.
 
 Examples:
   python scripts/pipeline_stats.py run --mode staged --engine model.engine --out-dir .tmp/run-staged
@@ -12,7 +14,11 @@ Examples:
 
 The compare command prints the comparison table and warnings, and exits
 non-zero when any run is not passed, has a non-zero exit_code, or when the
-compared configuration (including engine/format) differs across runs.
+compared configuration differs across runs.  Engine identity is compared by
+engine_sha256 when available, falling back to the canonical engine path for
+older stats.json files; actual format is compared instead of the requested
+--format value.  Config keys that are missing from any input file are skipped
+with a warning instead of failing the comparison.
 """
 from __future__ import annotations
 
@@ -54,7 +60,12 @@ STAT_KEYS = [
     "warmup_sec",
     "measure_sec",
     "engine",
+    "requested_engine",
     "format",
+    "requested_format",
+    "engine_sha256",
+    "engine_size_bytes",
+    "engine_max_batch_size",
     "status",
     "exit_code",
     "frames_in",
@@ -128,6 +139,7 @@ def parse_int(value: Any, default: int = 0) -> int:
 def build_stats(
     row: Dict[str, str],
     metrics: Dict[str, Any],
+    benchmark: Dict[str, Any],
     args: argparse.Namespace,
     out_dir: Path,
     exe: Path,
@@ -136,7 +148,9 @@ def build_stats(
     frames_in = parse_int(row.get("frames_in"))
     frames_out = parse_int(row.get("frames_out"))
     fps = (frames_out * 1000.0 / duration_ms) if duration_ms > 0.0 else 0.0
-    return {
+    actual_engine = benchmark.get("engine") or args.engine
+    actual_format = benchmark.get("format") or args.format
+    stats: Dict[str, Any] = {
         "mode": row.get("mode", args.mode),
         "model": row.get("model", args.model),
         "task": row.get("task", args.task),
@@ -146,8 +160,10 @@ def build_stats(
         "threads": args.threads,
         "warmup_sec": args.warmup_sec,
         "measure_sec": args.measure_sec,
-        "engine": args.engine,
-        "format": args.format,
+        "engine": actual_engine,
+        "requested_engine": args.engine,
+        "format": actual_format,
+        "requested_format": args.format,
         "status": row.get("status", "failed"),
         "exit_code": parse_int(row.get("exit_code"), 1),
         "frames_in": frames_in,
@@ -160,6 +176,13 @@ def build_stats(
         "out_dir": str(out_dir),
         "raw_log": row.get("log", ""),
     }
+    if benchmark.get("engine_sha256"):
+        stats["engine_sha256"] = benchmark["engine_sha256"]
+    if "engine_size_bytes" in benchmark:
+        stats["engine_size_bytes"] = parse_int(benchmark.get("engine_size_bytes"), 0)
+    if "engine_max_batch_size" in benchmark:
+        stats["engine_max_batch_size"] = parse_int(benchmark.get("engine_max_batch_size"), 0)
+    return stats
 
 
 def cmd_run(args: argparse.Namespace) -> int:
@@ -226,7 +249,8 @@ def cmd_run(args: argparse.Namespace) -> int:
         return fail(f"benchmark did not produce valid results.csv (exit {completed.returncode}): {exc}")
 
     metrics = read_json_file(out_dir / "metrics.json")
-    stats = build_stats(row, metrics, args, out_dir, exe)
+    benchmark = read_json_file(out_dir / "pipeline_benchmark.json")
+    stats = build_stats(row, metrics, benchmark, args, out_dir, exe)
     stats["process_exit_code"] = completed.returncode
     stats["wall_sec"] = round(wall, 3)
     stats_path = out_dir / "stats.json"
@@ -262,9 +286,54 @@ def compare_config_keys() -> List[str]:
         "threads",
         "warmup_sec",
         "measure_sec",
-        "engine",
-        "format",
     ]
+
+
+def has_value(item: Dict[str, Any], key: str) -> bool:
+    value = item.get(key)
+    return value is not None and value != ""
+
+
+def canonical_engine_path(value: Any) -> str:
+    return os.path.normcase(os.path.normpath(str(value)))
+
+
+def compare_config(entries: List[tuple]) -> bool:
+    stats = [item for _, item in entries]
+    failed = False
+
+    def check_values(key: str, values: List[str]) -> None:
+        nonlocal failed
+        if len(set(values)) > 1:
+            failed = True
+            print(f"warning: config '{key}' differs across runs: {', '.join(values)}", file=sys.stderr)
+
+    for key in compare_config_keys() + ["format"]:
+        missing = [name for name, item in entries if not has_value(item, key)]
+        if missing:
+            print(
+                f"warning: skipping config '{key}' (missing in: {', '.join(missing)})",
+                file=sys.stderr,
+            )
+            continue
+        check_values(key, [str(item.get(key, "")) for item in stats])
+
+    if all(has_value(item, "engine_sha256") for item in stats):
+        check_values("engine_sha256", [str(item["engine_sha256"]) for item in stats])
+    elif all(has_value(item, "engine") for item in stats):
+        if not all(has_value(item, "engine_sha256") for item in stats):
+            print(
+                "warning: engine_sha256 missing in one or more runs; "
+                "comparing canonical engine path instead",
+                file=sys.stderr,
+            )
+        check_values("engine", [canonical_engine_path(item["engine"]) for item in stats])
+    else:
+        print(
+            "warning: skipping config 'engine' (engine_sha256/engine missing in one or more runs)",
+            file=sys.stderr,
+        )
+    return failed
 
 
 def cmd_compare(args: argparse.Namespace) -> int:
@@ -287,6 +356,8 @@ def cmd_compare(args: argparse.Namespace) -> int:
         ("fps", "fps"),
         ("drops", "drops"),
         ("gpu_errors", "gpu_errors"),
+        ("format", "format"),
+        ("engine_sha256", "engine_sha256"),
     ]:
         values = [str(item.get(key, "")) for item in stats]
         rows.append([label] + values)
@@ -325,11 +396,8 @@ def cmd_compare(args: argparse.Namespace) -> int:
         if exit_code != 0:
             failed = True
             print(f"warning: run '{name}' exit_code is {exit_code} (expected 0)", file=sys.stderr)
-    for key in compare_config_keys():
-        values = [str(item.get(key, "")) for item in stats]
-        if len(set(values)) > 1:
-            failed = True
-            print(f"warning: config '{key}' differs across runs: {', '.join(values)}", file=sys.stderr)
+    if compare_config(entries):
+        failed = True
     if failed:
         print("compare: FAILED (non-passed run or config mismatch)", file=sys.stderr)
         return 1
