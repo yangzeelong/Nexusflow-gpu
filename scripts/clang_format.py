@@ -49,19 +49,17 @@ VIOLATION_RE = re.compile(r"^(.*?):\d+:\d+: (?:error|warning):")
 
 
 def find_clang_format(explicit: Optional[str]) -> str:
-    candidates: List[str] = []
-    if explicit:
-        candidates.append(explicit)
-    env = os.environ.get("CLANG_FORMAT")
-    if env:
-        candidates.append(env)
+    candidate = explicit or os.environ.get("CLANG_FORMAT")
+    if candidate:
+        source = "--clang-format" if explicit else "CLANG_FORMAT"
+        resolved = shutil.which(candidate) or candidate
+        path = Path(resolved).resolve()
+        if path.is_file():
+            return str(path)
+        raise SystemExit(f"error: clang-format not found at '{candidate}' (from {source})")
     found = shutil.which("clang-format")
     if found:
-        candidates.append(found)
-    for candidate in candidates:
-        resolved = shutil.which(candidate) or candidate
-        if Path(resolved).is_file():
-            return resolved
+        return found
     raise SystemExit(
         "error: clang-format not found; install LLVM/clang-format, add it to "
         "PATH, or pass --clang-format / set CLANG_FORMAT"
@@ -149,12 +147,14 @@ def main() -> int:
 
     non_compliant: List[str] = []
     failed_batches: List[subprocess.CompletedProcess] = []
+    failed_files = 0
     for batch in make_batches(files):
         result = run_clang_format(binary, batch, args.check)
         if result.returncode == 0:
             continue
         if not args.check:
             failed_batches.append(result)
+            failed_files += len(batch)
             continue
         output = (result.stdout or "") + (result.stderr or "")
         matched = set()
@@ -166,12 +166,13 @@ def main() -> int:
             non_compliant.extend(sorted(matched))
         else:
             failed_batches.append(result)
+            failed_files += len(batch)
 
     if failed_batches:
         for result in failed_batches:
             sys.stderr.write(result.stderr or "")
             sys.stderr.write(result.stdout or "")
-        print(f"clang-format failed for {len(files)} file(s) checked.")
+        print(f"clang-format failed for {failed_files} of {len(files)} file(s).")
         return 1
 
     if args.check:
