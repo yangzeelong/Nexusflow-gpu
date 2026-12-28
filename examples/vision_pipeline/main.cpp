@@ -1,14 +1,15 @@
+#include <nexusflow_gpu/GpuExtension.hpp>
+#include <nexusflow_gpu/core/GpuDevice.hpp>
+#include <nexusflow_gpu/core/GpuMemoryPool.hpp>
+#include <nexusflow_gpu/inference/IInferenceEngine.hpp>
+#include <nexusflow_gpu/payload/GpuPayload.hpp>
+
 #include <nexusflow/Logging.hpp>
 #include <nexusflow/Message.hpp>
 #include <nexusflow/Module.hpp>
 #include <nexusflow/ModuleFactory.hpp>
 #include <nexusflow/Pipeline.hpp>
 #include <nexusflow/PipelineContext.hpp>
-#include <nexusflow_gpu/GpuExtension.hpp>
-#include <nexusflow_gpu/core/GpuDevice.hpp>
-#include <nexusflow_gpu/core/GpuMemoryPool.hpp>
-#include <nexusflow_gpu/inference/IInferenceEngine.hpp>
-#include <nexusflow_gpu/payload/GpuPayload.hpp>
 
 #include <atomic>
 #include <chrono>
@@ -72,9 +73,8 @@ public:
     std::vector<TensorBindingSpec> GetInputSpecs() const override { return {}; }
     std::vector<TensorBindingSpec> GetOutputSpecs() const override { return {}; }
 
-    ErrorCode InferAsync(const std::vector<GpuTensor>& inputs,
-                         std::vector<GpuTensor>& outputs,
-                         GpuStream& stream) override {
+    ErrorCode
+    InferAsync(const std::vector<GpuTensor>& inputs, std::vector<GpuTensor>& outputs, GpuStream& stream) override {
         if (!m_loaded) {
             return ErrorCode::FAILURE;
         }
@@ -82,9 +82,24 @@ public:
         for (std::size_t i = 0; i < inputs.size(); ++i) {
             // [3, 6] -> (x1, y1, x2, y2, score, classId)
             const float rows[3 * 6] = {
-                10.0f, 10.0f, 50.0f, 50.0f, 0.92f, 0.0f, // kept
-                12.0f, 12.0f, 52.0f, 52.0f, 0.75f, 0.0f, // suppressed by NMS
-                60.0f, 60.0f, 90.0f, 90.0f, 0.20f, 1.0f, // filtered by scoreThreshold
+                10.0f,
+                10.0f,
+                50.0f,
+                50.0f,
+                0.92f,
+                0.0f,  // kept
+                12.0f,
+                12.0f,
+                52.0f,
+                52.0f,
+                0.75f,
+                0.0f,  // suppressed by NMS
+                60.0f,
+                60.0f,
+                90.0f,
+                90.0f,
+                0.20f,
+                1.0f,  // filtered by scoreThreshold
             };
 
             GpuTensor out;
@@ -108,7 +123,7 @@ private:
     bool m_loaded = false;
 };
 
-} // namespace
+}  // namespace
 
 int main(int argc, char** argv) {
     std::string yamlPath = (argc > 1) ? argv[1] : "examples/vision_pipeline/pipeline.yaml";
@@ -116,9 +131,8 @@ int main(int argc, char** argv) {
     RegisterBuiltinGpuModules();
     ModuleFactory::GetInstance().Register<DemoPassiveSource>("DemoPassiveSource");
     ModuleFactory::GetInstance().Register<DemoDetectionSink>("DemoDetectionSink");
-    InferenceEngineFactory::GetInstance().Register("demo_detector", []() {
-        return std::unique_ptr<IInferenceEngine>(new DemoDetectorEngine());
-    });
+    InferenceEngineFactory::GetInstance().Register(
+        "demo_detector", []() { return std::unique_ptr<IInferenceEngine>(new DemoDetectorEngine()); });
 
     LOG_INFO("Loading YAML vision pipeline from '{}' (CUDA={})", yamlPath, HasCudaSupport() ? "ON" : "OFF");
 

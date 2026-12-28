@@ -1,7 +1,7 @@
-#include <nexusflow_gpu/core/GpuStream.hpp>
-
 #include <nexusflow_gpu/core/GpuDevice.hpp>
 #include <nexusflow_gpu/core/GpuEvent.hpp>
+#include <nexusflow_gpu/core/GpuStream.hpp>
+
 #include <nexusflow/Logging.hpp>
 
 #if NF_GPU_HAS_CUDA
@@ -101,5 +101,5 @@ bool GpuStream::Query() const {
 #endif
 }
 
-} // namespace gpu
-} // namespace nexusflow
+}  // namespace gpu
+}  // namespace nexusflow

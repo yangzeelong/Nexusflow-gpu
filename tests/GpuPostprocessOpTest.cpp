@@ -1,5 +1,3 @@
-#include <gtest/gtest.h>
-
 #include <nexusflow_gpu/core/GpuBuffer.hpp>
 #include <nexusflow_gpu/core/GpuDevice.hpp>
 #include <nexusflow_gpu/ops/PostprocessOp.hpp>
@@ -11,6 +9,8 @@
 #include <stdexcept>
 #include <utility>
 #include <vector>
+
+#include <gtest/gtest.h>
 
 namespace nexusflow {
 namespace gpu {
@@ -24,9 +24,7 @@ FrameStamp MakeStamp(std::uint32_t sourceId, std::uint64_t frameIndex, std::int6
     return stamp;
 }
 
-PostprocessItem MakeItem(const FrameStamp& stamp,
-                         const FrameRef& frameRef = FrameRef(),
-                         std::uint32_t routeId = 0) {
+PostprocessItem MakeItem(const FrameStamp& stamp, const FrameRef& frameRef = FrameRef(), std::uint32_t routeId = 0) {
     PostprocessItem item;
     item.stamp = stamp;
     item.frameRef = frameRef;
@@ -70,12 +68,7 @@ BoundingBox MakeBox(float x1, float y1, float x2, float y2) {
     return box;
 }
 
-Detection MakeDetection(float x1,
-                        float y1,
-                        float x2,
-                        float y2,
-                        float score,
-                        int classId) {
+Detection MakeDetection(float x1, float y1, float x2, float y2, float score, int classId) {
     Detection detection;
     detection.box = MakeBox(x1, y1, x2, y2);
     detection.score = score;
@@ -91,13 +84,7 @@ Keypoint MakeKeypoint(float x, float y, float score) {
     return keypoint;
 }
 
-void ExpectDetection(const Detection& detection,
-                     float x1,
-                     float y1,
-                     float x2,
-                     float y2,
-                     float score,
-                     int classId) {
+void ExpectDetection(const Detection& detection, float x1, float y1, float x2, float y2, float score, int classId) {
     EXPECT_FLOAT_EQ(x1, detection.box.x1);
     EXPECT_FLOAT_EQ(y1, detection.box.y1);
     EXPECT_FLOAT_EQ(x2, detection.box.x2);
@@ -157,7 +144,7 @@ PoseAnchorSpec MakeAnchor(float cx,
     return spec;
 }
 
-std::vector<float> BuildPoseData(const std::vector<std::vector<PoseAnchorSpec> >& batches,
+std::vector<float> BuildPoseData(const std::vector<std::vector<PoseAnchorSpec>>& batches,
                                  std::size_t numKeypoints,
                                  std::size_t numAnchors) {
     const std::size_t channels = 5 + 3 * numKeypoints;
@@ -208,12 +195,9 @@ TEST_F(PostprocessOpTest, Xyxy6BatchDecodeIdentityAndRouteIds) {
     EXPECT_EQ("xyxy6", op.GetConfig().format);
 
     const std::vector<float> data = {
-        10.0f, 10.0f, 50.0f, 50.0f, 0.9f, 0.0f,
-        10.0f, 10.0f, 50.0f, 50.0f, 0.8f, 0.0f,
-        100.0f, 100.0f, 150.0f, 150.0f, 0.7f, 1.0f,
-        5.0f, 5.0f, 25.0f, 25.0f, 0.6f, 2.0f,
-        5.0f, 5.0f, 25.0f, 25.0f, 0.2f, 2.0f,
-        30.0f, 30.0f, 60.0f, 60.0f, 0.4f, 2.0f,
+        10.0f,  10.0f,  50.0f,  50.0f,  0.9f, 0.0f, 10.0f, 10.0f, 50.0f, 50.0f, 0.8f, 0.0f,
+        100.0f, 100.0f, 150.0f, 150.0f, 0.7f, 1.0f, 5.0f,  5.0f,  25.0f, 25.0f, 0.6f, 2.0f,
+        5.0f,   5.0f,   25.0f,  25.0f,  0.2f, 2.0f, 30.0f, 30.0f, 60.0f, 60.0f, 0.4f, 2.0f,
     };
     const GpuTensor tensor = MakeTensor(data, {2, 3, 6});
     const FrameRef ref0 = std::make_shared<FrameRecord>();
@@ -267,10 +251,8 @@ TEST_F(PostprocessOpTest, Xyxy6Single2DThresholdAndTopKReuse) {
     EXPECT_EQ(ErrorCode::SUCCESS, op.Configure(config));
 
     const std::vector<float> data = {
-        0.0f, 0.0f, 10.0f, 10.0f, 0.9f, 0.0f,
-        20.0f, 20.0f, 30.0f, 30.0f, 0.8f, 0.0f,
-        40.0f, 40.0f, 50.0f, 50.0f, 0.7f, 0.0f,
-        60.0f, 60.0f, 70.0f, 70.0f, 0.4f, 0.0f,
+        0.0f,  0.0f,  10.0f, 10.0f, 0.9f, 0.0f, 20.0f, 20.0f, 30.0f, 30.0f, 0.8f, 0.0f,
+        40.0f, 40.0f, 50.0f, 50.0f, 0.7f, 0.0f, 60.0f, 60.0f, 70.0f, 70.0f, 0.4f, 0.0f,
     };
     const GpuTensor tensor = MakeTensor(data, {4, 6});
     const PostprocessInput input = MakeSingleInput(tensor, 1, 11);
@@ -302,8 +284,18 @@ TEST_F(PostprocessOpTest, Xyxy6Single2DThresholdAndTopKReuse) {
 
 TEST_F(PostprocessOpTest, FromTensorUsesEffectiveStampAndFrameRef) {
     const std::vector<float> data = {
-        0.0f, 0.0f, 10.0f, 10.0f, 0.9f, 0.0f,
-        20.0f, 20.0f, 30.0f, 30.0f, 0.5f, 1.0f,
+        0.0f,
+        0.0f,
+        10.0f,
+        10.0f,
+        0.9f,
+        0.0f,
+        20.0f,
+        20.0f,
+        30.0f,
+        30.0f,
+        0.5f,
+        1.0f,
     };
     GpuTensor tensor = MakeTensor(data, {2, 6});
     const FrameRef frameRef = std::make_shared<FrameRecord>();
@@ -331,19 +323,43 @@ TEST_F(PostprocessOpTest, FromTensorUsesEffectiveStampAndFrameRef) {
 TEST_F(PostprocessOpTest, YoloV8BatchDecodeAnd2D) {
     const std::vector<float> data = {
         // batch 0: cx, cy, w, h, class0 scores, class1 scores
-        20.0f, 40.0f, 60.0f,
-        20.0f, 40.0f, 60.0f,
-        10.0f, 10.0f, 10.0f,
-        10.0f, 10.0f, 10.0f,
-        0.9f, 0.2f, 0.3f,
-        0.1f, 0.7f, 0.8f,
+        20.0f,
+        40.0f,
+        60.0f,
+        20.0f,
+        40.0f,
+        60.0f,
+        10.0f,
+        10.0f,
+        10.0f,
+        10.0f,
+        10.0f,
+        10.0f,
+        0.9f,
+        0.2f,
+        0.3f,
+        0.1f,
+        0.7f,
+        0.8f,
         // batch 1
-        10.0f, 12.0f, 100.0f,
-        10.0f, 14.0f, 100.0f,
-        4.0f, 4.0f, 4.0f,
-        4.0f, 4.0f, 4.0f,
-        0.6f, 0.6f, 0.4f,
-        0.1f, 0.65f, 0.2f,
+        10.0f,
+        12.0f,
+        100.0f,
+        10.0f,
+        14.0f,
+        100.0f,
+        4.0f,
+        4.0f,
+        4.0f,
+        4.0f,
+        4.0f,
+        4.0f,
+        0.6f,
+        0.6f,
+        0.4f,
+        0.1f,
+        0.65f,
+        0.2f,
     };
     PostprocessConfig config;
     config.format = "yolov8";
@@ -384,21 +400,17 @@ TEST_F(PostprocessOpTest, YoloV8BatchDecodeAnd2D) {
 }
 
 TEST_F(PostprocessOpTest, ApplyNmsAndComputeIouSemantics) {
-    EXPECT_NEAR(0.5f,
-                PostprocessOp::ComputeIoU(MakeBox(0, 0, 10, 10), MakeBox(0, 0, 5, 10)),
-                1e-6f);
-    EXPECT_NEAR(0.25f,
-                PostprocessOp::ComputeIoU(MakeBox(0, 0, 10, 10), MakeBox(0, 0, 20, 20)),
-                1e-6f);
+    EXPECT_NEAR(0.5f, PostprocessOp::ComputeIoU(MakeBox(0, 0, 10, 10), MakeBox(0, 0, 5, 10)), 1e-6f);
+    EXPECT_NEAR(0.25f, PostprocessOp::ComputeIoU(MakeBox(0, 0, 10, 10), MakeBox(0, 0, 20, 20)), 1e-6f);
     EXPECT_FLOAT_EQ(0.0f, PostprocessOp::ComputeIoU(MakeBox(0, 0, 10, 10), MakeBox(20, 20, 30, 30)));
 
     std::vector<Detection> raw;
-    raw.push_back(MakeDetection(0, 0, 10, 10, 0.9f, 0));   // A
-    raw.push_back(MakeDetection(0, 0, 10, 9, 0.8f, 0));    // B overlaps A (IoU 0.9)
-    raw.push_back(MakeDetection(0, 0, 10, 10, 0.7f, 1));   // C overlaps A but other class
-    raw.push_back(MakeDetection(0, 0, 10, 10, 0.6f, 1));   // D overlaps C
-    raw.push_back(MakeDetection(20, 20, 30, 30, 0.5f, 2)); // E separate
-    raw.push_back(MakeDetection(40, 40, 50, 50, 0.45f, 3)); // F separate
+    raw.push_back(MakeDetection(0, 0, 10, 10, 0.9f, 0));     // A
+    raw.push_back(MakeDetection(0, 0, 10, 9, 0.8f, 0));      // B overlaps A (IoU 0.9)
+    raw.push_back(MakeDetection(0, 0, 10, 10, 0.7f, 1));     // C overlaps A but other class
+    raw.push_back(MakeDetection(0, 0, 10, 10, 0.6f, 1));     // D overlaps C
+    raw.push_back(MakeDetection(20, 20, 30, 30, 0.5f, 2));   // E separate
+    raw.push_back(MakeDetection(40, 40, 50, 50, 0.45f, 3));  // F separate
 
     std::vector<Detection> kept = PostprocessOp::ApplyNms(raw, 0.4f, 0.45f, 3);
     ASSERT_EQ(3u, kept.size());
@@ -445,12 +457,9 @@ TEST_F(PostprocessOpTest, ApplyNmsAndComputeIouSemantics) {
 
 TEST_F(PostprocessOpTest, CpuAndGpuNmsBackendParity) {
     const std::vector<float> data = {
-        0.0f, 0.0f, 10.0f, 10.0f, 0.9f, 0.0f,
-        0.0f, 0.0f, 10.0f, 10.0f, 0.8f, 0.0f,
-        0.0f, 0.0f, 10.0f, 10.0f, 0.7f, 1.0f,
-        0.0f, 0.0f, 5.0f, 5.0f, 0.9f, 0.0f,
-        0.0f, 0.0f, 5.0f, 5.0f, 0.8f, 0.0f,
-        20.0f, 20.0f, 25.0f, 25.0f, 0.6f, 1.0f,
+        0.0f, 0.0f, 10.0f, 10.0f, 0.9f, 0.0f, 0.0f,  0.0f,  10.0f, 10.0f, 0.8f, 0.0f,
+        0.0f, 0.0f, 10.0f, 10.0f, 0.7f, 1.0f, 0.0f,  0.0f,  5.0f,  5.0f,  0.9f, 0.0f,
+        0.0f, 0.0f, 5.0f,  5.0f,  0.8f, 0.0f, 20.0f, 20.0f, 25.0f, 25.0f, 0.6f, 1.0f,
     };
     PostprocessConfig cpuConfig;
     cpuConfig.nmsBackend = "cpu";
@@ -497,21 +506,31 @@ TEST_F(PostprocessOpTest, CpuAndGpuNmsBackendParity) {
     for (std::size_t b = 0; b < cpuOut.detections.size(); ++b) {
         ASSERT_EQ(cpuOut.detections[b].detections.size(), hostOut.detections[b].detections.size());
         for (std::size_t i = 0; i < cpuOut.detections[b].detections.size(); ++i) {
-            EXPECT_FLOAT_EQ(cpuOut.detections[b].detections[i].score,
-                            hostOut.detections[b].detections[i].score);
-            EXPECT_EQ(cpuOut.detections[b].detections[i].classId,
-                      hostOut.detections[b].detections[i].classId);
+            EXPECT_FLOAT_EQ(cpuOut.detections[b].detections[i].score, hostOut.detections[b].detections[i].score);
+            EXPECT_EQ(cpuOut.detections[b].detections[i].classId, hostOut.detections[b].detections[i].classId);
         }
     }
 
     // YOLOv8 GPU NMS path parity (including overlapping boxes of different classes).
     const std::vector<float> yoloData = {
-        10.0f, 10.0f, 50.0f,
-        10.0f, 10.0f, 50.0f,
-        10.0f, 10.0f, 10.0f,
-        10.0f, 10.0f, 10.0f,
-        0.9f, 0.4f, 0.2f,
-        0.1f, 0.8f, 0.3f,
+        10.0f,
+        10.0f,
+        50.0f,
+        10.0f,
+        10.0f,
+        50.0f,
+        10.0f,
+        10.0f,
+        10.0f,
+        10.0f,
+        10.0f,
+        10.0f,
+        0.9f,
+        0.4f,
+        0.2f,
+        0.1f,
+        0.8f,
+        0.3f,
     };
     PostprocessConfig yoloCpu = cpuConfig;
     yoloCpu.format = "yolov8";
@@ -546,17 +565,27 @@ TEST_F(PostprocessOpTest, YoloV8CandidateStrideIndependentOfInputChannels) {
     // from the compacted candidate batch stride (6 * A = 12 floats).
     const std::vector<float> data = {
         // batch 0, channel-major: cx[A], cy[A], w[A], h[A], score[A]
-        10.0f, 10.5f,
-        10.0f, 10.5f,
-        4.0f, 4.0f,
-        4.0f, 4.0f,
-        0.9f, 0.8f,
+        10.0f,
+        10.5f,
+        10.0f,
+        10.5f,
+        4.0f,
+        4.0f,
+        4.0f,
+        4.0f,
+        0.9f,
+        0.8f,
         // batch 1: the remaining values belong to batch 1, not batch 0.
-        50.0f, 100.0f,
-        50.0f, 100.0f,
-        8.0f, 4.0f,
-        8.0f, 4.0f,
-        0.8f, 0.1f,
+        50.0f,
+        100.0f,
+        50.0f,
+        100.0f,
+        8.0f,
+        4.0f,
+        8.0f,
+        4.0f,
+        0.8f,
+        0.1f,
     };
     PostprocessConfig cpuConfig;
     cpuConfig.format = "yolov8";
@@ -585,12 +614,9 @@ TEST_F(PostprocessOpTest, YoloV8CandidateStrideIndependentOfInputChannels) {
 }
 
 TEST_F(PostprocessOpTest, PoseGoldenB1And2D) {
-    const PoseAnchorSpec a0 = MakeAnchor(20, 20, 10, 10, 0.9f,
-                                         {15, 24}, {16, 25}, {0.9f, 0.8f});
-    const PoseAnchorSpec a1 = MakeAnchor(60, 60, 20, 20, 0.8f,
-                                         {55, 65}, {56, 66}, {0.7f, 0.6f});
-    const PoseAnchorSpec a2 = MakeAnchor(20, 20, 10, 10, 0.7f,
-                                         {16, 25}, {17, 26}, {0.5f, 0.4f});
+    const PoseAnchorSpec a0 = MakeAnchor(20, 20, 10, 10, 0.9f, {15, 24}, {16, 25}, {0.9f, 0.8f});
+    const PoseAnchorSpec a1 = MakeAnchor(60, 60, 20, 20, 0.8f, {55, 65}, {56, 66}, {0.7f, 0.6f});
+    const PoseAnchorSpec a2 = MakeAnchor(20, 20, 10, 10, 0.7f, {16, 25}, {17, 26}, {0.5f, 0.4f});
     const std::vector<float> data = BuildPoseData({{a0, a1, a2}}, 2, 3);
 
     PostprocessConfig config;
@@ -610,20 +636,18 @@ TEST_F(PostprocessOpTest, PoseGoldenB1And2D) {
     EXPECT_EQ(stamp, result.stamp);
     EXPECT_EQ(ref.get(), result.frameRef.get());
     ASSERT_EQ(2u, result.poses.size());
-    ExpectPose(result.poses[0], 15, 15, 25, 25, 0.9f,
-               {MakeKeypoint(15, 16, 0.9f), MakeKeypoint(24, 25, 0.8f)});
-    ExpectPose(result.poses[1], 50, 50, 70, 70, 0.8f,
-               {MakeKeypoint(55, 56, 0.7f), MakeKeypoint(65, 66, 0.6f)});
+    ExpectPose(result.poses[0], 15, 15, 25, 25, 0.9f, {MakeKeypoint(15, 16, 0.9f), MakeKeypoint(24, 25, 0.8f)});
+    ExpectPose(result.poses[1], 50, 50, 70, 70, 0.8f, {MakeKeypoint(55, 56, 0.7f), MakeKeypoint(65, 66, 0.6f)});
 
     // 2D [C, A] is a single item.
     const PostprocessInput input2D = MakeSingleInput(MakeTensor(data, {11, 3}), 7, 42);
     output = Run(op, input2D);
     ASSERT_EQ(1u, output.poses.size());
     ASSERT_EQ(2u, output.poses[0].poses.size());
-    ExpectPose(output.poses[0].poses[0], 15, 15, 25, 25, 0.9f,
-               {MakeKeypoint(15, 16, 0.9f), MakeKeypoint(24, 25, 0.8f)});
-    ExpectPose(output.poses[0].poses[1], 50, 50, 70, 70, 0.8f,
-               {MakeKeypoint(55, 56, 0.7f), MakeKeypoint(65, 66, 0.6f)});
+    ExpectPose(
+        output.poses[0].poses[0], 15, 15, 25, 25, 0.9f, {MakeKeypoint(15, 16, 0.9f), MakeKeypoint(24, 25, 0.8f)});
+    ExpectPose(
+        output.poses[0].poses[1], 50, 50, 70, 70, 0.8f, {MakeKeypoint(55, 56, 0.7f), MakeKeypoint(65, 66, 0.6f)});
 
     PostprocessConfig topOne;
     topOne.kind = PostprocessKind::kPose;
@@ -636,18 +660,12 @@ TEST_F(PostprocessOpTest, PoseGoldenB1And2D) {
 }
 
 TEST_F(PostprocessOpTest, PoseDynamicBatchAndRouteIds) {
-    const PoseAnchorSpec a0 = MakeAnchor(20, 20, 10, 10, 0.9f,
-                                         {15, 24}, {16, 25}, {0.9f, 0.8f});
-    const PoseAnchorSpec a1 = MakeAnchor(60, 60, 20, 20, 0.8f,
-                                         {55, 65}, {56, 66}, {0.7f, 0.6f});
-    const PoseAnchorSpec a2 = MakeAnchor(20, 20, 10, 10, 0.7f,
-                                         {16, 25}, {17, 26}, {0.5f, 0.4f});
-    const PoseAnchorSpec b0 = MakeAnchor(10, 10, 4, 4, 0.6f,
-                                         {9, 11}, {9, 11}, {0.6f, 0.5f});
-    const PoseAnchorSpec b1 = MakeAnchor(10, 10, 4, 4, 0.3f,
-                                         {8, 12}, {8, 12}, {0.2f, 0.2f});
-    const PoseAnchorSpec b2 = MakeAnchor(80, 80, 10, 10, 0.5f,
-                                         {78, 82}, {79, 81}, {0.4f, 0.3f});
+    const PoseAnchorSpec a0 = MakeAnchor(20, 20, 10, 10, 0.9f, {15, 24}, {16, 25}, {0.9f, 0.8f});
+    const PoseAnchorSpec a1 = MakeAnchor(60, 60, 20, 20, 0.8f, {55, 65}, {56, 66}, {0.7f, 0.6f});
+    const PoseAnchorSpec a2 = MakeAnchor(20, 20, 10, 10, 0.7f, {16, 25}, {17, 26}, {0.5f, 0.4f});
+    const PoseAnchorSpec b0 = MakeAnchor(10, 10, 4, 4, 0.6f, {9, 11}, {9, 11}, {0.6f, 0.5f});
+    const PoseAnchorSpec b1 = MakeAnchor(10, 10, 4, 4, 0.3f, {8, 12}, {8, 12}, {0.2f, 0.2f});
+    const PoseAnchorSpec b2 = MakeAnchor(80, 80, 10, 10, 0.5f, {78, 82}, {79, 81}, {0.4f, 0.3f});
     const std::vector<float> data = BuildPoseData({{a0, a1, a2}, {b0, b1, b2}}, 2, 3);
 
     PostprocessConfig config;
@@ -667,19 +685,18 @@ TEST_F(PostprocessOpTest, PoseDynamicBatchAndRouteIds) {
     EXPECT_EQ(100u, output.poses[0].frameId);
     EXPECT_EQ(ref0.get(), output.poses[0].frameRef.get());
     ASSERT_EQ(2u, output.poses[0].poses.size());
-    ExpectPose(output.poses[0].poses[0], 15, 15, 25, 25, 0.9f,
-               {MakeKeypoint(15, 16, 0.9f), MakeKeypoint(24, 25, 0.8f)});
-    ExpectPose(output.poses[0].poses[1], 50, 50, 70, 70, 0.8f,
-               {MakeKeypoint(55, 56, 0.7f), MakeKeypoint(65, 66, 0.6f)});
+    ExpectPose(
+        output.poses[0].poses[0], 15, 15, 25, 25, 0.9f, {MakeKeypoint(15, 16, 0.9f), MakeKeypoint(24, 25, 0.8f)});
+    ExpectPose(
+        output.poses[0].poses[1], 50, 50, 70, 70, 0.8f, {MakeKeypoint(55, 56, 0.7f), MakeKeypoint(65, 66, 0.6f)});
 
     EXPECT_EQ(4u, output.poses[1].streamId);
     EXPECT_EQ(101u, output.poses[1].frameId);
     EXPECT_EQ(ref1.get(), output.poses[1].frameRef.get());
     ASSERT_EQ(2u, output.poses[1].poses.size());
-    ExpectPose(output.poses[1].poses[0], 8, 8, 12, 12, 0.6f,
-               {MakeKeypoint(9, 9, 0.6f), MakeKeypoint(11, 11, 0.5f)});
-    ExpectPose(output.poses[1].poses[1], 75, 75, 85, 85, 0.5f,
-               {MakeKeypoint(78, 79, 0.4f), MakeKeypoint(82, 81, 0.3f)});
+    ExpectPose(output.poses[1].poses[0], 8, 8, 12, 12, 0.6f, {MakeKeypoint(9, 9, 0.6f), MakeKeypoint(11, 11, 0.5f)});
+    ExpectPose(
+        output.poses[1].poses[1], 75, 75, 85, 85, 0.5f, {MakeKeypoint(78, 79, 0.4f), MakeKeypoint(82, 81, 0.3f)});
 
     // Batch size must match items count for 3D pose tensors.
     PostprocessInput badInput = input;
@@ -694,8 +711,12 @@ TEST_F(PostprocessOpTest, PoseDynamicBatchAndRouteIds) {
 
 TEST_F(PostprocessOpTest, Classification2DAnd3D) {
     const std::vector<float> data = {
-        -1.0f, 3.5f, 2.0f,
-        0.2f, -0.4f, 0.9f,
+        -1.0f,
+        3.5f,
+        2.0f,
+        0.2f,
+        -0.4f,
+        0.9f,
     };
     PostprocessConfig config;
     config.kind = PostprocessKind::kClassification;
@@ -751,8 +772,12 @@ TEST_F(PostprocessOpTest, Classification2DAnd3D) {
 
     // [B, 1, C] layout with different raw scores.
     const std::vector<float> dataB1C = {
-        0.1f, 0.9f, 0.2f,
-        2.0f, 0.5f, 1.5f,
+        0.1f,
+        0.9f,
+        0.2f,
+        2.0f,
+        0.5f,
+        1.5f,
     };
     PostprocessInput input1C = input;
     input1C.tensor = MakeTensor(dataB1C, {2, 1, 3});
@@ -902,8 +927,18 @@ TEST_F(PostprocessOpTest, AsyncTryCompletePendingReadyErrorAndCaching) {
     config.maxDetections = 10;
     PostprocessOp op(config);
     const std::vector<float> data = {
-        0.0f, 0.0f, 10.0f, 10.0f, 0.9f, 0.0f,
-        20.0f, 20.0f, 30.0f, 30.0f, 0.6f, 1.0f,
+        0.0f,
+        0.0f,
+        10.0f,
+        10.0f,
+        0.9f,
+        0.0f,
+        20.0f,
+        20.0f,
+        30.0f,
+        30.0f,
+        0.6f,
+        1.0f,
     };
     const GpuTensor tensor = MakeTensor(data, {2, 6});
     PostprocessInput input = MakeSingleInput(tensor, 3, 9);
@@ -936,10 +971,8 @@ TEST_F(PostprocessOpTest, AsyncTryCompletePendingReadyErrorAndCaching) {
     EXPECT_TRUE(op.TryComplete(*job, cached));
     ASSERT_EQ(1u, cached.detections.size());
     ASSERT_EQ(2u, cached.detections[0].detections.size());
-    EXPECT_FLOAT_EQ(output.detections[0].detections[0].score,
-                    cached.detections[0].detections[0].score);
-    EXPECT_EQ(output.detections[0].detections[1].classId,
-              cached.detections[0].detections[1].classId);
+    EXPECT_FLOAT_EQ(output.detections[0].detections[0].score, cached.detections[0].detections[0].score);
+    EXPECT_EQ(output.detections[0].detections[1].classId, cached.detections[0].detections[1].classId);
 
     PostprocessOutput repeated = op.WaitAndComplete(*job);
     ASSERT_EQ(1u, repeated.detections.size());
@@ -963,8 +996,7 @@ TEST_F(PostprocessOpTest, AsyncTryCompletePendingReadyErrorAndCaching) {
 }
 
 TEST_F(PostprocessOpTest, GpuBufferRemoveCompletionEventRequiresExactReadyEvent) {
-    const std::shared_ptr<GpuBuffer> buffer =
-        GpuBuffer::Allocate(64, 0, MemoryType::kDevice);
+    const std::shared_ptr<GpuBuffer> buffer = GpuBuffer::Allocate(64, 0, MemoryType::kDevice);
     ASSERT_NE(nullptr, buffer);
     const std::shared_ptr<GpuEvent> pending = GpuEvent::Create(0);
     const std::shared_ptr<GpuEvent> ready = GpuEvent::Create(0);
@@ -993,7 +1025,7 @@ TEST_F(PostprocessOpTest, GpuBufferRemoveCompletionEventRequiresExactReadyEvent)
 
     EXPECT_TRUE(buffer->RemoveCompletionEvent(ready));
     EXPECT_EQ(2u, buffer->CompletionEventCount());
-    EXPECT_FALSE(buffer->RemoveCompletionEvent(ready)); // already gone
+    EXPECT_FALSE(buffer->RemoveCompletionEvent(ready));  // already gone
     EXPECT_EQ(2u, buffer->CompletionEventCount());
     EXPECT_FALSE(buffer->RemoveCompletionEvent(std::shared_ptr<GpuEvent>()));
 
@@ -1012,8 +1044,18 @@ TEST_F(PostprocessOpTest, CompletedJobsReleaseInputCompletionEvents) {
     config.maxDetections = 10;
     PostprocessOp op(config);
     const std::vector<float> data = {
-        0.0f, 0.0f, 10.0f, 10.0f, 0.9f, 0.0f,
-        20.0f, 20.0f, 30.0f, 30.0f, 0.6f, 1.0f,
+        0.0f,
+        0.0f,
+        10.0f,
+        10.0f,
+        0.9f,
+        0.0f,
+        20.0f,
+        20.0f,
+        30.0f,
+        30.0f,
+        0.6f,
+        1.0f,
     };
     PostprocessInput input = MakeSingleInput(MakeTensor(data, {2, 6}), 7, 70);
     ASSERT_NE(nullptr, input.tensor.buffer);
@@ -1070,8 +1112,18 @@ TEST_F(PostprocessOpTest, PendingAndAbandonedJobsKeepInputCompletionEvent) {
     config.maxDetections = 10;
     PostprocessOp op(config);
     const std::vector<float> data = {
-        0.0f, 0.0f, 10.0f, 10.0f, 0.9f, 0.0f,
-        20.0f, 20.0f, 30.0f, 30.0f, 0.6f, 1.0f,
+        0.0f,
+        0.0f,
+        10.0f,
+        10.0f,
+        0.9f,
+        0.0f,
+        20.0f,
+        20.0f,
+        30.0f,
+        30.0f,
+        0.6f,
+        1.0f,
     };
     PostprocessInput input = MakeSingleInput(MakeTensor(data, {2, 6}), 8, 80);
     std::shared_ptr<GpuBuffer> inputBuffer = input.tensor.buffer;
@@ -1112,9 +1164,24 @@ TEST_F(PostprocessOpTest, JobRetainsInputAndScratchAcrossOperatorAndPoolDestruct
     config.nmsBackend = "gpu";
     config.maxDetections = 10;
     const std::vector<float> data = {
-        0.0f, 0.0f, 10.0f, 10.0f, 0.9f, 0.0f,
-        0.0f, 0.0f, 10.0f, 10.0f, 0.8f, 0.0f,
-        20.0f, 20.0f, 30.0f, 30.0f, 0.5f, 1.0f,
+        0.0f,
+        0.0f,
+        10.0f,
+        10.0f,
+        0.9f,
+        0.0f,
+        0.0f,
+        0.0f,
+        10.0f,
+        10.0f,
+        0.8f,
+        0.0f,
+        20.0f,
+        20.0f,
+        30.0f,
+        30.0f,
+        0.5f,
+        1.0f,
     };
     const FrameRef ref = std::make_shared<FrameRecord>();
     const std::shared_ptr<GpuStream> stream = GpuStream::Create(0);
@@ -1133,7 +1200,7 @@ TEST_F(PostprocessOpTest, JobRetainsInputAndScratchAcrossOperatorAndPoolDestruct
         input.tensor.buffer.reset();
         input.tensor.shape.clear();
         input.items.clear();
-    } // localPool is destroyed while the job still owns every scratch buffer.
+    }  // localPool is destroyed while the job still owns every scratch buffer.
 
     PostprocessOp waiter(config);
     const PostprocessOutput output = waiter.WaitAndComplete(*job);
@@ -1150,15 +1217,29 @@ TEST_F(PostprocessOpTest, AbandonedPendingJobKeepsPoolBuffersUntilCompletion) {
     config.nmsBackend = "gpu";
     config.maxDetections = 10;
     const std::vector<float> data = {
-        0.0f, 0.0f, 10.0f, 10.0f, 0.9f, 0.0f,
-        0.0f, 0.0f, 10.0f, 10.0f, 0.8f, 0.0f,
-        20.0f, 20.0f, 30.0f, 30.0f, 0.5f, 1.0f,
+        0.0f,
+        0.0f,
+        10.0f,
+        10.0f,
+        0.9f,
+        0.0f,
+        0.0f,
+        0.0f,
+        10.0f,
+        10.0f,
+        0.8f,
+        0.0f,
+        20.0f,
+        20.0f,
+        30.0f,
+        30.0f,
+        0.5f,
+        1.0f,
     };
 
     // Local pool so retirement/reuse statistics are isolated to this test.
     GpuMemoryPool pool(0);
-    std::shared_ptr<GpuBuffer> backing =
-        GpuBuffer::Allocate(data.size() * sizeof(float), 0, MemoryType::kDevice);
+    std::shared_ptr<GpuBuffer> backing = GpuBuffer::Allocate(data.size() * sizeof(float), 0, MemoryType::kDevice);
     ASSERT_NE(nullptr, backing);
     ASSERT_TRUE(backing->CopyFromHost(data.data(), data.size() * sizeof(float)));
 
@@ -1171,11 +1252,14 @@ TEST_F(PostprocessOpTest, AbandonedPendingJobKeepsPoolBuffersUntilCompletion) {
         // Wrap a real device allocation with a completion-aware deleter. The
         // deleter is invoked when the job's input reference is finally dropped,
         // and records the events that were attached to the input buffer.
-        input.tensor.buffer = GpuBuffer::WrapExternal(
-            backing->Data(), data.size() * sizeof(float), 0, MemoryType::kDevice,
-            [backing, &inputEvents](void*, std::vector<std::shared_ptr<GpuEvent>>&& events) {
-                inputEvents = std::move(events);
-            });
+        input.tensor.buffer =
+            GpuBuffer::WrapExternal(backing->Data(),
+                                    data.size() * sizeof(float),
+                                    0,
+                                    MemoryType::kDevice,
+                                    [backing, &inputEvents](void*, std::vector<std::shared_ptr<GpuEvent>>&& events) {
+                                        inputEvents = std::move(events);
+                                    });
         ASSERT_NE(nullptr, input.tensor.buffer);
         externalInput = input.tensor.buffer;
         input.tensor.shape.push_back(1);
@@ -1249,12 +1333,32 @@ TEST_F(PostprocessOpTest, MultipleJobsInFlightAreIndependent) {
     config.maxDetections = 10;
     PostprocessOp op(config);
     const std::vector<float> data1 = {
-        0.0f, 0.0f, 10.0f, 10.0f, 0.95f, 0.0f,
-        20.0f, 20.0f, 30.0f, 30.0f, 0.5f, 1.0f,
+        0.0f,
+        0.0f,
+        10.0f,
+        10.0f,
+        0.95f,
+        0.0f,
+        20.0f,
+        20.0f,
+        30.0f,
+        30.0f,
+        0.5f,
+        1.0f,
     };
     const std::vector<float> data2 = {
-        0.0f, 0.0f, 5.0f, 5.0f, 0.4f, 2.0f,
-        10.0f, 10.0f, 20.0f, 20.0f, 0.3f, 3.0f,
+        0.0f,
+        0.0f,
+        5.0f,
+        5.0f,
+        0.4f,
+        2.0f,
+        10.0f,
+        10.0f,
+        20.0f,
+        20.0f,
+        0.3f,
+        3.0f,
     };
     const PostprocessInput input1 = MakeSingleInput(MakeTensor(data1, {2, 6}), 1, 100);
     PostprocessInput input2;
@@ -1303,11 +1407,11 @@ TEST_F(PostprocessOpTest, InvalidDetectionAndPoseShapesAreRejected) {
     EXPECT_THROW(detection.Submit(input, *m_stream, *m_pool), std::runtime_error);
 
     input.tensor = MakeTensor(std::vector<float>(24, 0.5f), {2, 2, 6});
-    EXPECT_THROW(detection.Submit(input, *m_stream, *m_pool), std::runtime_error); // B=2, one item
+    EXPECT_THROW(detection.Submit(input, *m_stream, *m_pool), std::runtime_error);  // B=2, one item
 
     input.tensor = MakeTensor(std::vector<float>(12, 0.5f), {2, 6});
     input.items.push_back(MakeItem(MakeStamp(2, 2)));
-    EXPECT_THROW(detection.Submit(input, *m_stream, *m_pool), std::runtime_error); // packed 2D, two items
+    EXPECT_THROW(detection.Submit(input, *m_stream, *m_pool), std::runtime_error);  // packed 2D, two items
 
     // Zero rows is a valid empty batch for xyxy6.
     input.items.clear();
@@ -1324,9 +1428,9 @@ TEST_F(PostprocessOpTest, InvalidDetectionAndPoseShapesAreRejected) {
     input.items.clear();
     input.items.push_back(MakeItem(stamp));
     input.items.push_back(MakeItem(MakeStamp(2, 2)));
-    EXPECT_THROW(yolo.Submit(input, *m_stream, *m_pool), std::runtime_error); // C=4 < 5
+    EXPECT_THROW(yolo.Submit(input, *m_stream, *m_pool), std::runtime_error);  // C=4 < 5
     input.tensor = MakeTensor(std::vector<float>(12, 0.5f), {6, 2});
-    EXPECT_THROW(yolo.Submit(input, *m_stream, *m_pool), std::runtime_error); // 2D with two items
+    EXPECT_THROW(yolo.Submit(input, *m_stream, *m_pool), std::runtime_error);  // 2D with two items
     input.tensor = MakeTensor(std::vector<float>(12, 0.5f), {2, 6, 1});
     input.items.pop_back();
     EXPECT_THROW(yolo.Submit(input, *m_stream, *m_pool), std::runtime_error);
@@ -1337,15 +1441,15 @@ TEST_F(PostprocessOpTest, InvalidDetectionAndPoseShapesAreRejected) {
     input.items.clear();
     input.items.push_back(MakeItem(stamp));
     input.tensor = MakeTensor(std::vector<float>(18, 0.5f), {1, 9, 2});
-    EXPECT_THROW(pose.Submit(input, *m_stream, *m_pool), std::runtime_error); // not 5 + 3K
+    EXPECT_THROW(pose.Submit(input, *m_stream, *m_pool), std::runtime_error);  // not 5 + 3K
     input.tensor = MakeTensor(std::vector<float>(10, 0.5f), {1, 5, 2});
-    EXPECT_THROW(pose.Submit(input, *m_stream, *m_pool), std::runtime_error); // C < 8
+    EXPECT_THROW(pose.Submit(input, *m_stream, *m_pool), std::runtime_error);  // C < 8
     input.tensor = MakeTensor(std::vector<float>(), {1, 8, 0});
-    EXPECT_THROW(pose.Submit(input, *m_stream, *m_pool), std::runtime_error); // A == 0
+    EXPECT_THROW(pose.Submit(input, *m_stream, *m_pool), std::runtime_error);  // A == 0
     input.tensor = MakeTensor(std::vector<float>(32, 0.5f), {2, 8, 2});
-    EXPECT_THROW(pose.Submit(input, *m_stream, *m_pool), std::runtime_error); // B=2, one item
+    EXPECT_THROW(pose.Submit(input, *m_stream, *m_pool), std::runtime_error);  // B=2, one item
 }
 
-} // namespace
-} // namespace gpu
-} // namespace nexusflow
+}  // namespace
+}  // namespace gpu
+}  // namespace nexusflow

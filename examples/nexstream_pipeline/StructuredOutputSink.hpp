@@ -1,11 +1,11 @@
 #ifndef NEXUSFLOW_GPU_EXAMPLES_NEXSTREAM_PIPELINE_STRUCTURED_OUTPUT_SINK_HPP
 #define NEXUSFLOW_GPU_EXAMPLES_NEXSTREAM_PIPELINE_STRUCTURED_OUTPUT_SINK_HPP
 
-#include "ByteTracker.hpp"
-
 #include <nexusflow_gpu/modules/GpuModuleBase.hpp>
 #include <nexusflow_gpu/ops/CascadeTypes.hpp>
 #include <nexusflow_gpu/payload/GpuPayload.hpp>
+
+#include "ByteTracker.hpp"
 
 #include <atomic>
 #include <cstddef>
@@ -52,9 +52,7 @@ class StructuredOutputSink : public GpuModuleBase {
 public:
     using ResultCallback = std::function<void(const RouteFrameResult&)>;
 
-    StructuredOutputSink(std::string name,
-                         std::size_t routeCount,
-                         int defaultDeviceId = 0);
+    StructuredOutputSink(std::string name, std::size_t routeCount, int defaultDeviceId = 0);
 
     ~StructuredOutputSink() override;
 
@@ -63,9 +61,7 @@ public:
     /// Strictly parses a `host:port` or `[ipv6]:port` UDP endpoint.
     /// Rejects empty hosts, unbracketed colons (bare IPv6), non-digit port
     /// characters (leading spaces, '+', '-'), and ports outside [1, 65535].
-    static bool ParseHostPort(const std::string& endpoint,
-                              std::string& host,
-                              std::uint16_t& port);
+    static bool ParseHostPort(const std::string& endpoint, std::string& host, std::uint16_t& port);
 
     /// Registers an optional zero-copy C++ callback invoked on the sink worker
     /// thread for each emitted route frame.
@@ -118,8 +114,8 @@ private:
     std::string m_metricCacheMissTotal;
 };
 
-} // namespace demo
-} // namespace gpu
-} // namespace nexusflow
+}  // namespace demo
+}  // namespace gpu
+}  // namespace nexusflow
 
-#endif // NEXUSFLOW_GPU_EXAMPLES_NEXSTREAM_PIPELINE_STRUCTURED_OUTPUT_SINK_HPP
+#endif  // NEXUSFLOW_GPU_EXAMPLES_NEXSTREAM_PIPELINE_STRUCTURED_OUTPUT_SINK_HPP

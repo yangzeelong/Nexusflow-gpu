@@ -58,8 +58,8 @@ private:
     bool m_sdlInitialized = false;
 };
 
-} // namespace demo
-} // namespace gpu
-} // namespace nexusflow
+}  // namespace demo
+}  // namespace gpu
+}  // namespace nexusflow
 
-#endif // NEXUSFLOW_GPU_EXAMPLES_NEXSTREAM_PIPELINE_SDL_DISPLAY_WINDOW_HPP
+#endif  // NEXUSFLOW_GPU_EXAMPLES_NEXSTREAM_PIPELINE_SDL_DISPLAY_WINDOW_HPP

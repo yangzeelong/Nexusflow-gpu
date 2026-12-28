@@ -1,15 +1,14 @@
-#include <nexusflow/Config.hpp>
-#include <nexusflow/Module.hpp>
-#include <nexusflow/Message.hpp>
-#include <nexusflow/Pipeline.hpp>
-#include <nexusflow/PipelineBuilder.hpp>
 #include <nexusflow_gpu/core/GpuBuffer.hpp>
 #include <nexusflow_gpu/inference/ModelEngine.hpp>
 #include <nexusflow_gpu/modules/GpuModelInferModule.hpp>
 #include <nexusflow_gpu/ops/PostprocessTypes.hpp>
 #include <nexusflow_gpu/payload/GpuPayload.hpp>
 
-#include <gtest/gtest.h>
+#include <nexusflow/Config.hpp>
+#include <nexusflow/Message.hpp>
+#include <nexusflow/Module.hpp>
+#include <nexusflow/Pipeline.hpp>
+#include <nexusflow/PipelineBuilder.hpp>
 
 #include <chrono>
 #include <condition_variable>
@@ -20,6 +19,8 @@
 #include <thread>
 #include <utility>
 #include <vector>
+
+#include <gtest/gtest.h>
 
 namespace {
 
@@ -124,9 +125,7 @@ public:
 
     bool WaitForCount(std::size_t count, std::chrono::milliseconds timeout) {
         std::unique_lock<std::mutex> lock(m_mutex);
-        return m_cv.wait_for(lock, timeout, [this, count]() {
-            return m_results.size() >= count;
-        });
+        return m_cv.wait_for(lock, timeout, [this, count]() { return m_results.size() >= count; });
     }
 
     std::vector<ClassifyResult> Snapshot() const {
@@ -140,9 +139,7 @@ private:
     std::vector<ClassifyResult> m_results;
 };
 
-bool WaitForDrainingCount(const GpuModelInferModule& module,
-                          std::size_t expected,
-                          std::chrono::milliseconds timeout) {
+bool WaitForDrainingCount(const GpuModelInferModule& module, std::size_t expected, std::chrono::milliseconds timeout) {
     const auto deadline = std::chrono::steady_clock::now() + timeout;
     while (std::chrono::steady_clock::now() < deadline) {
         if (module.GetTestGroupCounts().drainingGroups == expected) {
@@ -172,8 +169,7 @@ bool WaitForEdgePoppedCount(const Pipeline& pipeline,
     return false;
 }
 
-bool WaitForIsFailed(const GpuModelInferModule& module,
-                     std::chrono::milliseconds timeout) {
+bool WaitForIsFailed(const GpuModelInferModule& module, std::chrono::milliseconds timeout) {
     const auto deadline = std::chrono::steady_clock::now() + timeout;
     while (std::chrono::steady_clock::now() < deadline) {
         if (module.IsFailed()) {
@@ -187,8 +183,7 @@ bool WaitForIsFailed(const GpuModelInferModule& module,
 TEST(GpuModelInferHotSwitchTest, ReloadBeforeInitReturnsInvalidState) {
     auto module = std::make_shared<GpuModelInferModule>("infer");
     std::string error;
-    EXPECT_EQ(GpuModelInferModule::ReloadStatus::kInvalidState,
-              module->ReloadModel(MakeEngineConfig("v-new"), &error));
+    EXPECT_EQ(GpuModelInferModule::ReloadStatus::kInvalidState, module->ReloadModel(MakeEngineConfig("v-new"), &error));
     EXPECT_FALSE(module->IsFailed());
     EXPECT_EQ(0u, module->GetTestGroupCounts().activeGroups);
 }
@@ -203,8 +198,7 @@ TEST(GpuModelInferHotSwitchTest, ReloadWithoutWorkerTimesOutAndKeepsOldGroup) {
     // Nobody services the switch point (no pipeline worker). The candidate is
     // withdrawn explicitly; the old group must remain active and untouched.
     std::string error;
-    const GpuModelInferModule::ReloadStatus status =
-        module->ReloadModel(MakeEngineConfig("v-new"), &error);
+    const GpuModelInferModule::ReloadStatus status = module->ReloadModel(MakeEngineConfig("v-new"), &error);
     EXPECT_EQ(GpuModelInferModule::ReloadStatus::kTimeout, status);
     EXPECT_EQ("v-old", module->GetActiveModelVersion());
     EXPECT_FALSE(module->IsFailed());
@@ -223,8 +217,7 @@ TEST(GpuModelInferHotSwitchTest, ReloadLoadFailureLeavesOldGroupRunning) {
     ModelEngineConfig bad = MakeEngineConfig("v-bad");
     bad.backend = "not-a-backend";
     std::string error;
-    EXPECT_EQ(GpuModelInferModule::ReloadStatus::kLoadFailed,
-              module->ReloadModel(bad, &error));
+    EXPECT_EQ(GpuModelInferModule::ReloadStatus::kLoadFailed, module->ReloadModel(bad, &error));
     EXPECT_FALSE(error.empty());
     EXPECT_EQ("v-old", module->GetActiveModelVersion());
     EXPECT_FALSE(module->IsFailed());
@@ -233,8 +226,7 @@ TEST(GpuModelInferHotSwitchTest, ReloadLoadFailureLeavesOldGroupRunning) {
     EXPECT_EQ(0u, module->GetTestGroupCounts().drainingGroups);
 
     // A failed candidate must not poison a later reload.
-    EXPECT_EQ(GpuModelInferModule::ReloadStatus::kTimeout,
-              module->ReloadModel(MakeEngineConfig("v-later"), &error));
+    EXPECT_EQ(GpuModelInferModule::ReloadStatus::kTimeout, module->ReloadModel(MakeEngineConfig("v-later"), &error));
     EXPECT_EQ("v-old", module->GetActiveModelVersion());
     EXPECT_FALSE(module->IsFailed());
     ASSERT_EQ(ErrorCode::SUCCESS, module->DeInit());
@@ -251,18 +243,13 @@ TEST(GpuModelInferHotSwitchTest, ParallelReloadCallsNeverBothInstallWithoutWorke
     GpuModelInferModule::ReloadStatus statusB = GpuModelInferModule::ReloadStatus::kOk;
     std::string errorA;
     std::string errorB;
-    std::thread first([&]() {
-        statusA = module->ReloadModel(MakeEngineConfig("v-a"), &errorA);
-    });
-    std::thread second([&]() {
-        statusB = module->ReloadModel(MakeEngineConfig("v-b"), &errorB);
-    });
+    std::thread first([&]() { statusA = module->ReloadModel(MakeEngineConfig("v-a"), &errorA); });
+    std::thread second([&]() { statusB = module->ReloadModel(MakeEngineConfig("v-b"), &errorB); });
     first.join();
     second.join();
 
     auto isNonInstalling = [](GpuModelInferModule::ReloadStatus s) {
-        return s == GpuModelInferModule::ReloadStatus::kBusy ||
-               s == GpuModelInferModule::ReloadStatus::kTimeout;
+        return s == GpuModelInferModule::ReloadStatus::kBusy || s == GpuModelInferModule::ReloadStatus::kTimeout;
     };
     EXPECT_TRUE(isNonInstalling(statusA));
     EXPECT_TRUE(isNonInstalling(statusB));
@@ -282,9 +269,7 @@ TEST(GpuModelInferHotSwitchTest, DeInitAbortsPendingReloadPromptly) {
     ASSERT_EQ(ErrorCode::SUCCESS, module->Init());
 
     GpuModelInferModule::ReloadStatus status = GpuModelInferModule::ReloadStatus::kOk;
-    std::thread loader([&]() {
-        status = module->ReloadModel(MakeEngineConfig("v-new"));
-    });
+    std::thread loader([&]() { status = module->ReloadModel(MakeEngineConfig("v-new")); });
     // Give the loader time to publish the candidate and start waiting.
     std::this_thread::sleep_for(std::chrono::milliseconds(80));
     const auto start = std::chrono::steady_clock::now();
@@ -332,9 +317,7 @@ TEST(GpuModelInferHotSwitchTest, ReloadOnIdlePipelineSwitchesActiveVersion) {
 
     GpuModelInferModule::ReloadStatus status = GpuModelInferModule::ReloadStatus::kError;
     std::string error;
-    std::thread loader([&]() {
-        status = module->ReloadModel(MakeEngineConfig("v-new"), &error);
-    });
+    std::thread loader([&]() { status = module->ReloadModel(MakeEngineConfig("v-new"), &error); });
     loader.join();
 
     EXPECT_EQ(GpuModelInferModule::ReloadStatus::kOk, status) << error;
@@ -377,9 +360,7 @@ TEST(GpuModelInferHotSwitchTest, ReloadUsesCandidateMaxBatchSize) {
     candidate.backendOptions["mock.input.shape"] = "2,3,64,64";
     GpuModelInferModule::ReloadStatus status = GpuModelInferModule::ReloadStatus::kError;
     std::string error;
-    std::thread loader([&]() {
-        status = module->ReloadModel(candidate, &error);
-    });
+    std::thread loader([&]() { status = module->ReloadModel(candidate, &error); });
     loader.join();
 
     EXPECT_EQ(GpuModelInferModule::ReloadStatus::kOk, status) << error;
@@ -419,19 +400,15 @@ TEST(GpuModelInferHotSwitchTest, ReloadDrainsOldGroupAndRejectsSecondReload) {
     oldEvent->SetTestStatusOverride(true, GpuEventStatus::kPending);
 
     ASSERT_EQ(PushResult::kOk, pipeline->Push("src", MakeMessage(MakeFrame(3, 100))));
-    ASSERT_TRUE(WaitForEdgePoppedCount(*pipeline, "src", "infer", 1,
-                                       std::chrono::milliseconds(1000)));
+    ASSERT_TRUE(WaitForEdgePoppedCount(*pipeline, "src", "infer", 1, std::chrono::milliseconds(1000)));
     ASSERT_EQ(PushResult::kOk, pipeline->Push("src", MakeMessage(MakeFrame(3, 101))));
-    ASSERT_TRUE(WaitForEdgePoppedCount(*pipeline, "src", "infer", 2,
-                                       std::chrono::milliseconds(1000)));
+    ASSERT_TRUE(WaitForEdgePoppedCount(*pipeline, "src", "infer", 2, std::chrono::milliseconds(1000)));
     std::this_thread::sleep_for(std::chrono::milliseconds(20));
     EXPECT_EQ(0u, sink->Snapshot().size());
 
     GpuModelInferModule::ReloadStatus status = GpuModelInferModule::ReloadStatus::kError;
     std::string error;
-    std::thread loader([&]() {
-        status = module->ReloadModel(MakeEngineConfig("v-new"), &error);
-    });
+    std::thread loader([&]() { status = module->ReloadModel(MakeEngineConfig("v-new"), &error); });
     loader.join();
     EXPECT_EQ(GpuModelInferModule::ReloadStatus::kOk, status) << error;
     EXPECT_EQ("v-new", module->GetActiveModelVersion());
@@ -443,8 +420,7 @@ TEST(GpuModelInferHotSwitchTest, ReloadDrainsOldGroupAndRejectsSecondReload) {
     EXPECT_NE(oldEvent, module->GetTestActiveCompletionEvent(0));
 
     // A second reload must be rejected immediately while the old group drains.
-    EXPECT_EQ(GpuModelInferModule::ReloadStatus::kBusy,
-              module->ReloadModel(MakeEngineConfig("v-third"), &error));
+    EXPECT_EQ(GpuModelInferModule::ReloadStatus::kBusy, module->ReloadModel(MakeEngineConfig("v-third"), &error));
     EXPECT_EQ("v-new", module->GetActiveModelVersion());
 
     oldEvent->SetTestStatusOverride(false);
@@ -474,8 +450,7 @@ TEST(GpuModelInferHotSwitchTest, ReloadDrainsOldGroupAndRejectsSecondReload) {
     ASSERT_EQ(ErrorCode::SUCCESS, pipeline->DeInit());
 }
 
-TEST(GpuModelInferHotSwitchTest,
-     BlockTimeoutTerminalAbortsPendingReloadAndDropsIdleWake) {
+TEST(GpuModelInferHotSwitchTest, BlockTimeoutTerminalAbortsPendingReloadAndDropsIdleWake) {
     Config cfg = MakeBaseConfig();
     cfg.Add("bufferPolicy", std::string("block"));
     cfg.Add("blockWaitTimeoutMs", 1500);
@@ -498,23 +473,19 @@ TEST(GpuModelInferHotSwitchTest,
     ASSERT_EQ(ErrorCode::SUCCESS, pipeline->Init());
     ASSERT_EQ(ErrorCode::SUCCESS, pipeline->Start());
 
-    const std::shared_ptr<GpuEvent> heldEvent =
-        module->GetTestActiveCompletionEvent(0);
+    const std::shared_ptr<GpuEvent> heldEvent = module->GetTestActiveCompletionEvent(0);
     ASSERT_NE(nullptr, heldEvent);
     heldEvent->SetTestStatusOverride(true, GpuEventStatus::kPending);
 
     // 1) occupies the only context; 2) fills the per-camera buffer;
     // 3) enters the Block wait and will turn the module terminal.
     for (std::uint64_t frameId = 1; frameId <= 3; ++frameId) {
-        ASSERT_EQ(PushResult::kOk,
-                  pipeline->Push("src", MakeMessage(MakeFrame(4, frameId))));
-        ASSERT_TRUE(WaitForEdgePoppedCount(
-            *pipeline, "src", "infer", frameId, std::chrono::seconds(1)));
+        ASSERT_EQ(PushResult::kOk, pipeline->Push("src", MakeMessage(MakeFrame(4, frameId))));
+        ASSERT_TRUE(WaitForEdgePoppedCount(*pipeline, "src", "infer", frameId, std::chrono::seconds(1)));
     }
     std::this_thread::sleep_for(std::chrono::milliseconds(100));
 
-    GpuModelInferModule::ReloadStatus firstStatus =
-        GpuModelInferModule::ReloadStatus::kError;
+    GpuModelInferModule::ReloadStatus firstStatus = GpuModelInferModule::ReloadStatus::kError;
     std::string firstError;
     std::chrono::steady_clock::time_point reloadFinished;
     const auto reloadStart = std::chrono::steady_clock::now();
@@ -544,18 +515,16 @@ TEST(GpuModelInferHotSwitchTest,
     const auto reloadElapsed = reloadFinished - reloadStart;
 
     EXPECT_TRUE(failed);
-    EXPECT_EQ(GpuModelInferModule::ReloadStatus::kInvalidState, firstStatus)
-        << firstError;
+    EXPECT_EQ(GpuModelInferModule::ReloadStatus::kInvalidState, firstStatus) << firstError;
     // The candidate must actually have been pending before the Block timeout;
     // otherwise this test would not exercise the terminal x pendingSwitch race.
     EXPECT_NE(std::string::npos, firstError.find("terminal")) << firstError;
     EXPECT_LT(reloadElapsed, std::chrono::milliseconds(3500));
     EXPECT_FALSE(hasStaleDeadline);
-    EXPECT_EQ(GpuModelInferModule::ReloadStatus::kInvalidState, secondStatus)
-        << secondError;
+    EXPECT_EQ(GpuModelInferModule::ReloadStatus::kInvalidState, secondStatus) << secondError;
     EXPECT_LT(secondElapsed, std::chrono::seconds(1));
     EXPECT_FALSE(secondError.empty());
     EXPECT_EQ(ErrorCode::SUCCESS, deinitCode);
 }
 
-} // namespace
+}  // namespace

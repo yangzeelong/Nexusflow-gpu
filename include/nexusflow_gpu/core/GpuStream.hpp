@@ -42,7 +42,7 @@ private:
     void* m_handle = nullptr;
 };
 
-} // namespace gpu
-} // namespace nexusflow
+}  // namespace gpu
+}  // namespace nexusflow
 
-#endif // NEXUSFLOW_GPU_CORE_GPU_STREAM_HPP
+#endif  // NEXUSFLOW_GPU_CORE_GPU_STREAM_HPP

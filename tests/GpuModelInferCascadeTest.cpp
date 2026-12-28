@@ -1,8 +1,3 @@
-#include <nexusflow/Config.hpp>
-#include <nexusflow/Message.hpp>
-#include <nexusflow/Module.hpp>
-#include <nexusflow/Pipeline.hpp>
-#include <nexusflow/PipelineBuilder.hpp>
 #include <nexusflow_gpu/core/GpuBuffer.hpp>
 #include <nexusflow_gpu/core/GpuEvent.hpp>
 #include <nexusflow_gpu/inference/ModelEngine.hpp>
@@ -11,7 +6,11 @@
 #include <nexusflow_gpu/ops/PostprocessTypes.hpp>
 #include <nexusflow_gpu/payload/GpuPayload.hpp>
 
-#include <gtest/gtest.h>
+#include <nexusflow/Config.hpp>
+#include <nexusflow/Message.hpp>
+#include <nexusflow/Module.hpp>
+#include <nexusflow/Pipeline.hpp>
+#include <nexusflow/PipelineBuilder.hpp>
 
 #include <atomic>
 #include <chrono>
@@ -25,6 +24,8 @@
 #include <thread>
 #include <utility>
 #include <vector>
+
+#include <gtest/gtest.h>
 
 namespace {
 
@@ -56,9 +57,7 @@ public:
 
     bool WaitForCount(std::size_t count, std::chrono::milliseconds timeout) {
         std::unique_lock<std::mutex> lock(m_mutex);
-        return m_cv.wait_for(lock, timeout, [this, count]() {
-            return m_batches.size() >= count;
-        });
+        return m_cv.wait_for(lock, timeout, [this, count]() { return m_batches.size() >= count; });
     }
 
     std::vector<T> Snapshot() const {
@@ -94,9 +93,7 @@ public:
 
     bool WaitForCount(std::size_t count, std::chrono::milliseconds timeout) {
         std::unique_lock<std::mutex> lock(m_mutex);
-        return m_cv.wait_for(lock, timeout, [this, count]() {
-            return m_batches.size() >= count;
-        });
+        return m_cv.wait_for(lock, timeout, [this, count]() { return m_batches.size() >= count; });
     }
 
     std::vector<DetectionAttrBatch> Snapshot() const {
@@ -180,10 +177,7 @@ ModelEngineConfig MakeEngineConfig(const std::string& version) {
     return cfg;
 }
 
-GpuFrame MakeFrame(std::uint32_t cameraId,
-                   std::uint64_t frameId,
-                   int width = 64,
-                   int height = 64) {
+GpuFrame MakeFrame(std::uint32_t cameraId, std::uint64_t frameId, int width = 64, int height = 64) {
     GpuFrame frame;
     frame.width = width;
     frame.height = height;
@@ -196,8 +190,7 @@ GpuFrame MakeFrame(std::uint32_t cameraId,
     frame.stamp.key.frameIndex = frameId;
     frame.stamp.ptsUs = frame.ptsUs;
 
-    const std::size_t bytes =
-        static_cast<std::size_t>(width) * static_cast<std::size_t>(height) * 3u;
+    const std::size_t bytes = static_cast<std::size_t>(width) * static_cast<std::size_t>(height) * 3u;
     frame.buffer = GpuBuffer::Allocate(bytes, 0, MemoryType::kDevice);
     if (frame.buffer != nullptr) {
         std::vector<std::uint8_t> pixels(bytes, 96);
@@ -215,13 +208,9 @@ GpuFrame MakeFrame(std::uint32_t cameraId,
     return frame;
 }
 
-GpuFrame MakePrimaryDetectionFrame(std::uint32_t cameraId,
-                                   std::uint64_t frameId,
-                                   int width = 64,
-                                   int height = 64) {
+GpuFrame MakePrimaryDetectionFrame(std::uint32_t cameraId, std::uint64_t frameId, int width = 64, int height = 64) {
     GpuFrame frame = MakeFrame(cameraId, frameId, width, height);
-    const std::size_t bytes =
-        static_cast<std::size_t>(width) * static_cast<std::size_t>(height) * 3u;
+    const std::size_t bytes = static_cast<std::size_t>(width) * static_cast<std::size_t>(height) * 3u;
     std::vector<std::uint8_t> pixels(bytes, 0);
     // With the mock copy backend, the first xyxy6 row is the first six
     // preprocessed channel-0 pixels. RGB normalization is identity / 255, so
@@ -244,12 +233,7 @@ GpuFrame MakePrimaryDetectionFrame(std::uint32_t cameraId,
     return frame;
 }
 
-Detection MakeDetection(float x1,
-                        float y1,
-                        float x2,
-                        float y2,
-                        float score = 0.9f,
-                        int classId = 1) {
+Detection MakeDetection(float x1, float y1, float x2, float y2, float score = 0.9f, int classId = 1) {
     Detection detection;
     detection.box.x1 = x1;
     detection.box.y1 = y1;
@@ -275,8 +259,7 @@ DetectResult MakePrimaryResult(const GpuFrame& frame,
     return result;
 }
 
-bool WaitForIsFailed(const GpuModelInferModule& module,
-                     std::chrono::milliseconds timeout) {
+bool WaitForIsFailed(const GpuModelInferModule& module, std::chrono::milliseconds timeout) {
     const auto deadline = std::chrono::steady_clock::now() + timeout;
     while (std::chrono::steady_clock::now() < deadline) {
         if (module.IsFailed()) {
@@ -287,9 +270,7 @@ bool WaitForIsFailed(const GpuModelInferModule& module,
     return module.IsFailed();
 }
 
-bool WaitForDrainingCount(const GpuModelInferModule& module,
-                          std::size_t expected,
-                          std::chrono::milliseconds timeout) {
+bool WaitForDrainingCount(const GpuModelInferModule& module, std::size_t expected, std::chrono::milliseconds timeout) {
     const auto deadline = std::chrono::steady_clock::now() + timeout;
     while (std::chrono::steady_clock::now() < deadline) {
         if (module.GetTestGroupCounts().drainingGroups == expected) {
@@ -376,8 +357,7 @@ TEST(GpuModelInferCascadeTest, ControlSignalDoesNotStarveReloadSwitch) {
     });
 
     std::string error;
-    const GpuModelInferModule::ReloadStatus status =
-        module->ReloadModel(MakeEngineConfig("v-new"), &error);
+    const GpuModelInferModule::ReloadStatus status = module->ReloadModel(MakeEngineConfig("v-new"), &error);
     stop.store(true, std::memory_order_relaxed);
     pump.join();
 
@@ -405,10 +385,8 @@ TEST(GpuModelInferCascadeTest, ConfigureValidatesRolesAndPrimaryTask) {
     }
     {
         auto module = std::make_shared<GpuModelInferModule>("infer");
-        EXPECT_EQ(ErrorCode::SUCCESS,
-                  module->Configure(MakeCascadeConfig("standalone", "classification")));
-        EXPECT_EQ(ErrorCode::SUCCESS,
-                  module->Configure(MakeCascadeConfig("secondary", "pose")));
+        EXPECT_EQ(ErrorCode::SUCCESS, module->Configure(MakeCascadeConfig("standalone", "classification")));
+        EXPECT_EQ(ErrorCode::SUCCESS, module->Configure(MakeCascadeConfig("secondary", "pose")));
     }
 }
 
@@ -430,8 +408,7 @@ TEST(GpuModelInferCascadeTest, PrimaryEmitsOnlyDetectBatchResult) {
     ASSERT_EQ(ErrorCode::SUCCESS, pipeline->Init());
     ASSERT_EQ(ErrorCode::SUCCESS, pipeline->Start());
 
-    ASSERT_EQ(PushResult::kOk,
-              pipeline->Push("src", MakeMessage(MakeFrame(3, 7, 128, 64))));
+    ASSERT_EQ(PushResult::kOk, pipeline->Push("src", MakeMessage(MakeFrame(3, 7, 128, 64))));
     ASSERT_TRUE(detectSink->WaitForCount(1, std::chrono::seconds(5)));
     const std::vector<DetectBatchResult> batches = detectSink->Snapshot();
     ASSERT_EQ(1u, batches.size());
@@ -470,8 +447,7 @@ TEST(GpuModelInferCascadeTest, SecondaryEmitsOneOrderedBatchForMixedFrames) {
     const GpuFrame frame2 = MakeFrame(7, 102);
     const GpuFrame frame3 = MakeFrame(7, 103);
     DetectBatchResult input;
-    input.push_back(MakePrimaryResult(frame1, 7, 7,
-                                      std::vector<Detection>(1, MakeDetection(1, 2, 20, 30))));
+    input.push_back(MakePrimaryResult(frame1, 7, 7, std::vector<Detection>(1, MakeDetection(1, 2, 20, 30))));
     input.push_back(MakePrimaryResult(frame2, 7, 7, std::vector<Detection>()));
     std::vector<Detection> two;
     two.push_back(MakeDetection(2, 3, 20, 30));
@@ -597,9 +573,8 @@ TEST(GpuModelInferCascadeTest, SecondaryPosePopulatesPoseFields) {
 
     const GpuFrame frame = MakeFrame(7, 55, 100, 80);
     DetectBatchResult input;
-    input.push_back(MakePrimaryResult(
-        frame, 7, 7,
-        std::vector<Detection>(1, MakeDetection(10.0f, 20.0f, 74.0f, 60.0f))));
+    input.push_back(
+        MakePrimaryResult(frame, 7, 7, std::vector<Detection>(1, MakeDetection(10.0f, 20.0f, 74.0f, 60.0f))));
     ASSERT_EQ(PushResult::kOk, pipeline->Push("src", MakeMessage(input)));
     ASSERT_TRUE(sink->WaitForCount(1, std::chrono::seconds(5)));
 
@@ -640,9 +615,7 @@ TEST(GpuModelInferCascadeTest, SuccessfulEmptySubDetectionStillMarksSecondary) {
 
     const GpuFrame frame = MakeFrame(7, 56);
     DetectBatchResult input;
-    input.push_back(MakePrimaryResult(
-        frame, 7, 7,
-        std::vector<Detection>(1, MakeDetection(1.0f, 2.0f, 20.0f, 30.0f))));
+    input.push_back(MakePrimaryResult(frame, 7, 7, std::vector<Detection>(1, MakeDetection(1.0f, 2.0f, 20.0f, 30.0f))));
     ASSERT_EQ(PushResult::kOk, pipeline->Push("src", MakeMessage(input)));
     ASSERT_TRUE(sink->WaitForCount(1, std::chrono::seconds(5)));
 
@@ -718,8 +691,7 @@ TEST(GpuModelInferCascadeTest, MultiContextChunksAggregateIntoOneOutput) {
     DetectBatchResult input;
     input.push_back(MakePrimaryResult(frame, 7, 7, detections));
     ASSERT_EQ(PushResult::kOk, pipeline->Push("src", MakeMessage(input)));
-    ASSERT_TRUE(WaitForEdgePoppedCount(*pipeline, "src", "infer", 1,
-                                       std::chrono::milliseconds(500)));
+    ASSERT_TRUE(WaitForEdgePoppedCount(*pipeline, "src", "infer", 1, std::chrono::milliseconds(500)));
     std::this_thread::sleep_for(std::chrono::milliseconds(50));
     EXPECT_TRUE(sink->Snapshot().empty());
     firstEvent->SetTestStatusOverride(false);
@@ -740,8 +712,7 @@ TEST(GpuModelInferCascadeTest, MultiContextChunksAggregateIntoOneOutput) {
 TEST(GpuModelInferCascadeTest, MissingOrContradictoryFrameRefIsTerminal) {
     {
         auto module = std::make_shared<GpuModelInferModule>("infer");
-        ASSERT_EQ(ErrorCode::SUCCESS,
-                  module->Configure(MakeCascadeConfig("secondary", "classification")));
+        ASSERT_EQ(ErrorCode::SUCCESS, module->Configure(MakeCascadeConfig("secondary", "classification")));
         ASSERT_EQ(ErrorCode::SUCCESS, module->Init());
         DetectBatchResult input(1);
         input[0].frameId = 60;
@@ -757,13 +728,11 @@ TEST(GpuModelInferCascadeTest, MissingOrContradictoryFrameRefIsTerminal) {
     }
     {
         auto module = std::make_shared<GpuModelInferModule>("infer");
-        ASSERT_EQ(ErrorCode::SUCCESS,
-                  module->Configure(MakeCascadeConfig("secondary", "classification")));
+        ASSERT_EQ(ErrorCode::SUCCESS, module->Configure(MakeCascadeConfig("secondary", "classification")));
         ASSERT_EQ(ErrorCode::SUCCESS, module->Init());
         const GpuFrame frame = MakeFrame(7, 61);
         DetectBatchResult input;
-        input.push_back(MakePrimaryResult(
-            frame, 7, 7, std::vector<Detection>(1, MakeDetection(1, 2, 20, 30))));
+        input.push_back(MakePrimaryResult(frame, 7, 7, std::vector<Detection>(1, MakeDetection(1, 2, 20, 30))));
         input[0].frameId = 999;
         Message message = MakeMessage(input);
         EXPECT_THROW(module->Process(message), std::runtime_error);
@@ -785,8 +754,7 @@ TEST(GpuModelInferCascadeTest, PreprocessSubmitValidationFailureSyncsBeforeRelea
 
     const GpuFrame frame = MakeFrame(7, 70);
     DetectBatchResult input;
-    input.push_back(MakePrimaryResult(
-        frame, 7, 7, std::vector<Detection>(1, MakeDetection(1, 2, 20, 30))));
+    input.push_back(MakePrimaryResult(frame, 7, 7, std::vector<Detection>(1, MakeDetection(1, 2, 20, 30))));
     Message message = MakeMessage(input);
     EXPECT_THROW(module->Process(message), std::runtime_error);
 
@@ -797,13 +765,11 @@ TEST(GpuModelInferCascadeTest, PreprocessSubmitValidationFailureSyncsBeforeRelea
 }
 
 TEST(GpuModelInferCascadeTest, PrimaryForwardsControlSignalWithoutDataOutput) {
-    ExpectControlSignalForwarded<DetectBatchResult>(
-        MakeCascadeConfig("primary", "detection"));
+    ExpectControlSignalForwarded<DetectBatchResult>(MakeCascadeConfig("primary", "detection"));
 }
 
 TEST(GpuModelInferCascadeTest, SecondaryForwardsControlSignalWithoutDataOutput) {
-    ExpectControlSignalForwarded<DetectionAttrBatch>(
-        MakeCascadeConfig("secondary", "classification"));
+    ExpectControlSignalForwarded<DetectionAttrBatch>(MakeCascadeConfig("secondary", "classification"));
 }
 
 TEST(GpuModelInferCascadeTest, MaxPendingWaitsAndThenAcceptsTheBatch) {
@@ -826,18 +792,14 @@ TEST(GpuModelInferCascadeTest, MaxPendingWaitsAndThenAcceptsTheBatch) {
 
     DetectBatchResult first;
     const GpuFrame frame1 = MakeFrame(7, 62);
-    first.push_back(MakePrimaryResult(
-        frame1, 7, 7, std::vector<Detection>(1, MakeDetection(1, 2, 20, 30))));
+    first.push_back(MakePrimaryResult(frame1, 7, 7, std::vector<Detection>(1, MakeDetection(1, 2, 20, 30))));
     DetectBatchResult second;
     const GpuFrame frame2 = MakeFrame(7, 63);
-    second.push_back(MakePrimaryResult(
-        frame2, 7, 7, std::vector<Detection>(1, MakeDetection(1, 2, 20, 30))));
+    second.push_back(MakePrimaryResult(frame2, 7, 7, std::vector<Detection>(1, MakeDetection(1, 2, 20, 30))));
     ASSERT_EQ(PushResult::kOk, pipeline->Push("src", MakeMessage(first)));
-    ASSERT_TRUE(WaitForEdgePoppedCount(*pipeline, "src", "infer", 1,
-                                       std::chrono::milliseconds(500)));
+    ASSERT_TRUE(WaitForEdgePoppedCount(*pipeline, "src", "infer", 1, std::chrono::milliseconds(500)));
     ASSERT_EQ(PushResult::kOk, pipeline->Push("src", MakeMessage(second)));
-    ASSERT_TRUE(WaitForEdgePoppedCount(*pipeline, "src", "infer", 2,
-                                       std::chrono::milliseconds(500)));
+    ASSERT_TRUE(WaitForEdgePoppedCount(*pipeline, "src", "infer", 2, std::chrono::milliseconds(500)));
     std::this_thread::sleep_for(std::chrono::milliseconds(80));
     EXPECT_TRUE(sink->Snapshot().empty());
     event->SetTestStatusOverride(false);
@@ -871,18 +833,14 @@ TEST(GpuModelInferCascadeTest, MaxPendingTimesOutExplicitly) {
     event->SetTestStatusOverride(true, GpuEventStatus::kPending);
     DetectBatchResult first;
     const GpuFrame frame1 = MakeFrame(7, 64);
-    first.push_back(MakePrimaryResult(
-        frame1, 7, 7, std::vector<Detection>(1, MakeDetection(1, 2, 20, 30))));
+    first.push_back(MakePrimaryResult(frame1, 7, 7, std::vector<Detection>(1, MakeDetection(1, 2, 20, 30))));
     DetectBatchResult second;
     const GpuFrame frame2 = MakeFrame(7, 65);
-    second.push_back(MakePrimaryResult(
-        frame2, 7, 7, std::vector<Detection>(1, MakeDetection(1, 2, 20, 30))));
+    second.push_back(MakePrimaryResult(frame2, 7, 7, std::vector<Detection>(1, MakeDetection(1, 2, 20, 30))));
     ASSERT_EQ(PushResult::kOk, pipeline->Push("src", MakeMessage(first)));
-    ASSERT_TRUE(WaitForEdgePoppedCount(*pipeline, "src", "infer", 1,
-                                       std::chrono::milliseconds(500)));
+    ASSERT_TRUE(WaitForEdgePoppedCount(*pipeline, "src", "infer", 1, std::chrono::milliseconds(500)));
     ASSERT_EQ(PushResult::kOk, pipeline->Push("src", MakeMessage(second)));
-    ASSERT_TRUE(WaitForEdgePoppedCount(*pipeline, "src", "infer", 2,
-                                       std::chrono::milliseconds(500)));
+    ASSERT_TRUE(WaitForEdgePoppedCount(*pipeline, "src", "infer", 2, std::chrono::milliseconds(500)));
     ASSERT_TRUE(WaitForIsFailed(*module, std::chrono::seconds(3)));
     std::string error;
     EXPECT_TRUE(module->IsFailed(&error));
@@ -918,22 +876,18 @@ TEST(GpuModelInferCascadeTest, HotSwitchKeepsChunksOnOldModelGroup) {
     DetectBatchResult input;
     input.push_back(MakePrimaryResult(frame, 7, 7, detections));
     ASSERT_EQ(PushResult::kOk, pipeline->Push("src", MakeMessage(input)));
-    ASSERT_TRUE(WaitForEdgePoppedCount(*pipeline, "src", "infer", 1,
-                                       std::chrono::milliseconds(500)));
+    ASSERT_TRUE(WaitForEdgePoppedCount(*pipeline, "src", "infer", 1, std::chrono::milliseconds(500)));
     std::this_thread::sleep_for(std::chrono::milliseconds(30));
 
     GpuModelInferModule::ReloadStatus status = GpuModelInferModule::ReloadStatus::kError;
     std::string error;
-    std::thread loader([&]() {
-        status = module->ReloadModel(MakeEngineConfig("v-new"), &error);
-    });
+    std::thread loader([&]() { status = module->ReloadModel(MakeEngineConfig("v-new"), &error); });
     loader.join();
     ASSERT_EQ(GpuModelInferModule::ReloadStatus::kOk, status) << error;
     EXPECT_EQ("v-new", module->GetActiveModelVersion());
     const GpuModelInferModule::TestGroupCounts duringDrain = module->GetTestGroupCounts();
     EXPECT_EQ(1u, duringDrain.drainingGroups);
-    EXPECT_EQ(GpuModelInferModule::ReloadStatus::kBusy,
-              module->ReloadModel(MakeEngineConfig("v-third"), &error));
+    EXPECT_EQ(GpuModelInferModule::ReloadStatus::kBusy, module->ReloadModel(MakeEngineConfig("v-third"), &error));
     EXPECT_EQ("v-new", module->GetActiveModelVersion());
     EXPECT_TRUE(sink->Snapshot().empty());
 
@@ -950,8 +904,7 @@ TEST(GpuModelInferCascadeTest, HotSwitchKeepsChunksOnOldModelGroup) {
 
     const GpuFrame newFrame = MakeFrame(7, 67);
     DetectBatchResult newInput;
-    newInput.push_back(MakePrimaryResult(
-        newFrame, 7, 7, std::vector<Detection>(1, MakeDetection(1, 2, 20, 30))));
+    newInput.push_back(MakePrimaryResult(newFrame, 7, 7, std::vector<Detection>(1, MakeDetection(1, 2, 20, 30))));
     ASSERT_EQ(PushResult::kOk, pipeline->Push("src", MakeMessage(newInput)));
     ASSERT_TRUE(sink->WaitForCount(2, std::chrono::seconds(5)));
     const std::vector<DetectionAttrBatch> after = sink->Snapshot();
@@ -965,10 +918,8 @@ TEST(GpuModelInferCascadeTest, HotSwitchKeepsChunksOnOldModelGroup) {
 }
 
 TEST(GpuModelInferCascadeTest, PrimaryToSecondaryEndToEndDeliversOnlyFinalBatch) {
-    const Config primaryCfg =
-        MakeCascadeConfig("primary", "detection", 1, 1, 4, 250, 300, false);
-    const Config secondaryCfg =
-        MakeCascadeConfig("secondary", "classification");
+    const Config primaryCfg = MakeCascadeConfig("primary", "detection", 1, 1, 4, 250, 300, false);
+    const Config secondaryCfg = MakeCascadeConfig("secondary", "classification");
 
     auto source = std::make_shared<PassiveSource>("src");
     auto primary = std::make_shared<GpuModelInferModule>("primary");
@@ -989,8 +940,7 @@ TEST(GpuModelInferCascadeTest, PrimaryToSecondaryEndToEndDeliversOnlyFinalBatch)
 
     // 128x64 -> 64x64 gives scaleX=2; x2 must map to > 1 in source coordinates.
     const GpuFrame frame = MakePrimaryDetectionFrame(8, 900, 128, 64);
-    ASSERT_EQ(PushResult::kOk,
-              pipeline->Push("src", MakeMessage(frame)));
+    ASSERT_EQ(PushResult::kOk, pipeline->Push("src", MakeMessage(frame)));
     ASSERT_TRUE(sink->WaitForCount(1, std::chrono::seconds(5)));
     // Give an erroneous duplicate or additional primary output time to arrive.
     std::this_thread::sleep_for(std::chrono::milliseconds(100));
@@ -1025,4 +975,4 @@ TEST(GpuModelInferCascadeTest, PrimaryToSecondaryEndToEndDeliversOnlyFinalBatch)
     ASSERT_EQ(ErrorCode::SUCCESS, pipeline->DeInit());
 }
 
-} // namespace
+}  // namespace

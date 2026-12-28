@@ -65,7 +65,7 @@ private:
     std::shared_ptr<State> m_state;
 };
 
-} // namespace gpu
-} // namespace nexusflow
+}  // namespace gpu
+}  // namespace nexusflow
 
-#endif // NEXUSFLOW_GPU_CORE_GPU_MEMORY_POOL_HPP
+#endif  // NEXUSFLOW_GPU_CORE_GPU_MEMORY_POOL_HPP

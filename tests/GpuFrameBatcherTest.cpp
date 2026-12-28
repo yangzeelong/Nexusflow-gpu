@@ -1,20 +1,19 @@
 #include <nexusflow_gpu/processing/FrameBatcher.hpp>
 
-#include <gtest/gtest.h>
-
 #include <cstdint>
 #include <memory>
 #include <vector>
+
+#include <gtest/gtest.h>
 
 namespace {
 
 using namespace nexusflow;
 using namespace nexusflow::gpu;
 
-FrameBatcherConfig MakeConfig(
-    std::size_t maxBatchSize,
-    std::size_t maxBufferedFramesPerCamera = 0,
-    FrameBatcherOverflowPolicy overflowPolicy = FrameBatcherOverflowPolicy::kDropOldest) {
+FrameBatcherConfig MakeConfig(std::size_t maxBatchSize,
+                              std::size_t maxBufferedFramesPerCamera = 0,
+                              FrameBatcherOverflowPolicy overflowPolicy = FrameBatcherOverflowPolicy::kDropOldest) {
     FrameBatcherConfig config;
     config.maxBatchSize = maxBatchSize;
     config.maxBufferedFramesPerCamera = maxBufferedFramesPerCamera;
@@ -90,14 +89,12 @@ TEST(GpuFrameBatcherTest, DefaultsAndConfigurationValidation) {
     EXPECT_EQ(4u, batcher.PerCameraCapacity());
 
     // Unknown policy values are rejected without changing the current config.
-    FrameBatcherConfig invalidPolicy =
-        MakeConfig(2, 0, static_cast<FrameBatcherOverflowPolicy>(99));
+    FrameBatcherConfig invalidPolicy = MakeConfig(2, 0, static_cast<FrameBatcherOverflowPolicy>(99));
     EXPECT_EQ(ErrorCode::FAILURE, batcher.Configure(invalidPolicy));
     EXPECT_EQ(4u, batcher.GetConfig().maxBatchSize);
     EXPECT_EQ(FrameBatcherOverflowPolicy::kDropOldest, batcher.GetConfig().overflowPolicy);
 
-    EXPECT_EQ(ErrorCode::SUCCESS,
-              batcher.Configure(MakeConfig(8, 12, FrameBatcherOverflowPolicy::kBlock)));
+    EXPECT_EQ(ErrorCode::SUCCESS, batcher.Configure(MakeConfig(8, 12, FrameBatcherOverflowPolicy::kBlock)));
     EXPECT_EQ(8u, batcher.GetConfig().maxBatchSize);
     EXPECT_EQ(12u, batcher.GetConfig().maxBufferedFramesPerCamera);
     EXPECT_EQ(FrameBatcherOverflowPolicy::kBlock, batcher.GetConfig().overflowPolicy);
@@ -193,8 +190,7 @@ TEST(GpuFrameBatcherTest, RoundRobinDrainsOneFramePerCameraPerPass) {
     const std::vector<BatchedFrame> batch1 = batcher.TakeBatch();
     ASSERT_EQ(4u, batch1.size());
     // A, B, C first pass, then A again for the fourth slot.
-    EXPECT_EQ((std::vector<std::uint32_t>{cameraA, cameraB, cameraC, cameraA}),
-              CameraIds(batch1));
+    EXPECT_EQ((std::vector<std::uint32_t>{cameraA, cameraB, cameraC, cameraA}), CameraIds(batch1));
     EXPECT_EQ((std::vector<std::uint64_t>{1u, 11u, 21u, 2u}), FrameIds(batch1));
     EXPECT_EQ(2u, batcher.PendingFrames());
     EXPECT_EQ(2u, batcher.CameraCount());
@@ -267,8 +263,7 @@ TEST(GpuFrameBatcherTest, DropOldestEvictsOnlyTheTargetCamerasOldestFrame) {
     EXPECT_EQ(FrameBatchPushResult::kAccepted, batcher.Push(cameraB, MakeFrame(10)));
 
     // Camera A is at capacity 2; camera B (1 frame) is untouched by A's overflow.
-    EXPECT_EQ(FrameBatchPushResult::kDroppedOldestAccepted,
-              batcher.Push(cameraA, MakeFrame(3)));
+    EXPECT_EQ(FrameBatchPushResult::kDroppedOldestAccepted, batcher.Push(cameraA, MakeFrame(3)));
     EXPECT_EQ(2u, batcher.PendingFramesForCamera(cameraA));
     EXPECT_EQ(1u, batcher.PendingFramesForCamera(cameraB));
     EXPECT_EQ(3u, batcher.PendingFrames());
@@ -293,10 +288,8 @@ TEST(GpuFrameBatcherTest, DropOldestEvictsOnlyTheTargetCamerasOldestFrame) {
     // Repeated overflow on one camera keeps evicting only its own oldest frame.
     EXPECT_EQ(FrameBatchPushResult::kAccepted, batcher.Push(cameraA, MakeFrame(4)));
     EXPECT_EQ(FrameBatchPushResult::kAccepted, batcher.Push(cameraA, MakeFrame(5)));
-    EXPECT_EQ(FrameBatchPushResult::kDroppedOldestAccepted,
-              batcher.Push(cameraA, MakeFrame(6)));
-    EXPECT_EQ(FrameBatchPushResult::kDroppedOldestAccepted,
-              batcher.Push(cameraA, MakeFrame(7)));
+    EXPECT_EQ(FrameBatchPushResult::kDroppedOldestAccepted, batcher.Push(cameraA, MakeFrame(6)));
+    EXPECT_EQ(FrameBatchPushResult::kDroppedOldestAccepted, batcher.Push(cameraA, MakeFrame(7)));
     EXPECT_EQ(2u, batcher.PendingFramesForCamera(cameraA));
     EXPECT_EQ(1u, batcher.CameraCount());
 
@@ -309,8 +302,7 @@ TEST(GpuFrameBatcherTest, DropOldestEvictsOnlyTheTargetCamerasOldestFrame) {
     EXPECT_EQ(1u, stats.bufferedCameras);
     EXPECT_EQ(3u, stats.maxBufferedFrames);
     // Accepted frames are fully accounted for: 8 = 3 taken + 3 dropped + 2 buffered.
-    EXPECT_EQ(stats.pushedTotal,
-              stats.takenTotal + stats.droppedOldestTotal + stats.bufferedFrames);
+    EXPECT_EQ(stats.pushedTotal, stats.takenTotal + stats.droppedOldestTotal + stats.bufferedFrames);
 
     const std::vector<BatchedFrame> tail = batcher.TakeBatch(true);
     ASSERT_EQ(2u, tail.size());
@@ -327,8 +319,7 @@ TEST(GpuFrameBatcherTest, ExplicitCapacityBelowBatchSizeIsHonored) {
 
     EXPECT_EQ(FrameBatchPushResult::kAccepted, batcher.Push(cameraId, MakeFrame(1)));
     EXPECT_EQ(FrameBatchPushResult::kAccepted, batcher.Push(cameraId, MakeFrame(2)));
-    EXPECT_EQ(FrameBatchPushResult::kDroppedOldestAccepted,
-              batcher.Push(cameraId, MakeFrame(3)));
+    EXPECT_EQ(FrameBatchPushResult::kDroppedOldestAccepted, batcher.Push(cameraId, MakeFrame(3)));
     EXPECT_EQ(2u, batcher.PendingFramesForCamera(cameraId));
     EXPECT_FALSE(batcher.HasFullBatch());
     // One camera cannot reach maxBatchSize=4 while capped at 2 frames.
@@ -486,8 +477,7 @@ TEST(GpuFrameBatcherTest, ForceStillCapsAtMaxBatchSizeWhenMoreFramesArePending) 
     FrameBatcher batcher(MakeConfig(3, 4));
     const std::uint32_t cameraId = 5;
     for (std::uint64_t frameId = 1; frameId <= 4; ++frameId) {
-        ASSERT_EQ(FrameBatchPushResult::kAccepted,
-                  batcher.Push(cameraId, MakeFrame(frameId)));
+        ASSERT_EQ(FrameBatchPushResult::kAccepted, batcher.Push(cameraId, MakeFrame(frameId)));
     }
     EXPECT_EQ(4u, batcher.PendingFrames());
     EXPECT_TRUE(batcher.HasFullBatch());
@@ -540,12 +530,10 @@ TEST(GpuFrameBatcherTest, ClearDiscardsFramesWithoutCountingOverflowOrResettingS
 
     // Reconfigure on the empty batcher; counters still survive, and clearing a
     // DropOldest overflow queue does not reclassify the clear as overflow drops.
-    EXPECT_EQ(ErrorCode::SUCCESS,
-              batcher.Configure(MakeConfig(2, 2, FrameBatcherOverflowPolicy::kDropOldest)));
+    EXPECT_EQ(ErrorCode::SUCCESS, batcher.Configure(MakeConfig(2, 2, FrameBatcherOverflowPolicy::kDropOldest)));
     EXPECT_EQ(FrameBatchPushResult::kAccepted, batcher.Push(3, MakeFrame(20)));
     EXPECT_EQ(FrameBatchPushResult::kAccepted, batcher.Push(3, MakeFrame(21)));
-    EXPECT_EQ(FrameBatchPushResult::kDroppedOldestAccepted,
-              batcher.Push(3, MakeFrame(22)));
+    EXPECT_EQ(FrameBatchPushResult::kDroppedOldestAccepted, batcher.Push(3, MakeFrame(22)));
     EXPECT_EQ(2u, batcher.PendingFrames());
     EXPECT_EQ(2u, batcher.Clear());
 
@@ -600,15 +588,12 @@ TEST(GpuFrameBatcherTest, ConfigureRejectsCapacityShrinkBelowBufferedStateWithou
 
     // Invalid configs also leave state untouched.
     EXPECT_EQ(ErrorCode::FAILURE, batcher.Configure(MakeConfig(0, 0)));
-    EXPECT_EQ(ErrorCode::FAILURE,
-              batcher.Configure(
-                  MakeConfig(2, 0, static_cast<FrameBatcherOverflowPolicy>(123))));
+    EXPECT_EQ(ErrorCode::FAILURE, batcher.Configure(MakeConfig(2, 0, static_cast<FrameBatcherOverflowPolicy>(123))));
     EXPECT_EQ(3u, batcher.PendingFrames());
     EXPECT_EQ(2u, batcher.CameraCount());
 
     // Growing the batch size/capacity preserves buffered frames and counters.
-    EXPECT_EQ(ErrorCode::SUCCESS,
-              batcher.Configure(MakeConfig(3, 0, FrameBatcherOverflowPolicy::kDropOldest)));
+    EXPECT_EQ(ErrorCode::SUCCESS, batcher.Configure(MakeConfig(3, 0, FrameBatcherOverflowPolicy::kDropOldest)));
     EXPECT_EQ(3u, batcher.PerCameraCapacity());
     EXPECT_EQ(3u, batcher.PendingFrames());
     EXPECT_EQ(2u, batcher.CameraCount());
@@ -641,8 +626,7 @@ TEST(GpuFrameBatcherTest, ManyCamerasAndMaxBatchSize32) {
 
     for (std::uint32_t camera = 0; camera < kCameraCount; ++camera) {
         ASSERT_EQ(FrameBatchPushResult::kAccepted,
-                  batcher.Push(kCameraIdBase + camera,
-                               MakeFrame(static_cast<std::uint64_t>(camera) + 1)));
+                  batcher.Push(kCameraIdBase + camera, MakeFrame(static_cast<std::uint64_t>(camera) + 1)));
     }
     EXPECT_EQ(kCameraCount, batcher.PendingFrames());
     EXPECT_EQ(kCameraCount, batcher.CameraCount());
@@ -691,12 +675,10 @@ TEST(GpuFrameBatcherTest, ManyCamerasAndMaxBatchSize32) {
     FrameBatcher singleCamera(MakeConfig(32, 0, FrameBatcherOverflowPolicy::kDropOldest));
     const std::uint32_t cameraId = 5;
     for (std::uint64_t frameId = 1; frameId <= 32; ++frameId) {
-        ASSERT_EQ(FrameBatchPushResult::kAccepted,
-                  singleCamera.Push(cameraId, MakeFrame(frameId)));
+        ASSERT_EQ(FrameBatchPushResult::kAccepted, singleCamera.Push(cameraId, MakeFrame(frameId)));
     }
     EXPECT_TRUE(singleCamera.HasFullBatch());
-    EXPECT_EQ(FrameBatchPushResult::kDroppedOldestAccepted,
-              singleCamera.Push(cameraId, MakeFrame(33)));
+    EXPECT_EQ(FrameBatchPushResult::kDroppedOldestAccepted, singleCamera.Push(cameraId, MakeFrame(33)));
     EXPECT_EQ(32u, singleCamera.PendingFrames());
     EXPECT_EQ(32u, singleCamera.PendingFramesForCamera(cameraId));
     EXPECT_EQ(1u, singleCamera.CameraCount());
@@ -719,4 +701,4 @@ TEST(GpuFrameBatcherTest, ManyCamerasAndMaxBatchSize32) {
     EXPECT_EQ(32u, stats.maxBufferedFrames);
 }
 
-} // namespace
+}  // namespace

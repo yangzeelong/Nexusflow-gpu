@@ -51,16 +51,15 @@ public:
     /// Inputs are fully validated before any context binding is touched; when
     /// validation fails, `InferAsync` returns `ErrorCode::FAILURE` and leaves the
     /// caller's @p outputs untouched.
-    ErrorCode InferAsync(const std::vector<GpuTensor>& inputs,
-                         std::vector<GpuTensor>& outputs,
-                         GpuStream& stream) override;
+    ErrorCode
+    InferAsync(const std::vector<GpuTensor>& inputs, std::vector<GpuTensor>& outputs, GpuStream& stream) override;
 
 private:
     struct Impl;
     std::unique_ptr<Impl> m_impl;
 };
 
-} // namespace gpu
-} // namespace nexusflow
+}  // namespace gpu
+}  // namespace nexusflow
 
-#endif // NEXUSFLOW_GPU_INFERENCE_TENSORRT_INFERENCE_ENGINE_HPP
+#endif  // NEXUSFLOW_GPU_INFERENCE_TENSORRT_INFERENCE_ENGINE_HPP

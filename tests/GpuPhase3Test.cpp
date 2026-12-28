@@ -1,10 +1,3 @@
-#include <nexusflow/Config.hpp>
-#include <nexusflow/Message.hpp>
-#include <nexusflow/Metrics.hpp>
-#include <nexusflow/ModuleFactory.hpp>
-#include <nexusflow/Pipeline.hpp>
-#include <nexusflow/PipelineBuilder.hpp>
-#include <nexusflow/PipelineContext.hpp>
 #include <nexusflow_gpu/GpuExtension.hpp>
 #include <nexusflow_gpu/core/GpuDevice.hpp>
 #include <nexusflow_gpu/core/GpuImageOps.hpp>
@@ -17,7 +10,13 @@
 #include <nexusflow_gpu/modules/GpuPostprocessModule.hpp>
 #include <nexusflow_gpu/payload/GpuPayload.hpp>
 
-#include <gtest/gtest.h>
+#include <nexusflow/Config.hpp>
+#include <nexusflow/Message.hpp>
+#include <nexusflow/Metrics.hpp>
+#include <nexusflow/ModuleFactory.hpp>
+#include <nexusflow/Pipeline.hpp>
+#include <nexusflow/PipelineBuilder.hpp>
+#include <nexusflow/PipelineContext.hpp>
 
 #include <atomic>
 #include <chrono>
@@ -29,6 +28,8 @@
 #include <string>
 #include <thread>
 #include <vector>
+
+#include <gtest/gtest.h>
 
 namespace {
 
@@ -61,9 +62,8 @@ public:
     std::vector<TensorBindingSpec> GetInputSpecs() const override { return {}; }
     std::vector<TensorBindingSpec> GetOutputSpecs() const override { return {}; }
 
-    ErrorCode InferAsync(const std::vector<GpuTensor>& inputs,
-                         std::vector<GpuTensor>& outputs,
-                         GpuStream& stream) override {
+    ErrorCode
+    InferAsync(const std::vector<GpuTensor>& inputs, std::vector<GpuTensor>& outputs, GpuStream& stream) override {
         if (!m_loaded || inputs.empty()) {
             return ErrorCode::FAILURE;
         }
@@ -283,9 +283,7 @@ TEST(GpuPhase3Test, FactoryRegistersAndCreatesCustomNpuBackend) {
     EXPECT_FALSE(factory.HasBackend("nonexistent_npu"));
     EXPECT_EQ(nullptr, factory.Create("nonexistent_npu"));
 
-    factory.Register("fake_npu", []() {
-        return std::unique_ptr<IInferenceEngine>(new FakeNpuScaleEngine());
-    });
+    factory.Register("fake_npu", []() { return std::unique_ptr<IInferenceEngine>(new FakeNpuScaleEngine()); });
     EXPECT_TRUE(factory.HasBackend("fake_npu"));
 
     auto npuEngine = factory.Create("fake_npu");
@@ -318,10 +316,7 @@ TEST(GpuPhase3Test, BatchedInferPipelineWithMockBackend) {
     auto sink = std::make_shared<BatchTensorVerifySink>("sink", 2, done);
 
     PipelineBuilder builder;
-    builder.AddModules(src, batcher, infer, sink)
-        .Connect(src, batcher)
-        .Connect(batcher, infer)
-        .Connect(infer, sink);
+    builder.AddModules(src, batcher, infer, sink).Connect(src, batcher).Connect(batcher, infer).Connect(infer, sink);
     auto pipeline = builder.Build(16);
     ASSERT_NE(nullptr, pipeline);
     ASSERT_EQ(ErrorCode::SUCCESS, pipeline->Init());
@@ -386,9 +381,7 @@ TEST(GpuPhase3Test, DeInitReportsDroppedBufferedItems) {
     auto sink = std::make_shared<BatchCountingSink>("sink");
 
     PipelineBuilder builder;
-    builder.AddModules(src, batcher, sink)
-        .Connect(src, batcher)
-        .Connect(batcher, sink);
+    builder.AddModules(src, batcher, sink).Connect(src, batcher).Connect(batcher, sink);
     auto pipeline = builder.Build(16);
     ASSERT_NE(nullptr, pipeline);
     ASSERT_EQ(ErrorCode::SUCCESS, pipeline->Init());
@@ -416,8 +409,7 @@ TEST(GpuPhase3Test, DeInitReportsDroppedBufferedItems) {
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
     while (std::chrono::steady_clock::now() < deadline) {
         CounterSnapshot processCount;
-        if (ctx->GetMetrics().GetCounter("batcher.gpuProcessTotal", processCount) &&
-            processCount.total >= 1) {
+        if (ctx->GetMetrics().GetCounter("batcher.gpuProcessTotal", processCount) && processCount.total >= 1) {
             processed = true;
             break;
         }
@@ -519,8 +511,7 @@ TEST(GpuPhase3Test, GpuBatcherModuleAggregatesMultipleRoutes) {
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
     while (std::chrono::steady_clock::now() < deadline) {
         CounterSnapshot processCount;
-        if (ctx->GetMetrics().GetCounter("batcher.gpuProcessTotal", processCount) &&
-            processCount.total >= 7) {
+        if (ctx->GetMetrics().GetCounter("batcher.gpuProcessTotal", processCount) && processCount.total >= 7) {
             processed = true;
             break;
         }
@@ -688,19 +679,19 @@ TEST(GpuPhase3Test, PostprocessGpuNmsRestoresPackedBatch16Identity) {
     }
 
     const std::size_t batchSize = 16;
-    const std::size_t channels = 20; // 4 box coords + 16 classes
+    const std::size_t channels = 20;  // 4 box coords + 16 classes
     const std::size_t numAnchors = 8;
     std::vector<float> data(batchSize * channels * numAnchors, 0.0f);
 
-    auto setAnchor = [&](std::size_t b, std::size_t a, std::size_t cls,
-                         float cx, float cy, float w, float h, float score) {
-        float* base = data.data() + b * channels * numAnchors;
-        base[0u * numAnchors + a] = cx;
-        base[1u * numAnchors + a] = cy;
-        base[2u * numAnchors + a] = w;
-        base[3u * numAnchors + a] = h;
-        base[(4u + cls) * numAnchors + a] = score;
-    };
+    auto setAnchor =
+        [&](std::size_t b, std::size_t a, std::size_t cls, float cx, float cy, float w, float h, float score) {
+            float* base = data.data() + b * channels * numAnchors;
+            base[0u * numAnchors + a] = cx;
+            base[1u * numAnchors + a] = cy;
+            base[2u * numAnchors + a] = w;
+            base[3u * numAnchors + a] = h;
+            base[(4u + cls) * numAnchors + a] = score;
+        };
 
     std::vector<std::uint32_t> expectedRouteIds(batchSize);
     std::vector<std::uint64_t> expectedFrameIds(batchSize);
@@ -721,10 +712,9 @@ TEST(GpuPhase3Test, PostprocessGpuNmsRestoresPackedBatch16Identity) {
     auto makePackedTensor = [&]() {
         GpuTensor tensor;
         tensor.name = "output0";
-        tensor.shape = {
-            static_cast<std::int64_t>(batchSize),
-            static_cast<std::int64_t>(channels),
-            static_cast<std::int64_t>(numAnchors)};
+        tensor.shape = {static_cast<std::int64_t>(batchSize),
+                        static_cast<std::int64_t>(channels),
+                        static_cast<std::int64_t>(numAnchors)};
         tensor.dtype = DataType::kFloat32;
         // Simulate TensorRT reporting only the first slot's metadata on the packed output.
         tensor.frameId = 1u;
@@ -884,8 +874,7 @@ TEST(GpuPhase3Test, GpuBatcherModuleMultiRoutePartialBatchOnTimeout) {
     const auto waitDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
     while (std::chrono::steady_clock::now() < waitDeadline) {
         CounterSnapshot processCount;
-        if (ctx->GetMetrics().GetCounter("batcher_partial.gpuProcessTotal", processCount) &&
-            processCount.total >= 3) {
+        if (ctx->GetMetrics().GetCounter("batcher_partial.gpuProcessTotal", processCount) && processCount.total >= 3) {
             threeProcessed = true;
             break;
         }
@@ -955,10 +944,10 @@ TEST(GpuPhase3Test, GpuImageOpsResizeBlitBgr24TilesIntoCanvas) {
             std::uint8_t r;
         };
         const TileSpec specs[4] = {
-            {4, 4, 4u * 3u, 0, 0, 10, 20, 230},        // upscale
-            {16, 12, 16u * 3u, tileW, 0, 20, 210, 30}, // downscale
-            {10, 6, 36u, 0, tileH, 220, 40, 50},       // padded pitch (> 10*3)
-            {8, 6, 8u * 3u, tileW, tileH, 180, 170, 60}, // 1:1
+            {4, 4, 4u * 3u, 0, 0, 10, 20, 230},           // upscale
+            {16, 12, 16u * 3u, tileW, 0, 20, 210, 30},    // downscale
+            {10, 6, 36u, 0, tileH, 220, 40, 50},          // padded pitch (> 10*3)
+            {8, 6, 8u * 3u, tileW, tileH, 180, 170, 60},  // 1:1
         };
 
         std::vector<std::shared_ptr<GpuBuffer>> srcBuffers;
@@ -969,8 +958,7 @@ TEST(GpuPhase3Test, GpuImageOpsResizeBlitBgr24TilesIntoCanvas) {
             std::vector<std::uint8_t> hostSrc(srcBytes, 0xFF);
             for (int y = 0; y < s.srcH; ++y) {
                 for (int x = 0; x < s.srcW; ++x) {
-                    const std::size_t off = static_cast<std::size_t>(y) * s.srcPitch +
-                                            static_cast<std::size_t>(x) * 3u;
+                    const std::size_t off = static_cast<std::size_t>(y) * s.srcPitch + static_cast<std::size_t>(x) * 3u;
                     hostSrc[off + 0] = s.b;
                     hostSrc[off + 1] = s.g;
                     hostSrc[off + 2] = s.r;
@@ -1003,9 +991,8 @@ TEST(GpuPhase3Test, GpuImageOpsResizeBlitBgr24TilesIntoCanvas) {
             const TileSpec& s = specs[i];
             for (int ty = 0; ty < tileH; ++ty) {
                 for (int tx = 0; tx < tileW; ++tx) {
-                    const std::size_t off =
-                        static_cast<std::size_t>(s.dstY + ty) * canvasPitch +
-                        static_cast<std::size_t>(s.dstX + tx) * 3u;
+                    const std::size_t off = static_cast<std::size_t>(s.dstY + ty) * canvasPitch +
+                                            static_cast<std::size_t>(s.dstX + tx) * 3u;
                     EXPECT_EQ(s.b, hostCanvas[off + 0]) << "tile " << i << " (" << tx << "," << ty << ") B";
                     EXPECT_EQ(s.g, hostCanvas[off + 1]) << "tile " << i << " (" << tx << "," << ty << ") G";
                     EXPECT_EQ(s.r, hostCanvas[off + 2]) << "tile " << i << " (" << tx << "," << ty << ") R";
@@ -1016,28 +1003,22 @@ TEST(GpuPhase3Test, GpuImageOpsResizeBlitBgr24TilesIntoCanvas) {
         // Verify invalid parameter rejections.
         const auto& src0 = *srcBuffers[0];
         // Out-of-bounds right / bottom
-        EXPECT_FALSE(ResizeBlitBgr24(src0, 4, 4, 12u, *canvas, canvasW, canvasH, canvasPitch,
-                                     canvasW - 4, 0, 8, 6, *stream));
-        EXPECT_FALSE(ResizeBlitBgr24(src0, 4, 4, 12u, *canvas, canvasW, canvasH, canvasPitch,
-                                     0, canvasH - 2, 8, 6, *stream));
+        EXPECT_FALSE(
+            ResizeBlitBgr24(src0, 4, 4, 12u, *canvas, canvasW, canvasH, canvasPitch, canvasW - 4, 0, 8, 6, *stream));
+        EXPECT_FALSE(
+            ResizeBlitBgr24(src0, 4, 4, 12u, *canvas, canvasW, canvasH, canvasPitch, 0, canvasH - 2, 8, 6, *stream));
         // Negative dstX / dstY
-        EXPECT_FALSE(ResizeBlitBgr24(src0, 4, 4, 12u, *canvas, canvasW, canvasH, canvasPitch,
-                                     -1, 0, 8, 6, *stream));
-        EXPECT_FALSE(ResizeBlitBgr24(src0, 4, 4, 12u, *canvas, canvasW, canvasH, canvasPitch,
-                                     0, -1, 8, 6, *stream));
+        EXPECT_FALSE(ResizeBlitBgr24(src0, 4, 4, 12u, *canvas, canvasW, canvasH, canvasPitch, -1, 0, 8, 6, *stream));
+        EXPECT_FALSE(ResizeBlitBgr24(src0, 4, 4, 12u, *canvas, canvasW, canvasH, canvasPitch, 0, -1, 8, 6, *stream));
         // Pitch smaller than row bytes
-        EXPECT_FALSE(ResizeBlitBgr24(src0, 4, 4, 11u, *canvas, canvasW, canvasH, canvasPitch,
-                                     0, 0, 8, 6, *stream));
-        EXPECT_FALSE(ResizeBlitBgr24(src0, 4, 4, 12u, *canvas, canvasW, canvasH, canvasPitch - 1u,
-                                     0, 0, 8, 6, *stream));
+        EXPECT_FALSE(ResizeBlitBgr24(src0, 4, 4, 11u, *canvas, canvasW, canvasH, canvasPitch, 0, 0, 8, 6, *stream));
+        EXPECT_FALSE(
+            ResizeBlitBgr24(src0, 4, 4, 12u, *canvas, canvasW, canvasH, canvasPitch - 1u, 0, 0, 8, 6, *stream));
         // Undersized source buffer for declared geometry
-        EXPECT_FALSE(ResizeBlitBgr24(src0, 8, 8, 24u, *canvas, canvasW, canvasH, canvasPitch,
-                                     0, 0, 8, 6, *stream));
+        EXPECT_FALSE(ResizeBlitBgr24(src0, 8, 8, 24u, *canvas, canvasW, canvasH, canvasPitch, 0, 0, 8, 6, *stream));
         // Non-positive dimensions
-        EXPECT_FALSE(ResizeBlitBgr24(src0, 0, 4, 12u, *canvas, canvasW, canvasH, canvasPitch,
-                                     0, 0, 8, 6, *stream));
-        EXPECT_FALSE(ResizeBlitBgr24(src0, 4, 4, 12u, *canvas, canvasW, canvasH, canvasPitch,
-                                     0, 0, 0, 6, *stream));
+        EXPECT_FALSE(ResizeBlitBgr24(src0, 0, 4, 12u, *canvas, canvasW, canvasH, canvasPitch, 0, 0, 8, 6, *stream));
+        EXPECT_FALSE(ResizeBlitBgr24(src0, 4, 4, 12u, *canvas, canvasW, canvasH, canvasPitch, 0, 0, 0, 6, *stream));
     };
 
     // Exercises CUDA device kernel when NF_GPU_HAS_CUDA=1 (or mock buffer otherwise).
@@ -1050,8 +1031,18 @@ TEST(GpuPhase3Test, GpuImageOpsResizeBlitBgr24TilesIntoCanvas) {
     //   (0,0)=(0,40,200), (1,0)=(160,40,40), (0,1)=(0,200,40), (1,1)=(160,200,200)
     {
         const std::vector<std::uint8_t> src2x2 = {
-            0,   40,  200,  160, 40,  40,
-            0,   200, 40,   160, 200, 200,
+            0,
+            40,
+            200,
+            160,
+            40,
+            40,
+            0,
+            200,
+            40,
+            160,
+            200,
+            200,
         };
         const int dstW = 4;
         const int dstH = 4;
@@ -1065,9 +1056,8 @@ TEST(GpuPhase3Test, GpuImageOpsResizeBlitBgr24TilesIntoCanvas) {
             EXPECT_NE(nullptr, dstBuf);
             EXPECT_TRUE(ClearBufferZero(*dstBuf, *stream));
             EXPECT_TRUE(srcBuf->CopyFromHost(src2x2.data(), src2x2.size(), stream.get()));
-            EXPECT_TRUE(ResizeBlitBgr24(*srcBuf, 2, 2, 2u * 3u,
-                                        *dstBuf, dstW, dstH, dstPitch,
-                                        0, 0, dstW, dstH, *stream));
+            EXPECT_TRUE(
+                ResizeBlitBgr24(*srcBuf, 2, 2, 2u * 3u, *dstBuf, dstW, dstH, dstPitch, 0, 0, dstW, dstH, *stream));
             std::vector<std::uint8_t> out(dstBytes, 0);
             EXPECT_TRUE(dstBuf->CopyToHost(out.data(), dstBytes, stream.get()));
             EXPECT_TRUE(stream->Synchronize());
@@ -1082,15 +1072,14 @@ TEST(GpuPhase3Test, GpuImageOpsResizeBlitBgr24TilesIntoCanvas) {
         const std::uint8_t expectedB[4] = {0, 40, 120, 160};
         const std::uint8_t expectedG[4] = {40, 80, 160, 200};
         const std::uint8_t expectedR[4][4] = {
-            {200, 160, 80,  40},
+            {200, 160, 80, 40},
             {160, 140, 100, 80},
-            {80,  100, 140, 160},
-            {40,  80,  160, 200},
+            {80, 100, 140, 160},
+            {40, 80, 160, 200},
         };
         for (int ty = 0; ty < dstH; ++ty) {
             for (int tx = 0; tx < dstW; ++tx) {
-                const std::size_t off = static_cast<std::size_t>(ty) * dstPitch +
-                                        static_cast<std::size_t>(tx) * 3u;
+                const std::size_t off = static_cast<std::size_t>(ty) * dstPitch + static_cast<std::size_t>(tx) * 3u;
                 EXPECT_NEAR(expectedB[tx], devOut[off + 0], 1) << "dev (" << tx << "," << ty << ") B";
                 EXPECT_NEAR(expectedG[ty], devOut[off + 1], 1) << "dev (" << tx << "," << ty << ") G";
                 EXPECT_NEAR(expectedR[ty][tx], devOut[off + 2], 1) << "dev (" << tx << "," << ty << ") R";
@@ -1100,8 +1089,7 @@ TEST(GpuPhase3Test, GpuImageOpsResizeBlitBgr24TilesIntoCanvas) {
                 EXPECT_NEAR(expectedR[ty][tx], cpuOut[off + 2], 1) << "cpu (" << tx << "," << ty << ") R";
 
                 for (int c = 0; c < 3; ++c) {
-                    const int diff = std::abs(static_cast<int>(devOut[off + c]) -
-                                              static_cast<int>(cpuOut[off + c]));
+                    const int diff = std::abs(static_cast<int>(devOut[off + c]) - static_cast<int>(cpuOut[off + c]));
                     EXPECT_LE(diff, 1) << "dev vs cpu (" << tx << "," << ty << ") ch=" << c;
                 }
             }
@@ -1119,9 +1107,7 @@ TEST(GpuPhase3Test, GpuImageOpsResizeBlitBgr24TilesIntoCanvas) {
             ASSERT_NE(nullptr, dst4);
             ASSERT_TRUE(ClearBufferZero(*dst4, *stream));
             ASSERT_TRUE(src1->CopyFromHost(px1, 3u, stream.get()));
-            ASSERT_TRUE(ResizeBlitBgr24(*src1, 1, 1, 3u,
-                                        *dst4, 4, 4, 4u * 3u,
-                                        0, 0, 4, 4, *stream));
+            ASSERT_TRUE(ResizeBlitBgr24(*src1, 1, 1, 3u, *dst4, 4, 4, 4u * 3u, 0, 0, 4, 4, *stream));
             std::vector<std::uint8_t> out4(4u * 4u * 3u, 0);
             ASSERT_TRUE(dst4->CopyToHost(out4.data(), out4.size(), stream.get()));
             ASSERT_TRUE(stream->Synchronize());
@@ -1150,9 +1136,7 @@ TEST(GpuPhase3Test, GpuImageOpsResizeBlitBgr24TilesIntoCanvas) {
             ASSERT_NE(nullptr, dst1);
             ASSERT_TRUE(ClearBufferZero(*dst1, *stream));
             ASSERT_TRUE(src4->CopyFromHost(src4Data.data(), src4Data.size(), stream.get()));
-            ASSERT_TRUE(ResizeBlitBgr24(*src4, 4, 4, 4u * 3u,
-                                        *dst1, 1, 1, 3u,
-                                        0, 0, 1, 1, *stream));
+            ASSERT_TRUE(ResizeBlitBgr24(*src4, 4, 4, 4u * 3u, *dst1, 1, 1, 3u, 0, 0, 1, 1, *stream));
             std::uint8_t out1[3] = {0, 0, 0};
             ASSERT_TRUE(dst1->CopyToHost(out1, 3u, stream.get()));
             ASSERT_TRUE(stream->Synchronize());
@@ -1195,8 +1179,7 @@ TEST(GpuPhase3Test, GpuOsdRendererDrawsRectsLinesAndAsciiGlyphs) {
     std::vector<std::uint8_t> initCanvas(canvasBytes, 0xEE);
     for (int y = 0; y < canvasH; ++y) {
         for (int x = 0; x < canvasW; ++x) {
-            const std::size_t off =
-                static_cast<std::size_t>(y) * canvasPitch + static_cast<std::size_t>(x) * 3u;
+            const std::size_t off = static_cast<std::size_t>(y) * canvasPitch + static_cast<std::size_t>(x) * 3u;
             initCanvas[off + 0] = bgB;
             initCanvas[off + 1] = bgG;
             initCanvas[off + 2] = bgR;
@@ -1321,8 +1304,7 @@ TEST(GpuPhase3Test, GpuOsdRendererDrawsRectsLinesAndAsciiGlyphs) {
 
     auto verifyCanvas = [&](const std::vector<std::uint8_t>& img, const char* tag) {
         auto expectPx = [&](int x, int y, std::uint8_t b, std::uint8_t g, std::uint8_t r) {
-            const std::size_t off =
-                static_cast<std::size_t>(y) * canvasPitch + static_cast<std::size_t>(x) * 3u;
+            const std::size_t off = static_cast<std::size_t>(y) * canvasPitch + static_cast<std::size_t>(x) * 3u;
             EXPECT_EQ(b, img[off + 0]) << tag << " (" << x << "," << y << ") B";
             EXPECT_EQ(g, img[off + 1]) << tag << " (" << x << "," << y << ") G";
             EXPECT_EQ(r, img[off + 2]) << tag << " (" << x << "," << y << ") R";
@@ -1340,10 +1322,7 @@ TEST(GpuPhase3Test, GpuOsdRendererDrawsRectsLinesAndAsciiGlyphs) {
         expectPx(12, 10, bgB, bgG, bgR);
 
         // Semi-transparent filled rect alpha blend + untouched neighbor.
-        expectPx(35, 8,
-                 blendExpected(200, bgB, 128),
-                 blendExpected(100, bgG, 128),
-                 blendExpected(20, bgR, 128));
+        expectPx(35, 8, blendExpected(200, bgB, 128), blendExpected(100, bgG, 128), blendExpected(20, bgR, 128));
         expectPx(29, 8, bgB, bgG, bgR);
 
         // Horizontal line (thickness=2 -> y=24, 25) and adjacent background.
@@ -1373,8 +1352,7 @@ TEST(GpuPhase3Test, GpuOsdRendererDrawsRectsLinesAndAsciiGlyphs) {
         for (int gy = 0; gy < 16; ++gy) {
             for (int gx = 0; gx < 8; ++gx) {
                 const std::size_t off =
-                    static_cast<std::size_t>(34 + gy) * canvasPitch +
-                    static_cast<std::size_t>(6 + gx) * 3u;
+                    static_cast<std::size_t>(34 + gy) * canvasPitch + static_cast<std::size_t>(6 + gx) * 3u;
                 if (img[off + 0] == 255u && img[off + 1] == 255u && img[off + 2] == 255u) {
                     ++litGlyphPixels;
                 } else if (img[off + 0] == textBgB && img[off + 1] == textBgG && img[off + 2] == textBgR) {
@@ -1389,7 +1367,8 @@ TEST(GpuPhase3Test, GpuOsdRendererDrawsRectsLinesAndAsciiGlyphs) {
         //   is alpha-blended bg, and (canvasW - 1, canvasH - 1) hits a lit pixel
         //   of glyph 'L' (row 3 of 'L' is 0x60, bit 6 at gx=1 -> x=95, y=63),
         //   proving glyph rendering clips cleanly right up to the canvas edge.
-        expectPx(canvasW - 12, canvasH - 9,
+        expectPx(canvasW - 12,
+                 canvasH - 9,
                  blendExpected(100, bgB, 180),
                  blendExpected(100, bgG, 180),
                  blendExpected(100, bgR, 180));
@@ -1423,8 +1402,8 @@ TEST(GpuPhase3Test, GpuOsdRendererDrawsRectsLinesAndAsciiGlyphs) {
     ASSERT_NE(nullptr, checkCanvas);
     EXPECT_FALSE(renderer.Render(*checkCanvas, 0, canvasH, canvasPitch, rects, lines, texts, *stream));
     EXPECT_FALSE(renderer.Render(*checkCanvas, canvasW, 0, canvasPitch, rects, lines, texts, *stream));
-    EXPECT_FALSE(renderer.Render(*checkCanvas, canvasW, canvasH, static_cast<std::size_t>(canvasW) * 3u - 1u,
-                                 rects, lines, texts, *stream));
+    EXPECT_FALSE(renderer.Render(
+        *checkCanvas, canvasW, canvasH, static_cast<std::size_t>(canvasW) * 3u - 1u, rects, lines, texts, *stream));
 
     renderer.Reset();
     EXPECT_FALSE(renderer.IsInitialized());
@@ -1459,8 +1438,7 @@ TEST(GpuPhase3Test, GpuOsdRendererEdgeCasesOverlapAndDeterminism) {
     std::vector<std::uint8_t> initCanvas(canvasBytes, 0xEE);
     for (int y = 0; y < canvasH; ++y) {
         for (int x = 0; x < canvasW; ++x) {
-            const std::size_t off =
-                static_cast<std::size_t>(y) * canvasPitch + static_cast<std::size_t>(x) * 3u;
+            const std::size_t off = static_cast<std::size_t>(y) * canvasPitch + static_cast<std::size_t>(x) * 3u;
             initCanvas[off + 0] = 30;
             initCanvas[off + 1] = 50;
             initCanvas[off + 2] = 70;
@@ -1492,18 +1470,13 @@ TEST(GpuPhase3Test, GpuOsdRendererEdgeCasesOverlapAndDeterminism) {
             const std::size_t rowOff = static_cast<std::size_t>(y) * canvasPitch;
             for (int x = 0; x < canvasW; ++x) {
                 const std::size_t off = rowOff + static_cast<std::size_t>(x) * 3u;
-                ASSERT_EQ(outCpu[off + 0], outDev[off + 0])
-                    << caseTag << " parity (" << x << "," << y << ") B";
-                ASSERT_EQ(outCpu[off + 1], outDev[off + 1])
-                    << caseTag << " parity (" << x << "," << y << ") G";
-                ASSERT_EQ(outCpu[off + 2], outDev[off + 2])
-                    << caseTag << " parity (" << x << "," << y << ") R";
+                ASSERT_EQ(outCpu[off + 0], outDev[off + 0]) << caseTag << " parity (" << x << "," << y << ") B";
+                ASSERT_EQ(outCpu[off + 1], outDev[off + 1]) << caseTag << " parity (" << x << "," << y << ") G";
+                ASSERT_EQ(outCpu[off + 2], outDev[off + 2]) << caseTag << " parity (" << x << "," << y << ") R";
             }
             for (std::size_t pad = static_cast<std::size_t>(canvasW) * 3u; pad < canvasPitch; ++pad) {
-                ASSERT_EQ(0xEEu, outDev[rowOff + pad])
-                    << caseTag << " dev padding row " << y << " byte " << pad;
-                ASSERT_EQ(0xEEu, outCpu[rowOff + pad])
-                    << caseTag << " cpu padding row " << y << " byte " << pad;
+                ASSERT_EQ(0xEEu, outDev[rowOff + pad]) << caseTag << " dev padding row " << y << " byte " << pad;
+                ASSERT_EQ(0xEEu, outCpu[rowOff + pad]) << caseTag << " cpu padding row " << y << " byte " << pad;
             }
         }
     };
@@ -1524,25 +1497,26 @@ TEST(GpuPhase3Test, GpuOsdRendererEdgeCasesOverlapAndDeterminism) {
         rects.push_back(OsdRect{10, 10, 10, -5, 2, OsdColor{255, 255, 255, 255}, true});
         rects.push_back(OsdRect{10, 10, 20, 20, 2, OsdColor{255, 255, 255, 0}, true});
         // Extreme offscreen/overflow-prone rects.
-        rects.push_back(OsdRect{std::numeric_limits<int>::max() - 10, 0, 1000, 1000, 2,
-                                OsdColor{255, 0, 0, 255}, false});
-        rects.push_back(OsdRect{-100000000, -100000000, 100000010, 100000010, 2,
-                                OsdColor{10, 10, 255, 120}, true});
+        rects.push_back(
+            OsdRect{std::numeric_limits<int>::max() - 10, 0, 1000, 1000, 2, OsdColor{255, 0, 0, 255}, false});
+        rects.push_back(OsdRect{-100000000, -100000000, 100000010, 100000010, 2, OsdColor{10, 10, 255, 120}, true});
 
         std::vector<OsdLine> lines;
         // Crossing semi-transparent lines: shallow, steep, reversed endpoints, zero-length, thickness<=0.
         lines.push_back(OsdLine{4, 10, 80, 42, 3, OsdColor{255, 80, 40, 150}});
         lines.push_back(OsdLine{80, 10, 4, 42, 2, OsdColor{40, 255, 80, 170}});
-        lines.push_back(OsdLine{30, 70, 40, 4, 2, OsdColor{80, 40, 255, 190}});  // steep reversed
-        lines.push_back(OsdLine{50, 4, 44, 70, 0, OsdColor{255, 255, 0, 180}});  // steep thickness=0
-        lines.push_back(OsdLine{90, 50, 90, 50, 3, OsdColor{0, 255, 255, 200}}); // zero-length
-        lines.push_back(OsdLine{10, 60, 40, 60, 2, OsdColor{255, 255, 255, 0}}); // alpha=0
+        lines.push_back(OsdLine{30, 70, 40, 4, 2, OsdColor{80, 40, 255, 190}});   // steep reversed
+        lines.push_back(OsdLine{50, 4, 44, 70, 0, OsdColor{255, 255, 0, 180}});   // steep thickness=0
+        lines.push_back(OsdLine{90, 50, 90, 50, 3, OsdColor{0, 255, 255, 200}});  // zero-length
+        lines.push_back(OsdLine{10, 60, 40, 60, 2, OsdColor{255, 255, 255, 0}});  // alpha=0
         // Extreme offscreen lines (must never hang/TDR or overflow).
-        lines.push_back(OsdLine{-100000000, -100000000, 100000000, 100000000, 2,
-                                OsdColor{255, 128, 0, 160}});
-        lines.push_back(OsdLine{std::numeric_limits<int>::min(), std::numeric_limits<int>::min(),
-                                std::numeric_limits<int>::max(), std::numeric_limits<int>::max(),
-                                1, OsdColor{128, 255, 64, 140}});
+        lines.push_back(OsdLine{-100000000, -100000000, 100000000, 100000000, 2, OsdColor{255, 128, 0, 160}});
+        lines.push_back(OsdLine{std::numeric_limits<int>::min(),
+                                std::numeric_limits<int>::min(),
+                                std::numeric_limits<int>::max(),
+                                std::numeric_limits<int>::max(),
+                                1,
+                                OsdColor{128, 255, 64, 140}});
 
         std::vector<OsdText> texts;
         // Overlapping semi-transparent text + multi-line + UTF-8 edge cases.
@@ -1580,9 +1554,8 @@ TEST(GpuPhase3Test, GpuOsdRendererEdgeCasesOverlapAndDeterminism) {
         OsdText overlong;
         overlong.x = 4;
         overlong.y = 4;
-        overlong.utf8Text = std::string("X") + "\xC0\x8A" + "Y" +
-                            "\xE4\xB8\xAD" + "\xF0\x9F\x98\x80" +
-                            "\xED\xA0\x80" + "\xF4\x90\x80\x80" + "\xE4\xB8";
+        overlong.utf8Text = std::string("X") + "\xC0\x8A" + "Y" + "\xE4\xB8\xAD" + "\xF0\x9F\x98\x80" + "\xED\xA0\x80" +
+                            "\xF4\x90\x80\x80" + "\xE4\xB8";
         overlong.textColor = OsdColor{255, 255, 255, 255};
         overlong.bgColor = OsdColor{0, 180, 0, 255};
         overlong.drawBg = true;
@@ -1612,8 +1585,7 @@ TEST(GpuPhase3Test, GpuOsdRendererEdgeCasesOverlapAndDeterminism) {
         int secondLineLit = 0;
         for (int y = 56; y < 72; ++y) {
             for (int x = 4; x < 12; ++x) {
-                const std::size_t off =
-                    static_cast<std::size_t>(y) * canvasPitch + static_cast<std::size_t>(x) * 3u;
+                const std::size_t off = static_cast<std::size_t>(y) * canvasPitch + static_cast<std::size_t>(x) * 3u;
                 if (devOut[off + 0] == 255u && devOut[off + 1] == 255u && devOut[off + 2] == 0u) {
                     ++secondLineLit;
                 }
@@ -1639,11 +1611,10 @@ TEST(GpuPhase3Test, GpuOsdRendererEdgeCasesOverlapAndDeterminism) {
                 r.width = 16;
                 r.height = 12;
                 r.thickness = 1;
-                r.color = OsdColor{
-                    static_cast<std::uint8_t>((i * 37u) & 0xFFu),
-                    static_cast<std::uint8_t>((i * 73u) & 0xFFu),
-                    static_cast<std::uint8_t>((i * 19u) & 0xFFu),
-                    128u};
+                r.color = OsdColor{static_cast<std::uint8_t>((i * 37u) & 0xFFu),
+                                   static_cast<std::uint8_t>((i * 73u) & 0xFFu),
+                                   static_cast<std::uint8_t>((i * 19u) & 0xFFu),
+                                   128u};
                 r.filled = ((i & 1u) == 0u);
                 rects.push_back(r);
 
@@ -1684,8 +1655,7 @@ TEST(GpuPhase3Test, GpuBatcherModuleDecoupledRouteCountExceedsMaxBatchRoundRobin
         batchCfg.Add("routeCount", static_cast<int>(routeCount));
         batchCfg.Add("maxBatchSize", static_cast<int>(maxBatchSize));
         batchCfg.Add("maxWaitMs", 0);
-        auto batcher =
-            ModuleFactory::GetInstance().CreateModule("GpuBatcherModule", "batcher32_rr", batchCfg);
+        auto batcher = ModuleFactory::GetInstance().CreateModule("GpuBatcherModule", "batcher32_rr", batchCfg);
         ASSERT_NE(nullptr, batcher);
 
         std::promise<void> done;
@@ -1747,8 +1717,7 @@ TEST(GpuPhase3Test, GpuBatcherModuleDecoupledRouteCountExceedsMaxBatchRoundRobin
         }
 
         CounterSnapshot partialCount;
-        const bool hasPartial =
-            ctx->GetMetrics().GetCounter("batcher32_rr.partialBatchesTotal", partialCount);
+        const bool hasPartial = ctx->GetMetrics().GetCounter("batcher32_rr.partialBatchesTotal", partialCount);
         EXPECT_TRUE(!hasPartial || partialCount.total == 0u);
 
         ASSERT_EQ(ErrorCode::SUCCESS, pipeline->Stop());
@@ -1766,8 +1735,7 @@ TEST(GpuPhase3Test, GpuBatcherModuleDecoupledRouteCountExceedsMaxBatchRoundRobin
         batchCfg.Add("routeCount", static_cast<int>(routeCount));
         batchCfg.Add("maxBatchSize", static_cast<int>(maxBatchSize));
         batchCfg.Add("maxWaitMs", 80);
-        auto batcher = ModuleFactory::GetInstance().CreateModule(
-            "GpuBatcherModule", "batcher32_partial", batchCfg);
+        auto batcher = ModuleFactory::GetInstance().CreateModule("GpuBatcherModule", "batcher32_partial", batchCfg);
         ASSERT_NE(nullptr, batcher);
 
         std::promise<void> done;
@@ -1855,8 +1823,7 @@ TEST(GpuPhase3Test, GpuBatcherModuleDecoupledRouteCountExceedsMaxBatchRoundRobin
         batchCfg.Add("routeCount", static_cast<int>(routeCount));
         batchCfg.Add("maxBatchSize", static_cast<int>(maxBatchSize));
         batchCfg.Add("maxWaitMs", 0);
-        auto batcher = ModuleFactory::GetInstance().CreateModule(
-            "GpuBatcherModule", "batcher16_antistarve", batchCfg);
+        auto batcher = ModuleFactory::GetInstance().CreateModule("GpuBatcherModule", "batcher16_antistarve", batchCfg);
         ASSERT_NE(nullptr, batcher);
 
         std::promise<void> done;
@@ -1938,4 +1905,4 @@ TEST(GpuPhase3Test, GpuBatcherModuleDecoupledRouteCountExceedsMaxBatchRoundRobin
     }
 }
 
-} // namespace
+}  // namespace

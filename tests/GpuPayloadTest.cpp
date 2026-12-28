@@ -1,11 +1,12 @@
-#include <nexusflow/Message.hpp>
 #include <nexusflow_gpu/core/GpuDevice.hpp>
 #include <nexusflow_gpu/payload/GpuPayload.hpp>
 
-#include <gtest/gtest.h>
+#include <nexusflow/Message.hpp>
 
 #include <cstdint>
 #include <vector>
+
+#include <gtest/gtest.h>
 
 namespace {
 
@@ -105,4 +106,4 @@ TEST(GpuPayloadTest, GpuTensorShapeAndBatchClone) {
               clonedBatch.Borrow<GpuBatch>().items[0].tensor.buffer->Id());
 }
 
-} // namespace
+}  // namespace

@@ -15,19 +15,32 @@ namespace demo {
 
 inline const char* CocoClassName(int classId) {
     static const char* const kNames[80] = {
-        "person",        "bicycle",      "car",           "motorcycle",    "airplane",      "bus",
-        "train",         "truck",        "boat",          "traffic light", "fire hydrant",  "stop sign",
-        "parking meter", "bench",        "bird",          "cat",           "dog",           "horse",
-        "sheep",         "cow",          "elephant",      "bear",          "zebra",         "giraffe",
-        "backpack",      "umbrella",     "handbag",       "tie",           "suitcase",      "frisbee",
-        "skis",          "snowboard",    "sports ball",   "kite",          "baseball bat",  "baseball glove",
-        "skateboard",    "surfboard",    "tennis racket", "bottle",        "wine glass",    "cup",
-        "fork",          "knife",        "spoon",         "bowl",          "banana",        "apple",
-        "sandwich",      "orange",       "broccoli",      "carrot",        "hot dog",       "pizza",
-        "donut",         "cake",         "chair",         "couch",         "potted plant",  "bed",
-        "dining table",  "toilet",       "tv",            "laptop",        "mouse",         "remote",
-        "keyboard",      "cell phone",   "microwave",     "oven",          "toaster",       "sink",
-        "refrigerator",  "book",         "clock",         "vase",          "scissors",      "teddy bear",
+        "person",        "bicycle",      "car",
+        "motorcycle",    "airplane",     "bus",
+        "train",         "truck",        "boat",
+        "traffic light", "fire hydrant", "stop sign",
+        "parking meter", "bench",        "bird",
+        "cat",           "dog",          "horse",
+        "sheep",         "cow",          "elephant",
+        "bear",          "zebra",        "giraffe",
+        "backpack",      "umbrella",     "handbag",
+        "tie",           "suitcase",     "frisbee",
+        "skis",          "snowboard",    "sports ball",
+        "kite",          "baseball bat", "baseball glove",
+        "skateboard",    "surfboard",    "tennis racket",
+        "bottle",        "wine glass",   "cup",
+        "fork",          "knife",        "spoon",
+        "bowl",          "banana",       "apple",
+        "sandwich",      "orange",       "broccoli",
+        "carrot",        "hot dog",      "pizza",
+        "donut",         "cake",         "chair",
+        "couch",         "potted plant", "bed",
+        "dining table",  "toilet",       "tv",
+        "laptop",        "mouse",        "remote",
+        "keyboard",      "cell phone",   "microwave",
+        "oven",          "toaster",      "sink",
+        "refrigerator",  "book",         "clock",
+        "vase",          "scissors",     "teddy bear",
         "hair drier",    "toothbrush",
     };
     if (classId >= 0 && classId < 80) {
@@ -39,14 +52,14 @@ inline const char* CocoClassName(int classId) {
 /// 8-color BGR+Alpha palette indexed by `trackId % 8`.
 inline OsdColor TrackOsdColor(int trackId) {
     static const OsdColor kPalette[8] = {
-        {64, 64, 255, 255},   // red
-        {64, 255, 64, 255},   // green
-        {255, 128, 64, 255},  // blue
-        {0, 200, 255, 255},   // yellow
-        {255, 64, 255, 255},  // magenta
-        {220, 220, 0, 255},   // cyan
-        {255, 120, 180, 255}, // lavender
-        {0, 140, 255, 255},   // orange
+        {64, 64, 255, 255},    // red
+        {64, 255, 64, 255},    // green
+        {255, 128, 64, 255},   // blue
+        {0, 200, 255, 255},    // yellow
+        {255, 64, 255, 255},   // magenta
+        {220, 220, 0, 255},    // cyan
+        {255, 120, 180, 255},  // lavender
+        {0, 140, 255, 255},    // orange
     };
     if (trackId < 0) {
         return OsdColor{160, 160, 160, 255};
@@ -70,16 +83,14 @@ inline bool FiniteCoordToInt(float v, int& out) {
     return true;
 }
 
-inline void AppendDetectionOsd(const Detection& det,
-                               int trackId,
-                               std::vector<OsdRect>& rects,
-                               std::vector<OsdText>& texts) {
+inline void
+AppendDetectionOsd(const Detection& det, int trackId, std::vector<OsdRect>& rects, std::vector<OsdText>& texts) {
     int x1 = 0;
     int y1 = 0;
     int x2 = 0;
     int y2 = 0;
-    if (!FiniteCoordToInt(det.box.x1, x1) || !FiniteCoordToInt(det.box.y1, y1) ||
-        !FiniteCoordToInt(det.box.x2, x2) || !FiniteCoordToInt(det.box.y2, y2)) {
+    if (!FiniteCoordToInt(det.box.x1, x1) || !FiniteCoordToInt(det.box.y1, y1) || !FiniteCoordToInt(det.box.x2, x2) ||
+        !FiniteCoordToInt(det.box.y2, y2)) {
         return;
     }
     const int w = x2 - x1;
@@ -101,8 +112,7 @@ inline void AppendDetectionOsd(const Detection& det,
 
     const float safeScore = std::isfinite(det.score) ? det.score : 0.0f;
     char label[64];
-    std::snprintf(label, sizeof(label), "%s #%d %.2f",
-                  CocoClassName(det.classId), trackId, safeScore);
+    std::snprintf(label, sizeof(label), "%s #%d %.2f", CocoClassName(det.classId), trackId, safeScore);
 
     OsdText txt;
     txt.x = x1;
@@ -120,8 +130,22 @@ inline void AppendPoseOsd(const PoseDetection& pose,
                           std::vector<OsdLine>& lines,
                           std::vector<OsdText>& texts) {
     static const int kPoseSkeleton[][2] = {
-        {0, 1},   {0, 2},   {1, 3},   {2, 4},   {5, 6},   {5, 7},   {7, 9},   {6, 8},
-        {8, 10},  {5, 11},  {6, 12},  {11, 12}, {11, 13}, {13, 15}, {12, 14}, {14, 16},
+        {0, 1},
+        {0, 2},
+        {1, 3},
+        {2, 4},
+        {5, 6},
+        {5, 7},
+        {7, 9},
+        {6, 8},
+        {8, 10},
+        {5, 11},
+        {6, 12},
+        {11, 12},
+        {11, 13},
+        {13, 15},
+        {12, 14},
+        {14, 16},
     };
     const float kMinKptScore = 0.3f;
     const int kDotRadius = 3;
@@ -155,16 +179,16 @@ inline void AppendPoseOsd(const PoseDetection& pose,
         }
         const Keypoint& ka = pose.keypoints[from];
         const Keypoint& kb = pose.keypoints[to];
-        if (!std::isfinite(ka.score) || !std::isfinite(kb.score) ||
-            ka.score < kMinKptScore || kb.score < kMinKptScore) {
+        if (!std::isfinite(ka.score) || !std::isfinite(kb.score) || ka.score < kMinKptScore ||
+            kb.score < kMinKptScore) {
             continue;
         }
         int ax = 0;
         int ay = 0;
         int bx = 0;
         int by = 0;
-        if (!FiniteCoordToInt(ka.x, ax) || !FiniteCoordToInt(ka.y, ay) ||
-            !FiniteCoordToInt(kb.x, bx) || !FiniteCoordToInt(kb.y, by)) {
+        if (!FiniteCoordToInt(ka.x, ax) || !FiniteCoordToInt(ka.y, ay) || !FiniteCoordToInt(kb.x, bx) ||
+            !FiniteCoordToInt(kb.y, by)) {
             continue;
         }
         OsdLine bone;
@@ -213,8 +237,8 @@ inline void AppendPoseOsd(const PoseDetection& pose,
     }
 }
 
-} // namespace demo
-} // namespace gpu
-} // namespace nexusflow
+}  // namespace demo
+}  // namespace gpu
+}  // namespace nexusflow
 
-#endif // NEXUSFLOW_GPU_EXAMPLES_NEXSTREAM_PIPELINE_OSD_STYLE_HPP
+#endif  // NEXUSFLOW_GPU_EXAMPLES_NEXSTREAM_PIPELINE_OSD_STYLE_HPP

@@ -1,9 +1,9 @@
+#include <nexusflow_gpu/core/GpuDevice.hpp>
 #include <nexusflow_gpu/modules/GpuModuleBase.hpp>
 
 #include <nexusflow/Logging.hpp>
 #include <nexusflow/Metrics.hpp>
 #include <nexusflow/PipelineContext.hpp>
-#include <nexusflow_gpu/core/GpuDevice.hpp>
 
 #include <chrono>
 #include <stdexcept>
@@ -43,7 +43,9 @@ ErrorCode GpuModuleBase::Init() {
     int deviceCount = GpuDevice::GetDeviceCount();
     if (m_deviceId < 0 || m_deviceId >= deviceCount) {
         LOG_ERROR("GpuModuleBase '{}': deviceId {} out of range (available devices: {})",
-                  GetModuleName(), m_deviceId, deviceCount);
+                  GetModuleName(),
+                  m_deviceId,
+                  deviceCount);
         return ErrorCode::FAILURE;
     }
 
@@ -237,10 +239,9 @@ void GpuModuleBase::ReapRetainedInputs() {
     if (sawError) {
         ReportGpuSyncError();
         LOG_ERROR("GpuModuleBase '{}': retained input GPU event reported kError", GetModuleName());
-        throw std::runtime_error("GpuModuleBase '" + GetModuleName() +
-                                 "' retained input GPU event reported kError");
+        throw std::runtime_error("GpuModuleBase '" + GetModuleName() + "' retained input GPU event reported kError");
     }
 }
 
-} // namespace gpu
-} // namespace nexusflow
+}  // namespace gpu
+}  // namespace nexusflow

@@ -60,7 +60,7 @@ private:
     std::string m_metricInferMs;
 };
 
-} // namespace gpu
-} // namespace nexusflow
+}  // namespace gpu
+}  // namespace nexusflow
 
-#endif // NEXUSFLOW_GPU_MODULES_GPU_INFER_MODULE_HPP
+#endif  // NEXUSFLOW_GPU_MODULES_GPU_INFER_MODULE_HPP

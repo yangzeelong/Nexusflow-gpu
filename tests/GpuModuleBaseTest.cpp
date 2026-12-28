@@ -1,14 +1,13 @@
+#include <nexusflow_gpu/core/GpuDevice.hpp>
+#include <nexusflow_gpu/modules/GpuModuleBase.hpp>
+#include <nexusflow_gpu/payload/GpuPayload.hpp>
+
 #include <nexusflow/Config.hpp>
 #include <nexusflow/Message.hpp>
 #include <nexusflow/Metrics.hpp>
 #include <nexusflow/Pipeline.hpp>
 #include <nexusflow/PipelineBuilder.hpp>
 #include <nexusflow/PipelineContext.hpp>
-#include <nexusflow_gpu/core/GpuDevice.hpp>
-#include <nexusflow_gpu/modules/GpuModuleBase.hpp>
-#include <nexusflow_gpu/payload/GpuPayload.hpp>
-
-#include <gtest/gtest.h>
 
 #include <atomic>
 #include <chrono>
@@ -17,6 +16,8 @@
 #include <memory>
 #include <string>
 #include <vector>
+
+#include <gtest/gtest.h>
 
 namespace {
 
@@ -176,4 +177,4 @@ TEST(GpuModuleBaseTest, RejectsInvalidDeviceId) {
     EXPECT_EQ(ErrorCode::FAILURE, stage->Init());
 }
 
-} // namespace
+}  // namespace

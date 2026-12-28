@@ -39,7 +39,7 @@ std::size_t GpuTensor::ExpectedBytes() const {
     return ElementCount() * DataTypeSizeBytes(dtype);
 }
 
-} // namespace gpu
+}  // namespace gpu
 
 gpu::GpuFrame CloneAble<gpu::GpuFrame>::Clone(const gpu::GpuFrame& src) {
     gpu::GpuFrame copy;
@@ -135,9 +135,8 @@ gpu::GpuMultiOutput CloneAble<gpu::GpuMultiOutput>::Clone(const gpu::GpuMultiOut
     return copy;
 }
 
-gpu::GpuRouteControlSignal CloneAble<gpu::GpuRouteControlSignal>::Clone(
-    const gpu::GpuRouteControlSignal& src) {
+gpu::GpuRouteControlSignal CloneAble<gpu::GpuRouteControlSignal>::Clone(const gpu::GpuRouteControlSignal& src) {
     return src;
 }
 
-} // namespace nexusflow
+}  // namespace nexusflow

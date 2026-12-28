@@ -25,7 +25,7 @@ int ChannelsForFormat(PixelFormat fmt) {
     }
 }
 
-} // namespace
+}  // namespace
 
 GpuPreprocessModule::GpuPreprocessModule(std::string name, int defaultDeviceId)
     : GpuModuleBase(std::move(name), defaultDeviceId),
@@ -53,7 +53,9 @@ ErrorCode GpuPreprocessModule::Configure(const Config& config) {
 
     if (m_preprocess.Configure(opConfig) != ErrorCode::SUCCESS) {
         LOG_ERROR("GpuPreprocessModule '{}': invalid target size ({}x{}) or zero std",
-                  GetModuleName(), opConfig.targetWidth, opConfig.targetHeight);
+                  GetModuleName(),
+                  opConfig.targetWidth,
+                  opConfig.targetHeight);
         return ErrorCode::FAILURE;
     }
     return ErrorCode::SUCCESS;
@@ -76,8 +78,8 @@ void GpuPreprocessModule::ProcessGpu(Message& inputMessage, GpuStream& stream) {
     }
 
     if (!inputMessage.HasType<GpuFrame>()) {
-        LOG_WARN("GpuPreprocessModule '{}': ignoring unsupported message ({})",
-                 GetModuleName(), inputMessage.ToString());
+        LOG_WARN(
+            "GpuPreprocessModule '{}': ignoring unsupported message ({})", GetModuleName(), inputMessage.ToString());
         return;
     }
 
@@ -112,5 +114,5 @@ void GpuPreprocessModule::ProcessGpu(Message& inputMessage, GpuStream& stream) {
     }
 }
 
-} // namespace gpu
-} // namespace nexusflow
+}  // namespace gpu
+}  // namespace nexusflow

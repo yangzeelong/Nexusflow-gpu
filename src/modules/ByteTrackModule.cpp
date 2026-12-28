@@ -24,13 +24,11 @@ void ByteTracker::Reset() {
 namespace {
 
 bool IsValidDetection(const Detection& d) {
-    return std::isfinite(d.score) && d.score >= 0.0f &&
-           std::isfinite(d.box.x1) && std::isfinite(d.box.y1) &&
-           std::isfinite(d.box.x2) && std::isfinite(d.box.y2) &&
-           d.box.x2 > d.box.x1 && d.box.y2 > d.box.y1;
+    return std::isfinite(d.score) && d.score >= 0.0f && std::isfinite(d.box.x1) && std::isfinite(d.box.y1) &&
+           std::isfinite(d.box.x2) && std::isfinite(d.box.y2) && d.box.x2 > d.box.x1 && d.box.y2 > d.box.y1;
 }
 
-} // namespace
+}  // namespace
 
 float ByteTracker::IoU(const BoundingBox& a, const BoundingBox& b) {
     if (!std::isfinite(a.x1) || !std::isfinite(a.y1) || !std::isfinite(a.x2) || !std::isfinite(a.y2) ||
@@ -109,18 +107,15 @@ std::vector<int> ByteTracker::Update(const std::vector<Detection>& detections) {
             order.push_back(i);
         }
     }
-    std::stable_sort(order.begin(), order.end(),
-                     [&detections](std::size_t a, std::size_t b) {
-                         return detections[a].score > detections[b].score;
-                     });
+    std::stable_sort(order.begin(), order.end(), [&detections](std::size_t a, std::size_t b) {
+        return detections[a].score > detections[b].score;
+    });
 
     const std::size_t trackCount = m_tracks.size();
     std::vector<bool> trackMatched(trackCount, false);
 
-    MatchStage(detections, order, m_params.highThreshold,
-               std::numeric_limits<float>::max(), trackMatched, trackIds);
-    MatchStage(detections, order, m_params.lowThreshold, m_params.highThreshold,
-               trackMatched, trackIds);
+    MatchStage(detections, order, m_params.highThreshold, std::numeric_limits<float>::max(), trackMatched, trackIds);
+    MatchStage(detections, order, m_params.lowThreshold, m_params.highThreshold, trackMatched, trackIds);
 
     for (std::size_t k = 0; k < order.size(); ++k) {
         const std::size_t di = order[k];
@@ -142,10 +137,9 @@ std::vector<int> ByteTracker::Update(const std::vector<Detection>& detections) {
             ++m_tracks[t].missCount;
         }
     }
-    m_tracks.erase(std::remove_if(m_tracks.begin(), m_tracks.end(),
-                                  [this](const Track& track) {
-                                      return track.missCount > m_params.maxMissCount;
-                                  }),
+    m_tracks.erase(std::remove_if(m_tracks.begin(),
+                                  m_tracks.end(),
+                                  [this](const Track& track) { return track.missCount > m_params.maxMissCount; }),
                    m_tracks.end());
 
     return trackIds;
@@ -164,9 +158,17 @@ ModuleSchema ByteTrackModule::GetSchema() {
     schema.description = "Per-stream two-stage IoU multi-object tracker (ByteTrack) preserving FrameStamp/FrameRef.";
     schema.params = {
         {"highThreshold", ParamType::kFloat, "0.5", "Stage-1 high-confidence detection score threshold [0, 1].", false},
-        {"lowThreshold", ParamType::kFloat, "0.1", "Stage-2 low-confidence detection score threshold [0, highThreshold].", false},
+        {"lowThreshold",
+         ParamType::kFloat,
+         "0.1",
+         "Stage-2 low-confidence detection score threshold [0, highThreshold].",
+         false},
         {"matchIou", ParamType::kFloat, "0.3", "Minimum IoU for detection-to-track association (0, 1].", false},
-        {"maxMissCount", ParamType::kInt, "30", "Maximum consecutive missed frames before dropping a track (>= 0).", false},
+        {"maxMissCount",
+         ParamType::kInt,
+         "30",
+         "Maximum consecutive missed frames before dropping a track (>= 0).",
+         false},
     };
     return schema;
 }
@@ -177,13 +179,15 @@ ErrorCode ByteTrackModule::Configure(const Config& config) {
     const float matchIou = config.GetValueOrDefault<float>("matchIou", m_params.matchIou);
     const int maxMiss = config.GetValueOrDefault<int>("maxMissCount", m_params.maxMissCount);
 
-    if (!std::isfinite(highThresh) || !std::isfinite(lowThresh) || !std::isfinite(matchIou) ||
-        highThresh < 0.0f || highThresh > 1.0f ||
-        lowThresh < 0.0f || lowThresh > highThresh ||
-        matchIou <= 0.0f || matchIou > 1.0f ||
+    if (!std::isfinite(highThresh) || !std::isfinite(lowThresh) || !std::isfinite(matchIou) || highThresh < 0.0f ||
+        highThresh > 1.0f || lowThresh < 0.0f || lowThresh > highThresh || matchIou <= 0.0f || matchIou > 1.0f ||
         maxMiss < 0) {
         LOG_ERROR("ByteTrackModule '{}': invalid params (high={}, low={}, iou={}, maxMiss={})",
-                  GetModuleName(), highThresh, lowThresh, matchIou, maxMiss);
+                  GetModuleName(),
+                  highThresh,
+                  lowThresh,
+                  matchIou,
+                  maxMiss);
         return ErrorCode::FAILURE;
     }
 
@@ -239,7 +243,10 @@ bool ByteTrackModule::EvaluateAndPrepareRoute(std::uint32_t routeId, std::uint64
     }
     if (verdict == RouteEpochVerdict::kImplicitAdvance) {
         LOG_WARN("ByteTrackModule '{}': implicit routeEpoch advance for route {} ({} -> {})",
-                 GetModuleName(), routeId, prevEpoch, routeEpoch);
+                 GetModuleName(),
+                 routeId,
+                 prevEpoch,
+                 routeEpoch);
         if (ctx) {
             ctx->GetMetrics().IncrementCounter(m_metricImplicitRouteEpochAdvanceTotal, 1);
         }
@@ -252,8 +259,7 @@ bool ByteTrackModule::EvaluateAndPrepareRoute(std::uint32_t routeId, std::uint64
     return true;
 }
 
-TrackedFrameDetections ByteTrackModule::TrackSingle(std::uint32_t routeId,
-                                                    const FrameDetections& dets) {
+TrackedFrameDetections ByteTrackModule::TrackSingle(std::uint32_t routeId, const FrameDetections& dets) {
     auto it = m_activeRoutes.find(routeId);
     if (it == m_activeRoutes.end()) {
         it = m_activeRoutes.emplace(routeId, ByteTracker(m_params)).first;
@@ -280,9 +286,7 @@ void ByteTrackModule::Process(Message& inputMessage) {
     auto ctx = GetContext();
     if (const auto* single = inputMessage.BorrowPtr<FrameDetections>()) {
         const std::uint32_t routeId =
-            (single->streamId != 0 || single->stamp.key.sourceId == 0)
-                ? single->streamId
-                : single->stamp.key.sourceId;
+            (single->streamId != 0 || single->stamp.key.sourceId == 0) ? single->streamId : single->stamp.key.sourceId;
         const std::uint64_t routeEpoch = single->stamp.key.routeEpoch;
         if (!EvaluateAndPrepareRoute(routeId, routeEpoch)) {
             return;
@@ -343,9 +347,9 @@ void ByteTrackModule::Process(Message& inputMessage) {
         return;
     }
 
-    LOG_WARN("ByteTrackModule '{}': ignoring unsupported message payload ({})",
-             GetModuleName(), inputMessage.ToString());
+    LOG_WARN(
+        "ByteTrackModule '{}': ignoring unsupported message payload ({})", GetModuleName(), inputMessage.ToString());
 }
 
-} // namespace gpu
-} // namespace nexusflow
+}  // namespace gpu
+}  // namespace nexusflow

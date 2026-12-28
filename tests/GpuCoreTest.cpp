@@ -3,10 +3,10 @@
 #include <nexusflow_gpu/core/GpuEvent.hpp>
 #include <nexusflow_gpu/core/GpuStream.hpp>
 
-#include <gtest/gtest.h>
-
 #include <cstdint>
 #include <vector>
+
+#include <gtest/gtest.h>
 
 namespace {
 
@@ -106,12 +106,13 @@ TEST(GpuCoreTest, BufferCopyCloneAndExternalDeleter) {
     std::uint8_t dummyStorage[16] = {};
     {
         auto wrapped = GpuBuffer::WrapExternal(
-            dummyStorage, sizeof(dummyStorage), 0, MemoryType::kPinnedHost,
-            [&deleterCalled](void* /*ptr*/) { deleterCalled = true; });
+            dummyStorage, sizeof(dummyStorage), 0, MemoryType::kPinnedHost, [&deleterCalled](void* /*ptr*/) {
+                deleterCalled = true;
+            });
         ASSERT_NE(nullptr, wrapped);
         EXPECT_FALSE(deleterCalled);
     }
     EXPECT_TRUE(deleterCalled);
 }
 
-} // namespace
+}  // namespace

@@ -43,9 +43,8 @@ __global__ void PreprocessKernel(const std::uint8_t* __restrict__ src,
         sy = roiY + roiHeight - 1;
     }
 
-    const std::uint8_t* px =
-        src + static_cast<std::size_t>(sy) * srcPitchBytes +
-        static_cast<std::size_t>(sx) * static_cast<std::size_t>(srcChannels);
+    const std::uint8_t* px = src + static_cast<std::size_t>(sy) * srcPitchBytes +
+                             static_cast<std::size_t>(sx) * static_cast<std::size_t>(srcChannels);
 
     const float c0 = static_cast<float>(swapChannels ? px[2] : px[0]);
     const float c1 = static_cast<float>(px[1]);
@@ -154,9 +153,8 @@ inline std::size_t Align16(std::size_t value) {
     return (value + 15u) & ~static_cast<std::size_t>(15u);
 }
 
-NmsWorkspaceLayout ComputeNmsWorkspaceLayout(std::size_t batchSize,
-                                             std::size_t maxCandidates,
-                                             std::size_t maxDetections) {
+NmsWorkspaceLayout
+ComputeNmsWorkspaceLayout(std::size_t batchSize, std::size_t maxCandidates, std::size_t maxDetections) {
     NmsWorkspaceLayout layout;
     const std::size_t bucketBytes = batchSize * kNmsBuckets * sizeof(int);
     const std::size_t indicesBytes = batchSize * maxCandidates * sizeof(int);
@@ -208,12 +206,8 @@ __device__ __forceinline__ float DeviceIoU(const float* a, const float* b) {
     return inter / uni;
 }
 
-__device__ __forceinline__ int SelectBestBlock(float localScore,
-                                               int localOrig,
-                                               int localSlot,
-                                               float* sScore,
-                                               int* sOrig,
-                                               int* sSlot) {
+__device__ __forceinline__ int
+SelectBestBlock(float localScore, int localOrig, int localSlot, float* sScore, int* sOrig, int* sSlot) {
     const unsigned int tid = threadIdx.x;
     sScore[tid] = localScore;
     sOrig[tid] = localOrig;
@@ -224,10 +218,8 @@ __device__ __forceinline__ int SelectBestBlock(float localScore,
         if (tid < offset) {
             const float otherScore = sScore[tid + offset];
             const int otherOrig = sOrig[tid + offset];
-            const bool takeOther =
-                (otherScore > sScore[tid]) ||
-                (otherScore == sScore[tid] && otherOrig >= 0 &&
-                 (sOrig[tid] < 0 || otherOrig < sOrig[tid]));
+            const bool takeOther = (otherScore > sScore[tid]) || (otherScore == sScore[tid] && otherOrig >= 0 &&
+                                                                  (sOrig[tid] < 0 || otherOrig < sOrig[tid]));
             if (takeOther) {
                 sScore[tid] = otherScore;
                 sOrig[tid] = otherOrig;
@@ -501,12 +493,10 @@ __global__ void ResizeBlitBgr24Kernel(const std::uint8_t* __restrict__ src,
         return;
     }
 
-    const float fx = (static_cast<float>(tx) + 0.5f) * static_cast<float>(srcWidth) /
-                         static_cast<float>(dstTileWidth) -
-                     0.5f;
-    const float fy = (static_cast<float>(ty) + 0.5f) * static_cast<float>(srcHeight) /
-                         static_cast<float>(dstTileHeight) -
-                     0.5f;
+    const float fx =
+        (static_cast<float>(tx) + 0.5f) * static_cast<float>(srcWidth) / static_cast<float>(dstTileWidth) - 0.5f;
+    const float fy =
+        (static_cast<float>(ty) + 0.5f) * static_cast<float>(srcHeight) / static_cast<float>(dstTileHeight) - 0.5f;
 
     const float clampedX = fminf(fmaxf(fx, 0.0f), static_cast<float>(srcWidth - 1));
     const float clampedY = fminf(fmaxf(fy, 0.0f), static_cast<float>(srcHeight - 1));
@@ -531,15 +521,12 @@ __global__ void ResizeBlitBgr24Kernel(const std::uint8_t* __restrict__ src,
     const std::uint8_t* p01 = row1 + static_cast<std::size_t>(x0) * 3u;
     const std::uint8_t* p11 = row1 + static_cast<std::size_t>(x1) * 3u;
 
-    std::uint8_t* dstPx = dstCanvas +
-                          static_cast<std::size_t>(dstY + ty) * dstPitchBytes +
-                          static_cast<std::size_t>(dstX + tx) * 3u;
+    std::uint8_t* dstPx =
+        dstCanvas + static_cast<std::size_t>(dstY + ty) * dstPitchBytes + static_cast<std::size_t>(dstX + tx) * 3u;
 
     for (int c = 0; c < 3; ++c) {
-        const float val = w00 * static_cast<float>(p00[c]) +
-                          w10 * static_cast<float>(p10[c]) +
-                          w01 * static_cast<float>(p01[c]) +
-                          w11 * static_cast<float>(p11[c]);
+        const float val = w00 * static_cast<float>(p00[c]) + w10 * static_cast<float>(p10[c]) +
+                          w01 * static_cast<float>(p01[c]) + w11 * static_cast<float>(p11[c]);
         int rounded = static_cast<int>(val + 0.5f);
         if (rounded < 0) {
             rounded = 0;
@@ -568,36 +555,27 @@ __device__ __forceinline__ void BlendBgr24Reg(std::uint8_t& dstB,
     }
     const unsigned int alpha = static_cast<unsigned int>(a);
     const unsigned int invAlpha = 255u - alpha;
-    dstB = static_cast<std::uint8_t>((static_cast<unsigned int>(srcB) * alpha +
-                                      static_cast<unsigned int>(dstB) * invAlpha + 127u) /
-                                     255u);
-    dstG = static_cast<std::uint8_t>((static_cast<unsigned int>(srcG) * alpha +
-                                      static_cast<unsigned int>(dstG) * invAlpha + 127u) /
-                                     255u);
-    dstR = static_cast<std::uint8_t>((static_cast<unsigned int>(srcR) * alpha +
-                                      static_cast<unsigned int>(dstR) * invAlpha + 127u) /
-                                     255u);
+    dstB = static_cast<std::uint8_t>(
+        (static_cast<unsigned int>(srcB) * alpha + static_cast<unsigned int>(dstB) * invAlpha + 127u) / 255u);
+    dstG = static_cast<std::uint8_t>(
+        (static_cast<unsigned int>(srcG) * alpha + static_cast<unsigned int>(dstG) * invAlpha + 127u) / 255u);
+    dstR = static_cast<std::uint8_t>(
+        (static_cast<unsigned int>(srcR) * alpha + static_cast<unsigned int>(dstR) * invAlpha + 127u) / 255u);
 }
 
 // Exact round-half-away-from-zero of (delta * s / steps) without float rounding
 // drift or 64-bit overflow for all 32-bit endpoint differences (|delta| <= steps <= 2^32 - 1).
-__device__ __forceinline__ long long ScaleStepRoundDevice(long long delta,
-                                                          long long s,
-                                                          long long steps) {
+__device__ __forceinline__ long long ScaleStepRoundDevice(long long delta, long long s, long long steps) {
     const bool neg = (delta < 0LL);
-    const unsigned long long absDelta =
-        static_cast<unsigned long long>(neg ? -delta : delta);
+    const unsigned long long absDelta = static_cast<unsigned long long>(neg ? -delta : delta);
     const unsigned long long us = static_cast<unsigned long long>(s);
     const unsigned long long usteps = static_cast<unsigned long long>(steps);
     const unsigned long long q = (absDelta * us + (usteps >> 1u)) / usteps;
     return neg ? -static_cast<long long>(q) : static_cast<long long>(q);
 }
 
-__device__ __forceinline__ bool RectIntersectsTile(const OsdRectCmd& cmd,
-                                                   long long tileX0,
-                                                   long long tileY0,
-                                                   long long tileX1,
-                                                   long long tileY1) {
+__device__ __forceinline__ bool
+RectIntersectsTile(const OsdRectCmd& cmd, long long tileX0, long long tileY0, long long tileX1, long long tileY1) {
     if (cmd.width <= 0 || cmd.height <= 0 || cmd.a == 0u) {
         return false;
     }
@@ -609,8 +587,7 @@ __device__ __forceinline__ bool RectIntersectsTile(const OsdRectCmd& cmd,
         return false;
     }
     const long long t = cmd.thickness > 0 ? static_cast<long long>(cmd.thickness) : 1LL;
-    const bool isFilled = (cmd.filled != 0u) ||
-                          (2LL * t >= static_cast<long long>(cmd.width)) ||
+    const bool isFilled = (cmd.filled != 0u) || (2LL * t >= static_cast<long long>(cmd.width)) ||
                           (2LL * t >= static_cast<long long>(cmd.height));
     if (!isFilled) {
         // Cull tiles strictly inside the hollow interior.
@@ -621,11 +598,8 @@ __device__ __forceinline__ bool RectIntersectsTile(const OsdRectCmd& cmd,
     return true;
 }
 
-__device__ __forceinline__ bool LineIntersectsTile(const OsdLineCmd& cmd,
-                                                   long long tileX0,
-                                                   long long tileY0,
-                                                   long long tileX1,
-                                                   long long tileY1) {
+__device__ __forceinline__ bool
+LineIntersectsTile(const OsdLineCmd& cmd, long long tileX0, long long tileY0, long long tileX1, long long tileY1) {
     if (cmd.a == 0u) {
         return false;
     }
@@ -643,8 +617,8 @@ __device__ __forceinline__ bool LineIntersectsTile(const OsdLineCmd& cmd,
     const long long ady = dy < 0LL ? -dy : dy;
 
     if (adx == 0LL && ady == 0LL) {
-        return (x1 + halfPos + 1LL > tileX0) && (x1 - halfNeg < tileX1) &&
-               (y1 + halfPos + 1LL > tileY0) && (y1 - halfNeg < tileY1);
+        return (x1 + halfPos + 1LL > tileX0) && (x1 - halfNeg < tileX1) && (y1 + halfPos + 1LL > tileY0) &&
+               (y1 - halfNeg < tileY1);
     }
 
     if (adx >= ady) {
@@ -684,11 +658,8 @@ __device__ __forceinline__ bool LineIntersectsTile(const OsdLineCmd& cmd,
     }
 }
 
-__device__ __forceinline__ bool GlyphIntersectsTile(const OsdGlyphCmd& cmd,
-                                                    long long tileX0,
-                                                    long long tileY0,
-                                                    long long tileX1,
-                                                    long long tileY1) {
+__device__ __forceinline__ bool
+GlyphIntersectsTile(const OsdGlyphCmd& cmd, long long tileX0, long long tileY0, long long tileX1, long long tileY1) {
     if (cmd.width <= 0 || cmd.height <= 0 || cmd.a == 0u) {
         return false;
     }
@@ -700,7 +671,7 @@ __device__ __forceinline__ bool GlyphIntersectsTile(const OsdGlyphCmd& cmd,
 }
 
 constexpr unsigned int kOsdTileDim = 16u;
-constexpr unsigned int kOsdChunkSize = 256u; // 16 * 16 threads per tile block
+constexpr unsigned int kOsdChunkSize = 256u;  // 16 * 16 threads per tile block
 
 __global__ void DrawOsdRectsKernel(std::uint8_t* __restrict__ canvas,
                                    int canvasWidth,
@@ -733,9 +704,7 @@ __global__ void DrawOsdRectsKernel(std::uint8_t* __restrict__ canvas,
 
     std::uint8_t* pxPtr = nullptr;
     if (inCanvas) {
-        pxPtr = canvas +
-                static_cast<std::size_t>(pyl) * canvasPitchBytes +
-                static_cast<std::size_t>(pxl) * 3u;
+        pxPtr = canvas + static_cast<std::size_t>(pyl) * canvasPitchBytes + static_cast<std::size_t>(pxl) * 3u;
     }
 
     bool loaded = false;
@@ -790,12 +759,9 @@ __global__ void DrawOsdRectsKernel(std::uint8_t* __restrict__ canvas,
                         continue;
                     }
                     const long long t = c.thickness > 0 ? static_cast<long long>(c.thickness) : 1LL;
-                    const bool isFilled = (c.filled != 0u) ||
-                                          (2LL * t >= static_cast<long long>(c.width)) ||
+                    const bool isFilled = (c.filled != 0u) || (2LL * t >= static_cast<long long>(c.width)) ||
                                           (2LL * t >= static_cast<long long>(c.height));
-                    if (!isFilled &&
-                        pyl >= y0 + t && pyl < y1 - t &&
-                        pxl >= x0 + t && pxl < x1 - t) {
+                    if (!isFilled && pyl >= y0 + t && pyl < y1 - t && pxl >= x0 + t && pxl < x1 - t) {
                         continue;
                     }
                     if (!loaded) {
@@ -858,9 +824,7 @@ __global__ void DrawOsdLinesKernel(std::uint8_t* __restrict__ canvas,
 
     std::uint8_t* pxPtr = nullptr;
     if (inCanvas) {
-        pxPtr = canvas +
-                static_cast<std::size_t>(pyl) * canvasPitchBytes +
-                static_cast<std::size_t>(pxl) * 3u;
+        pxPtr = canvas + static_cast<std::size_t>(pyl) * canvasPitchBytes + static_cast<std::size_t>(pxl) * 3u;
     }
 
     bool loaded = false;
@@ -922,8 +886,8 @@ __global__ void DrawOsdLinesKernel(std::uint8_t* __restrict__ canvas,
 
                     bool pxHit = false;
                     if (adx == 0LL && ady == 0LL) {
-                        pxHit = (pxl >= x1 - halfNeg && pxl <= x1 + halfPos &&
-                                 pyl >= y1 - halfNeg && pyl <= y1 + halfPos);
+                        pxHit =
+                            (pxl >= x1 - halfNeg && pxl <= x1 + halfPos && pyl >= y1 - halfNeg && pyl <= y1 + halfPos);
                     } else if (adx >= ady) {
                         const long long xStart = dx >= 0LL ? x1 : x2;
                         const long long yStart = dx >= 0LL ? y1 : y2;
@@ -932,8 +896,7 @@ __global__ void DrawOsdLinesKernel(std::uint8_t* __restrict__ canvas,
                         if (pxl >= xStart && pxl <= xEnd) {
                             const long long steps = xEnd - xStart;
                             const long long s = pxl - xStart;
-                            const long long cy =
-                                yStart + ScaleStepRoundDevice(yEnd - yStart, s, steps);
+                            const long long cy = yStart + ScaleStepRoundDevice(yEnd - yStart, s, steps);
                             pxHit = (pyl >= cy - halfNeg && pyl <= cy + halfPos);
                         }
                     } else {
@@ -944,8 +907,7 @@ __global__ void DrawOsdLinesKernel(std::uint8_t* __restrict__ canvas,
                         if (pyl >= yStart && pyl <= yEnd) {
                             const long long steps = yEnd - yStart;
                             const long long s = pyl - yStart;
-                            const long long cx =
-                                xStart + ScaleStepRoundDevice(xEnd - xStart, s, steps);
+                            const long long cx = xStart + ScaleStepRoundDevice(xEnd - xStart, s, steps);
                             pxHit = (pxl >= cx - halfNeg && pxl <= cx + halfPos);
                         }
                     }
@@ -1018,9 +980,7 @@ __global__ void DrawOsdGlyphsKernel(std::uint8_t* __restrict__ canvas,
 
     std::uint8_t* pxPtr = nullptr;
     if (inCanvas) {
-        pxPtr = canvas +
-                static_cast<std::size_t>(pyl) * canvasPitchBytes +
-                static_cast<std::size_t>(pxl) * 3u;
+        pxPtr = canvas + static_cast<std::size_t>(pyl) * canvasPitchBytes + static_cast<std::size_t>(pxl) * 3u;
     }
 
     bool loaded = false;
@@ -1086,8 +1046,7 @@ __global__ void DrawOsdGlyphsKernel(std::uint8_t* __restrict__ canvas,
                         continue;
                     }
                     const std::uint8_t effA = static_cast<std::uint8_t>(
-                        (static_cast<unsigned int>(glyphA) * static_cast<unsigned int>(c.a) + 127u) /
-                        255u);
+                        (static_cast<unsigned int>(glyphA) * static_cast<unsigned int>(c.a) + 127u) / 255u);
                     if (effA == 0u) {
                         continue;
                     }
@@ -1120,11 +1079,9 @@ __global__ void DrawOsdGlyphsKernel(std::uint8_t* __restrict__ canvas,
     }
 }
 
-} // namespace
+}  // namespace
 
-std::size_t NmsWorkspaceBytes(std::size_t batchSize,
-                              std::size_t maxCandidatesPerBatch,
-                              std::size_t maxDetections) {
+std::size_t NmsWorkspaceBytes(std::size_t batchSize, std::size_t maxCandidatesPerBatch, std::size_t maxDetections) {
     return ComputeNmsWorkspaceLayout(batchSize, maxCandidatesPerBatch, maxDetections).totalBytes;
 }
 
@@ -1177,11 +1134,9 @@ cudaError_t LaunchPreprocessRoi(const std::uint8_t* src,
                                 const float mean[3],
                                 const float invStd[3],
                                 cudaStream_t stream) {
-    if (src == nullptr || dst == nullptr || mean == nullptr || invStd == nullptr ||
-        srcWidth <= 0 || srcHeight <= 0 || dstWidth <= 0 || dstHeight <= 0 ||
-        (srcChannels != 3 && srcChannels != 4) || roiX < 0 || roiY < 0 ||
-        roiWidth <= 0 || roiHeight <= 0 ||
-        roiWidth > srcWidth - roiX || roiHeight > srcHeight - roiY) {
+    if (src == nullptr || dst == nullptr || mean == nullptr || invStd == nullptr || srcWidth <= 0 || srcHeight <= 0 ||
+        dstWidth <= 0 || dstHeight <= 0 || (srcChannels != 3 && srcChannels != 4) || roiX < 0 || roiY < 0 ||
+        roiWidth <= 0 || roiHeight <= 0 || roiWidth > srcWidth - roiX || roiHeight > srcHeight - roiY) {
         return cudaErrorInvalidValue;
     }
 
@@ -1238,8 +1193,8 @@ cudaError_t LaunchDecodeYoloV8(const float* src,
                                float* dstCandidates,
                                unsigned int* dstCounts,
                                cudaStream_t stream) {
-    if (src == nullptr || dstCandidates == nullptr || dstCounts == nullptr ||
-        batchSize == 0 || channels < 5 || numAnchors == 0) {
+    if (src == nullptr || dstCandidates == nullptr || dstCounts == nullptr || batchSize == 0 || channels < 5 ||
+        numAnchors == 0) {
         return cudaErrorInvalidValue;
     }
 
@@ -1264,15 +1219,13 @@ cudaError_t LaunchNms(const float* candidates,
                       void* workspace,
                       std::size_t workspaceBytes,
                       cudaStream_t stream) {
-    if (candidates == nullptr || candidateCounts == nullptr || kept == nullptr ||
-        keptCounts == nullptr || workspace == nullptr || batchSize == 0 ||
-        maxCandidatesPerBatch == 0 || maxDetections == 0 ||
+    if (candidates == nullptr || candidateCounts == nullptr || kept == nullptr || keptCounts == nullptr ||
+        workspace == nullptr || batchSize == 0 || maxCandidatesPerBatch == 0 || maxDetections == 0 ||
         candidateStrideFloats < maxCandidatesPerBatch * 6u) {
         return cudaErrorInvalidValue;
     }
 
-    const NmsWorkspaceLayout layout =
-        ComputeNmsWorkspaceLayout(batchSize, maxCandidatesPerBatch, maxDetections);
+    const NmsWorkspaceLayout layout = ComputeNmsWorkspaceLayout(batchSize, maxCandidatesPerBatch, maxDetections);
     if (workspaceBytes < layout.totalBytes) {
         return cudaErrorInvalidValue;
     }
@@ -1349,12 +1302,8 @@ cudaError_t LaunchNms(const float* candidates,
         return err;
     }
 
-    GlobalTopKKernel<<<static_cast<unsigned int>(batchSize), kNmsBlockThreads, 0, stream>>>(bucketKept,
-                                                                                            bucketKeptOrig,
-                                                                                            bucketKeptCounts,
-                                                                                            maxDetections,
-                                                                                            kept,
-                                                                                            keptCounts);
+    GlobalTopKKernel<<<static_cast<unsigned int>(batchSize), kNmsBlockThreads, 0, stream>>>(
+        bucketKept, bucketKeptOrig, bucketKeptCounts, maxDetections, kept, keptCounts);
     return cudaGetLastError();
 }
 
@@ -1371,13 +1320,9 @@ cudaError_t LaunchResizeBlitBgr24(const std::uint8_t* src,
                                   int dstTileWidth,
                                   int dstTileHeight,
                                   cudaStream_t stream) {
-    if (src == nullptr || dstCanvas == nullptr ||
-        srcWidth <= 0 || srcHeight <= 0 ||
-        dstCanvasWidth <= 0 || dstCanvasHeight <= 0 ||
-        dstTileWidth <= 0 || dstTileHeight <= 0 ||
-        dstX < 0 || dstY < 0 ||
-        dstTileWidth > dstCanvasWidth - dstX ||
-        dstTileHeight > dstCanvasHeight - dstY ||
+    if (src == nullptr || dstCanvas == nullptr || srcWidth <= 0 || srcHeight <= 0 || dstCanvasWidth <= 0 ||
+        dstCanvasHeight <= 0 || dstTileWidth <= 0 || dstTileHeight <= 0 || dstX < 0 || dstY < 0 ||
+        dstTileWidth > dstCanvasWidth - dstX || dstTileHeight > dstCanvasHeight - dstY ||
         srcPitchBytes < static_cast<std::size_t>(srcWidth) * 3u ||
         dstPitchBytes < static_cast<std::size_t>(dstCanvasWidth) * 3u) {
         return cudaErrorInvalidValue;
@@ -1387,16 +1332,8 @@ cudaError_t LaunchResizeBlitBgr24(const std::uint8_t* src,
     const dim3 grid(
         static_cast<unsigned int>((dstTileWidth + static_cast<int>(block.x) - 1) / static_cast<int>(block.x)),
         static_cast<unsigned int>((dstTileHeight + static_cast<int>(block.y) - 1) / static_cast<int>(block.y)));
-    ResizeBlitBgr24Kernel<<<grid, block, 0, stream>>>(src,
-                                                      srcWidth,
-                                                      srcHeight,
-                                                      srcPitchBytes,
-                                                      dstCanvas,
-                                                      dstPitchBytes,
-                                                      dstX,
-                                                      dstY,
-                                                      dstTileWidth,
-                                                      dstTileHeight);
+    ResizeBlitBgr24Kernel<<<grid, block, 0, stream>>>(
+        src, srcWidth, srcHeight, srcPitchBytes, dstCanvas, dstPitchBytes, dstX, dstY, dstTileWidth, dstTileHeight);
     return cudaGetLastError();
 }
 
@@ -1410,8 +1347,7 @@ cudaError_t LaunchDrawOsdRects(std::uint8_t* canvas,
     if (numRects == 0) {
         return cudaSuccess;
     }
-    if (canvas == nullptr || rects == nullptr ||
-        canvasWidth <= 0 || canvasHeight <= 0 ||
+    if (canvas == nullptr || rects == nullptr || canvasWidth <= 0 || canvasHeight <= 0 ||
         canvasPitchBytes < static_cast<std::size_t>(canvasWidth) * 3u) {
         return cudaErrorInvalidValue;
     }
@@ -1433,8 +1369,7 @@ cudaError_t LaunchDrawOsdLines(std::uint8_t* canvas,
     if (numLines == 0) {
         return cudaSuccess;
     }
-    if (canvas == nullptr || lines == nullptr ||
-        canvasWidth <= 0 || canvasHeight <= 0 ||
+    if (canvas == nullptr || lines == nullptr || canvasWidth <= 0 || canvasHeight <= 0 ||
         canvasPitchBytes < static_cast<std::size_t>(canvasWidth) * 3u) {
         return cudaErrorInvalidValue;
     }
@@ -1459,21 +1394,18 @@ cudaError_t LaunchDrawOsdGlyphs(std::uint8_t* canvas,
     if (numGlyphs == 0) {
         return cudaSuccess;
     }
-    if (canvas == nullptr || atlas == nullptr || glyphs == nullptr ||
-        canvasWidth <= 0 || canvasHeight <= 0 ||
-        atlasWidth <= 0 || atlasHeight <= 0 ||
-        canvasPitchBytes < static_cast<std::size_t>(canvasWidth) * 3u) {
+    if (canvas == nullptr || atlas == nullptr || glyphs == nullptr || canvasWidth <= 0 || canvasHeight <= 0 ||
+        atlasWidth <= 0 || atlasHeight <= 0 || canvasPitchBytes < static_cast<std::size_t>(canvasWidth) * 3u) {
         return cudaErrorInvalidValue;
     }
     const dim3 block(kOsdTileDim, kOsdTileDim);
     const dim3 grid((static_cast<unsigned int>(canvasWidth) + kOsdTileDim - 1u) / kOsdTileDim,
                     (static_cast<unsigned int>(canvasHeight) + kOsdTileDim - 1u) / kOsdTileDim);
     DrawOsdGlyphsKernel<<<grid, block, 0, stream>>>(
-        canvas, canvasWidth, canvasHeight, canvasPitchBytes,
-        atlas, atlasWidth, atlasHeight, glyphs, numGlyphs);
+        canvas, canvasWidth, canvasHeight, canvasPitchBytes, atlas, atlasWidth, atlasHeight, glyphs, numGlyphs);
     return cudaGetLastError();
 }
 
-} // namespace cuda
-} // namespace gpu
-} // namespace nexusflow
+}  // namespace cuda
+}  // namespace gpu
+}  // namespace nexusflow

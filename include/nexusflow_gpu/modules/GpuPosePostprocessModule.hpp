@@ -55,7 +55,7 @@ private:
     std::string m_metricUnsupportedBatchTotal;
 };
 
-} // namespace gpu
-} // namespace nexusflow
+}  // namespace gpu
+}  // namespace nexusflow
 
-#endif // NEXUSFLOW_GPU_MODULES_GPU_POSE_POSTPROCESS_MODULE_HPP
+#endif  // NEXUSFLOW_GPU_MODULES_GPU_POSE_POSTPROCESS_MODULE_HPP

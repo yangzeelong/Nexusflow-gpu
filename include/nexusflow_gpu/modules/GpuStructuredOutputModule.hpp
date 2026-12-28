@@ -80,9 +80,7 @@ public:
     static ModuleSchema GetSchema();
 
     /// Strictly parses `host:port` or `[ipv6]:port`.
-    static bool ParseHostPort(const std::string& endpoint,
-                              std::string& host,
-                              std::uint16_t& port);
+    static bool ParseHostPort(const std::string& endpoint, std::string& host, std::uint16_t& port);
 
     void SetCallback(ResultCallback cb);
     void SetControlCallback(ControlCallback cb);
@@ -147,7 +145,7 @@ private:
     std::string m_metricImplicitRouteEpochAdvanceTotal;
 };
 
-} // namespace gpu
-} // namespace nexusflow
+}  // namespace gpu
+}  // namespace nexusflow
 
-#endif // NEXUSFLOW_GPU_MODULES_GPU_STRUCTURED_OUTPUT_MODULE_HPP
+#endif  // NEXUSFLOW_GPU_MODULES_GPU_STRUCTURED_OUTPUT_MODULE_HPP

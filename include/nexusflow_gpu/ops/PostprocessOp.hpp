@@ -1,11 +1,12 @@
 #ifndef NEXUSFLOW_GPU_OPS_POSTPROCESS_OP_HPP
 #define NEXUSFLOW_GPU_OPS_POSTPROCESS_OP_HPP
 
-#include <nexusflow/ErrorCode.hpp>
 #include <nexusflow_gpu/core/GpuEvent.hpp>
 #include <nexusflow_gpu/core/GpuMemoryPool.hpp>
 #include <nexusflow_gpu/core/GpuStream.hpp>
 #include <nexusflow_gpu/ops/PostprocessTypes.hpp>
+
+#include <nexusflow/ErrorCode.hpp>
 
 #include <cstddef>
 #include <cstdint>
@@ -104,9 +105,8 @@ public:
     /// acquired buffer alive until it is destroyed. Input readiness must be
     /// visible on @p stream before this call (or carried by input.tensor's
     /// readyEvent, which this operator enqueues as a stream wait).
-    std::shared_ptr<PostprocessJob> Submit(const PostprocessInput& input,
-                                          GpuStream& stream,
-                                          GpuMemoryPool& scratchPool);
+    std::shared_ptr<PostprocessJob>
+    Submit(const PostprocessInput& input, GpuStream& stream, GpuMemoryPool& scratchPool);
 
     /// Non-blocking completion poll. Returns false while the job is pending.
     /// Throws std::runtime_error if the completion event reports an error.
@@ -122,10 +122,8 @@ public:
     /// Score filter + class-aware greedy NMS + top-K truncation. Shared by the
     /// CPU decode paths and exposed through GpuPostprocessModule for
     /// compatibility.
-    static std::vector<Detection> ApplyNms(const std::vector<Detection>& raw,
-                                           float scoreThreshold,
-                                           float iouThreshold,
-                                           std::size_t maxDetections);
+    static std::vector<Detection>
+    ApplyNms(const std::vector<Detection>& raw, float scoreThreshold, float iouThreshold, std::size_t maxDetections);
 
 private:
     PostprocessConfig m_config;
@@ -156,7 +154,7 @@ private:
     std::shared_ptr<State> m_state;
 };
 
-} // namespace gpu
-} // namespace nexusflow
+}  // namespace gpu
+}  // namespace nexusflow
 
-#endif // NEXUSFLOW_GPU_OPS_POSTPROCESS_OP_HPP
+#endif  // NEXUSFLOW_GPU_OPS_POSTPROCESS_OP_HPP

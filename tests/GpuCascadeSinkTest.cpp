@@ -1,9 +1,3 @@
-#include <nexusflow/Config.hpp>
-#include <nexusflow/Logging.hpp>
-#include <nexusflow/Message.hpp>
-#include <nexusflow/ModuleFactory.hpp>
-#include <nexusflow/Pipeline.hpp>
-#include <nexusflow/PipelineBuilder.hpp>
 #include <nexusflow_gpu/GpuExtension.hpp>
 #include <nexusflow_gpu/core/GpuBuffer.hpp>
 #include <nexusflow_gpu/core/GpuDevice.hpp>
@@ -11,7 +5,12 @@
 #include <nexusflow_gpu/ops/CascadeTypes.hpp>
 #include <nexusflow_gpu/payload/GpuPayload.hpp>
 
-#include <gtest/gtest.h>
+#include <nexusflow/Config.hpp>
+#include <nexusflow/Logging.hpp>
+#include <nexusflow/Message.hpp>
+#include <nexusflow/ModuleFactory.hpp>
+#include <nexusflow/Pipeline.hpp>
+#include <nexusflow/PipelineBuilder.hpp>
 
 #include <chrono>
 #include <condition_variable>
@@ -24,6 +23,8 @@
 #include <string>
 #include <utility>
 #include <vector>
+
+#include <gtest/gtest.h>
 
 namespace {
 
@@ -102,9 +103,8 @@ FrameStamp MakeStamp(std::uint32_t route, std::uint64_t frame) {
 
 FrameRef MakeHostFrame(const FrameStamp& stamp, int width, int height) {
     const std::size_t bytes = static_cast<std::size_t>(width) * 3u * static_cast<std::size_t>(height);
-    auto storage = std::make_shared<std::vector<std::uint8_t> >(bytes, 0x40u);
-    auto buffer = GpuBuffer::WrapExternal(storage->data(), bytes, 0, MemoryType::kPinnedHost,
-                                          [storage](void*) {});
+    auto storage = std::make_shared<std::vector<std::uint8_t>>(bytes, 0x40u);
+    auto buffer = GpuBuffer::WrapExternal(storage->data(), bytes, 0, MemoryType::kPinnedHost, [storage](void*) {});
     auto record = std::make_shared<FrameRecord>();
     record->stamp = stamp;
     record->buffer = std::move(buffer);
@@ -115,8 +115,7 @@ FrameRef MakeHostFrame(const FrameStamp& stamp, int width, int height) {
     return record;
 }
 
-DetectionAttr MakeAttr(const FrameStamp& stamp, std::uint32_t streamId, std::uint32_t cameraId,
-                       FrameRef ref) {
+DetectionAttr MakeAttr(const FrameStamp& stamp, std::uint32_t streamId, std::uint32_t cameraId, FrameRef ref) {
     DetectionAttr attr;
     attr.frameId = stamp.key.frameIndex;
     attr.cameraId = cameraId;
@@ -161,8 +160,7 @@ struct SinkHarness {
     std::shared_ptr<ResultCapture> capture;
     std::shared_ptr<Module> sourceModule;
 
-    bool Start(const std::string& name, int routeCount,
-               const std::string& jsonlPath = std::string()) {
+    bool Start(const std::string& name, int routeCount, const std::string& jsonlPath = std::string()) {
         RegisterBuiltinGpuModules();
         capture = std::make_shared<ResultCapture>();
         Config cfg;
@@ -172,15 +170,12 @@ struct SinkHarness {
         if (!jsonlPath.empty()) {
             cfg.Add("metaJsonlPath", jsonlPath);
         }
-        auto module = ModuleFactory::GetInstance().CreateModule(
-            "GpuStructuredOutputModule", name, cfg);
+        auto module = ModuleFactory::GetInstance().CreateModule("GpuStructuredOutputModule", name, cfg);
         sink = std::dynamic_pointer_cast<GpuStructuredOutputModule>(module);
         if (!sink) {
             return false;
         }
-        sink->SetCallback([capture = capture](const StructuredFrameResult& result) {
-            capture->Add(result);
-        });
+        sink->SetCallback([capture = capture](const StructuredFrameResult& result) { capture->Add(result); });
         sourceModule = std::make_shared<PassiveSource>(name + "_source");
         PipelineBuilder builder;
         builder.AddModules(sourceModule, module).Connect(sourceModule, module);
@@ -302,11 +297,13 @@ TEST(GpuCascadeSinkTest, MissingFrameRefDropsAndWarns) {
         ASSERT_TRUE(h.Start("cascade_missing_ref", 2));
         FrameStamp missingStamp = MakeStamp(1, 20);
         DetectionAttr missing = MakeAttr(missingStamp, 1, 2, FrameRef());
-        ASSERT_EQ(PushResult::kOk, h.pipeline->Push("cascade_missing_ref_source", MakeMessage(MakeBatch(std::move(missing)))));
+        ASSERT_EQ(PushResult::kOk,
+                  h.pipeline->Push("cascade_missing_ref_source", MakeMessage(MakeBatch(std::move(missing)))));
 
         FrameStamp goodStamp = MakeStamp(1, 21);
         DetectionAttr good = MakeAttr(goodStamp, 1, 2, MakeHostFrame(goodStamp, 64, 48));
-        ASSERT_EQ(PushResult::kOk, h.pipeline->Push("cascade_missing_ref_source", MakeMessage(MakeBatch(std::move(good)))));
+        ASSERT_EQ(PushResult::kOk,
+                  h.pipeline->Push("cascade_missing_ref_source", MakeMessage(MakeBatch(std::move(good)))));
         ASSERT_TRUE(h.capture->WaitFor(1, std::chrono::seconds(2)));
         const auto results = h.capture->Snapshot();
         ASSERT_EQ(1u, results.size());
@@ -334,7 +331,8 @@ TEST(GpuCascadeSinkTest, InternalAndUnknownPayloadsWarnAndNeverReachOutput) {
 
         FrameStamp stamp = MakeStamp(1, 30);
         DetectionAttr good = MakeAttr(stamp, 1, 2, MakeHostFrame(stamp, 64, 48));
-        ASSERT_EQ(PushResult::kOk, h.pipeline->Push("cascade_raw_dispatch_source", MakeMessage(MakeBatch(std::move(good)))));
+        ASSERT_EQ(PushResult::kOk,
+                  h.pipeline->Push("cascade_raw_dispatch_source", MakeMessage(MakeBatch(std::move(good)))));
         ASSERT_TRUE(h.capture->WaitFor(1, std::chrono::seconds(2)));
         const auto results = h.capture->Snapshot();
         ASSERT_EQ(1u, results.size());
@@ -363,7 +361,8 @@ TEST(GpuCascadeSinkTest, SameTypeSinkInstancesAreIndependentPerPipeline) {
 
     FrameStamp stampB = MakeStamp(1, 41);
     DetectionAttr attrB = MakeAttr(stampB, 1, 2, MakeHostFrame(stampB, 64, 48));
-    ASSERT_EQ(PushResult::kOk, second.pipeline->Push("cascade_sink_b_source", MakeMessage(MakeBatch(std::move(attrB)))));
+    ASSERT_EQ(PushResult::kOk,
+              second.pipeline->Push("cascade_sink_b_source", MakeMessage(MakeBatch(std::move(attrB)))));
     ASSERT_TRUE(second.capture->WaitFor(1, std::chrono::seconds(2)));
     EXPECT_EQ(41u, second.capture->Snapshot().front().frameId);
 }
@@ -388,8 +387,7 @@ TEST(GpuCascadeSinkTest, CascadeJsonlContainsCompleteAttributes) {
     if (GpuDevice::GetDeviceCount() == 0) {
         GTEST_SKIP() << "No GPU device available on this host";
     }
-    const std::string path =
-        ::testing::TempDir() + "nexusflow_gpu_cascade_sink_test.jsonl";
+    const std::string path = ::testing::TempDir() + "nexusflow_gpu_cascade_sink_test.jsonl";
     std::remove(path.c_str());
     {
         SinkHarness h;
@@ -413,9 +411,7 @@ TEST(GpuCascadeSinkTest, CascadeJsonlContainsCompleteAttributes) {
         subDetection.score = 0.75f;
         attr.subDetections.push_back(subDetection);
 
-        ASSERT_EQ(PushResult::kOk,
-                  h.pipeline->Push("cascade_jsonl_source",
-                                   MakeMessage(MakeBatch(std::move(attr)))));
+        ASSERT_EQ(PushResult::kOk, h.pipeline->Push("cascade_jsonl_source", MakeMessage(MakeBatch(std::move(attr)))));
         ASSERT_TRUE(h.capture->WaitFor(1, std::chrono::seconds(2)));
         h.pipeline->Stop();
         h.pipeline->DeInit();
@@ -423,8 +419,7 @@ TEST(GpuCascadeSinkTest, CascadeJsonlContainsCompleteAttributes) {
     }
     std::ifstream input(path.c_str(), std::ios::binary);
     ASSERT_TRUE(input.good());
-    const std::string json((std::istreambuf_iterator<char>(input)),
-                           std::istreambuf_iterator<char>());
+    const std::string json((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
     std::remove(path.c_str());
     EXPECT_NE(std::string::npos, json.find("\"attrs\":["));
     EXPECT_NE(std::string::npos, json.find("\"hasSecondary\":true"));

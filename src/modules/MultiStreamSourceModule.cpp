@@ -1,13 +1,13 @@
+#include <nexusflow_gpu/core/GpuBuffer.hpp>
+#include <nexusflow_gpu/core/GpuDevice.hpp>
+#include <nexusflow_gpu/core/GpuEvent.hpp>
+#include <nexusflow_gpu/core/GpuStream.hpp>
 #include <nexusflow_gpu/modules/MultiStreamSourceModule.hpp>
 
 #include <nexusflow/Logging.hpp>
 #include <nexusflow/Metrics.hpp>
 #include <nexusflow/PipelineContext.hpp>
 #include <nexusflow/QueueFullPolicy.hpp>
-#include <nexusflow_gpu/core/GpuBuffer.hpp>
-#include <nexusflow_gpu/core/GpuDevice.hpp>
-#include <nexusflow_gpu/core/GpuEvent.hpp>
-#include <nexusflow_gpu/core/GpuStream.hpp>
 
 #if NF_GPU_HAS_NEXSTREAM
 #include <nexstream/Nexstream.hpp>
@@ -53,9 +53,7 @@ std::int64_t NexStreamPtsToUs(const nexstream::VideoFrame& frame) {
 class NexStreamLiveReader : public IStreamReader {
 public:
     NexStreamLiveReader(std::uint32_t routeId, int defaultDeviceId)
-        : m_routeId(routeId),
-          m_defaultDeviceId(defaultDeviceId),
-          m_inFlightGate(std::make_shared<InFlightGate>()) {}
+        : m_routeId(routeId), m_defaultDeviceId(defaultDeviceId), m_inFlightGate(std::make_shared<InFlightGate>()) {}
 
     ~NexStreamLiveReader() override { Close(); }
 
@@ -90,8 +88,7 @@ public:
         {
             auto& gate = GetNexStreamOpenGate();
             std::unique_lock<std::mutex> gateLock(gate.mutex);
-            while (gate.active >= kMaxConcurrentNexStreamOpens &&
-                   !m_interrupted.load(std::memory_order_acquire)) {
+            while (gate.active >= kMaxConcurrentNexStreamOpens && !m_interrupted.load(std::memory_order_acquire)) {
                 gate.cv.wait_for(gateLock, std::chrono::milliseconds(20));
             }
             if (m_interrupted.load(std::memory_order_acquire)) {
@@ -172,8 +169,7 @@ public:
             result.errorMessage = frameRes.error().ToString();
             if (code == nexstream::ErrorCode::TIMEOUT) {
                 result.status = StreamReadStatus::kTimeout;
-            } else if (code == nexstream::ErrorCode::STREAM_DISCONNECTED ||
-                       code == nexstream::ErrorCode::IO_ERROR) {
+            } else if (code == nexstream::ErrorCode::STREAM_DISCONNECTED || code == nexstream::ErrorCode::IO_ERROR) {
                 result.status = StreamReadStatus::kRetryableError;
             } else if (code == nexstream::ErrorCode::END_OF_STREAM) {
                 result.status = StreamReadStatus::kEndOfStream;
@@ -184,8 +180,8 @@ public:
         }
 
         nexstream::VideoFrame vf = std::move(frameRes.value());
-        if (!vf.IsValid() || vf.Memory() != nexstream::MemoryType::DEVICE ||
-            vf.Width() <= 0 || vf.Height() <= 0 || vf.PlaneLinesize(0) <= 0) {
+        if (!vf.IsValid() || vf.Memory() != nexstream::MemoryType::DEVICE || vf.Width() <= 0 || vf.Height() <= 0 ||
+            vf.PlaneLinesize(0) <= 0) {
             result.status = StreamReadStatus::kTimeout;
             return result;
         }
@@ -193,8 +189,7 @@ public:
         // Bound per-route in-flight surfaces so NVDEC pools are never exhausted.
         {
             std::unique_lock<std::mutex> lock(m_inFlightGate->mutex);
-            while (m_inFlightGate->inFlight >= m_maxInFlightFrames &&
-                   !m_interrupted.load(std::memory_order_acquire)) {
+            while (m_inFlightGate->inFlight >= m_maxInFlightFrames && !m_interrupted.load(std::memory_order_acquire)) {
                 m_inFlightGate->cv.wait_for(lock, std::chrono::milliseconds(10));
             }
             if (m_interrupted.load(std::memory_order_acquire)) {
@@ -237,11 +232,7 @@ public:
         auto gate = m_inFlightGate;
         auto frameHolder = std::make_shared<nexstream::VideoFrame>(std::move(vf));
         auto wrappedBuf = GpuBuffer::WrapExternal(
-            frameHolder->PlaneData(0),
-            bytes,
-            m_deviceId,
-            MemoryType::kDevice,
-            [frameHolder, gate](void*) mutable {
+            frameHolder->PlaneData(0), bytes, m_deviceId, MemoryType::kDevice, [frameHolder, gate](void*) mutable {
                 frameHolder.reset();
                 if (gate) {
                     {
@@ -357,7 +348,7 @@ private:
 };
 #endif
 
-} // namespace
+}  // namespace
 
 // =============================================================================
 // MockStreamReader
@@ -441,9 +432,7 @@ StreamReadResult MockStreamReader::ReadFrame(int timeoutMs) {
         return res;
     }
 
-    const int waitMs = m_cfg.frameIntervalMs > 0
-                           ? std::min(m_cfg.frameIntervalMs, std::max(1, timeoutMs))
-                           : 0;
+    const int waitMs = m_cfg.frameIntervalMs > 0 ? std::min(m_cfg.frameIntervalMs, std::max(1, timeoutMs)) : 0;
     if (waitMs > 0) {
         std::unique_lock<std::mutex> lock(m_mutex);
         const bool interrupted = m_cv.wait_for(lock, std::chrono::milliseconds(waitMs), [this]() {
@@ -460,9 +449,8 @@ StreamReadResult MockStreamReader::ReadFrame(int timeoutMs) {
     const int pitch = width * 3;
     const std::size_t bytes = static_cast<std::size_t>(pitch) * static_cast<std::size_t>(height);
 
-    auto backing = m_cfg.bufferPool
-                       ? m_cfg.bufferPool->Acquire(bytes, m_cfg.memoryType)
-                       : GpuBuffer::Allocate(bytes, m_cfg.deviceId, m_cfg.memoryType);
+    auto backing = m_cfg.bufferPool ? m_cfg.bufferPool->Acquire(bytes, m_cfg.memoryType)
+                                    : GpuBuffer::Allocate(bytes, m_cfg.deviceId, m_cfg.memoryType);
     if (!backing || !backing->IsValid()) {
         res.status = StreamReadStatus::kFatalError;
         res.errorMessage = "MockStreamReader failed to allocate GpuBuffer";
@@ -486,11 +474,7 @@ StreamReadResult MockStreamReader::ReadFrame(int timeoutMs) {
         auto counter = m_cfg.liveFrameRefs;
         counter->fetch_add(1, std::memory_order_acq_rel);
         frameBuf = GpuBuffer::WrapExternal(
-            backing->Data(),
-            bytes,
-            m_cfg.deviceId,
-            m_cfg.memoryType,
-            [backing, counter](void*) mutable {
+            backing->Data(), bytes, m_cfg.deviceId, m_cfg.memoryType, [backing, counter](void*) mutable {
                 backing.reset();
                 counter->fetch_sub(1, std::memory_order_acq_rel);
             });
@@ -599,7 +583,9 @@ bool MultiStreamSourceModule::HasNexStreamBackend() {
 ModuleSchema MultiStreamSourceModule::GetSchema() {
     ModuleSchema schema;
     schema.typeName = "MultiStreamSourceModule";
-    schema.description = "Multi-route dynamic hotplug GPU source module emitting zero-copy GpuFrames and in-band GpuRouteControlSignals.";
+    schema.description =
+        "Multi-route dynamic hotplug GPU source module emitting zero-copy GpuFrames and in-band "
+        "GpuRouteControlSignals.";
     schema.params = {
         {"perRouteStagingCapacity", ParamType::kInt, "4", "Bounded per-route staging queue depth (>= 1).", false},
         {"dispatchWaitMs", ParamType::kInt, "5", "Bounded worker wait (ms) when all queues are empty (>= 1).", false},
@@ -615,12 +601,14 @@ ErrorCode MultiStreamSourceModule::Configure(const Config& config) {
         return baseCode;
     }
 
-    const int stagingCap = config.GetValueOrDefault<int>(
-        "perRouteStagingCapacity", static_cast<int>(m_perRouteStagingCapacity));
+    const int stagingCap =
+        config.GetValueOrDefault<int>("perRouteStagingCapacity", static_cast<int>(m_perRouteStagingCapacity));
     const int waitMs = config.GetValueOrDefault<int>("dispatchWaitMs", m_dispatchWaitMs);
     if (stagingCap < 1 || waitMs < 1) {
         LOG_ERROR("MultiStreamSourceModule '{}': invalid config (perRouteStagingCapacity={}, dispatchWaitMs={})",
-                  GetModuleName(), stagingCap, waitMs);
+                  GetModuleName(),
+                  stagingCap,
+                  waitMs);
         return ErrorCode::FAILURE;
     }
     m_perRouteStagingCapacity = static_cast<std::size_t>(stagingCap);
@@ -649,12 +637,13 @@ bool MultiStreamSourceModule::ValidateRouteConfig(const StreamRouteConfig& cfg) 
 void MultiStreamSourceModule::VerifyBlockPolicyOrThrow() const {
     auto ctx = GetContext();
     if (ctx && ctx->GetQueueFullPolicy() != QueueFullPolicy::kBlock) {
-        LOG_ERROR("MultiStreamSourceModule '{}': pipeline QueueFullPolicy must be kBlock (got {}); "
-                  "non-blocking policies can drop in-band GpuRouteControlSignal",
-                  GetModuleName(), static_cast<int>(ctx->GetQueueFullPolicy()));
-        throw std::runtime_error(
-            "MultiStreamSourceModule '" + GetModuleName() +
-            "' contract violation: pipeline QueueFullPolicy must be QueueFullPolicy::kBlock");
+        LOG_ERROR(
+            "MultiStreamSourceModule '{}': pipeline QueueFullPolicy must be kBlock (got {}); "
+            "non-blocking policies can drop in-band GpuRouteControlSignal",
+            GetModuleName(),
+            static_cast<int>(ctx->GetQueueFullPolicy()));
+        throw std::runtime_error("MultiStreamSourceModule '" + GetModuleName() +
+                                 "' contract violation: pipeline QueueFullPolicy must be QueueFullPolicy::kBlock");
     }
 }
 
@@ -662,7 +651,8 @@ ErrorCode MultiStreamSourceModule::OnGpuInit() {
     auto ctx = GetContext();
     if (ctx && ctx->GetQueueFullPolicy() != QueueFullPolicy::kBlock) {
         LOG_ERROR("MultiStreamSourceModule '{}': OnGpuInit failed - requires global QueueFullPolicy::kBlock (got {})",
-                  GetModuleName(), static_cast<int>(ctx->GetQueueFullPolicy()));
+                  GetModuleName(),
+                  static_cast<int>(ctx->GetQueueFullPolicy()));
         return ErrorCode::FAILURE;
     }
 
@@ -828,9 +818,8 @@ void MultiStreamSourceModule::ShutdownAllRoutesAndReaper() {
     m_stateCv.notify_all();
 }
 
-std::unique_ptr<IStreamReader> MultiStreamSourceModule::CreateReaderInstance(
-    std::uint32_t routeId,
-    const StreamRouteConfig& cfg) {
+std::unique_ptr<IStreamReader>
+MultiStreamSourceModule::CreateReaderInstance(std::uint32_t routeId, const StreamRouteConfig& cfg) {
     StreamReaderFactory factory;
     {
         std::lock_guard<std::mutex> lock(m_factoryMutex);
@@ -851,25 +840,26 @@ std::unique_ptr<IStreamReader> MultiStreamSourceModule::CreateReaderInstance(
         }
     } catch (const std::exception& e) {
         LOG_ERROR("MultiStreamSourceModule '{}': reader construction failed for route {}: {}",
-                  GetModuleName(), routeId, e.what());
+                  GetModuleName(),
+                  routeId,
+                  e.what());
         reader.reset();
     } catch (...) {
         LOG_ERROR("MultiStreamSourceModule '{}': reader construction threw unknown error for route {}",
-                  GetModuleName(), routeId);
+                  GetModuleName(),
+                  routeId);
         reader.reset();
     }
     return reader;
 }
 
-std::shared_ptr<IStreamReader> MultiStreamSourceModule::GetSlotReader(
-    const std::shared_ptr<RouteSlot>& slot) {
+std::shared_ptr<IStreamReader> MultiStreamSourceModule::GetSlotReader(const std::shared_ptr<RouteSlot>& slot) {
     std::lock_guard<std::mutex> lock(slot->readerMutex);
     return slot->reader;
 }
 
-bool MultiStreamSourceModule::InstallSlotReaderIfNotStopped(
-    const std::shared_ptr<RouteSlot>& slot,
-    std::shared_ptr<IStreamReader> reader) {
+bool MultiStreamSourceModule::InstallSlotReaderIfNotStopped(const std::shared_ptr<RouteSlot>& slot,
+                                                            std::shared_ptr<IStreamReader> reader) {
     std::lock_guard<std::mutex> lock(slot->readerMutex);
     if (slot->stopRequested.load(std::memory_order_acquire)) {
         return false;
@@ -925,9 +915,8 @@ void MultiStreamSourceModule::RemoveFromRouteOrderLocked(std::uint32_t routeId) 
     }
 }
 
-RouteOpStatus MultiStreamSourceModule::AddRoute(std::uint32_t routeId,
-                                                const StreamRouteConfig& cfg,
-                                                std::uint64_t* outRouteEpoch) {
+RouteOpStatus
+MultiStreamSourceModule::AddRoute(std::uint32_t routeId, const StreamRouteConfig& cfg, std::uint64_t* outRouteEpoch) {
     ApiCallGuard apiGuard;
     {
         std::lock_guard<std::mutex> lock(m_dispatchMutex);
@@ -978,8 +967,7 @@ RouteOpStatus MultiStreamSourceModule::AddRouteInternal(std::uint32_t routeId,
         {
             std::lock_guard<std::mutex> lock(m_dispatchMutex);
             const auto it = m_routes.find(routeId);
-            if (it != m_routes.end() && it->second == slot &&
-                slot->state == RouteLifecycleState::kStarting &&
+            if (it != m_routes.end() && it->second == slot && slot->state == RouteLifecycleState::kStarting &&
                 slot->startingToken == myToken) {
                 m_routes.erase(it);
             }
@@ -1003,7 +991,9 @@ RouteOpStatus MultiStreamSourceModule::AddRouteInternal(std::uint32_t routeId,
         slot->readerThread = std::thread([this, slot]() { ReaderThreadMain(slot); });
     } catch (const std::exception& e) {
         LOG_ERROR("MultiStreamSourceModule '{}': failed to spawn reader thread for route {}: {}",
-                  GetModuleName(), routeId, e.what());
+                  GetModuleName(),
+                  routeId,
+                  e.what());
         CloseSlotReader(slot);
         rollbackStartingSlot();
         return RouteOpStatus::kFailure;
@@ -1018,8 +1008,7 @@ RouteOpStatus MultiStreamSourceModule::AddRouteInternal(std::uint32_t routeId,
         deinitializingNow = m_deinitializing;
         const auto it = m_routes.find(routeId);
         const bool slotMatches = (it != m_routes.end() && it->second == slot &&
-                                  slot->state == RouteLifecycleState::kStarting &&
-                                  slot->startingToken == myToken);
+                                  slot->state == RouteLifecycleState::kStarting && slot->startingToken == myToken);
         if (!deinitializingNow && slotMatches) {
             assignedEpoch = m_nextRouteEpoch.fetch_add(1, std::memory_order_relaxed);
             slot->routeEpoch = assignedEpoch;
@@ -1126,12 +1115,9 @@ RouteOpStatus MultiStreamSourceModule::RemoveRouteInternal(std::uint32_t routeId
     bool exited = false;
     {
         std::unique_lock<std::mutex> exitLock(slot->exitMutex);
-        slot->exitCv.wait_for(
-            exitLock,
-            std::chrono::milliseconds(effectiveTimeoutMs),
-            [this, &slot]() {
-                return slot->readerExited || m_deinitFlag.load(std::memory_order_acquire);
-            });
+        slot->exitCv.wait_for(exitLock, std::chrono::milliseconds(effectiveTimeoutMs), [this, &slot]() {
+            return slot->readerExited || m_deinitFlag.load(std::memory_order_acquire);
+        });
         exited = slot->readerExited;
     }
 
@@ -1191,8 +1177,7 @@ RouteOpStatus MultiStreamSourceModule::ReloadRoute(std::uint32_t routeId,
                 return true;
             }
             const auto it = m_routes.find(routeId);
-            return it == m_routes.end() || !it->second ||
-                   it->second->state == RouteLifecycleState::kClosed;
+            return it == m_routes.end() || !it->second || it->second->state == RouteLifecycleState::kClosed;
         });
         if (m_deinitializing) {
             return RouteOpStatus::kShuttingDown;
@@ -1339,9 +1324,13 @@ void MultiStreamSourceModule::ReaderThreadMain(const std::shared_ptr<RouteSlot>&
             continue;
         }
         if (readRes.status == StreamReadStatus::kRetryableError) {
-            LOG_WARN("MultiStreamSourceModule '{}': route {} (routeEpoch={}) hit retryable error ({}); "
-                     "recreating reader to reconnect",
-                     GetModuleName(), myRouteId, myEpoch, readRes.errorMessage);
+            LOG_WARN(
+                "MultiStreamSourceModule '{}': route {} (routeEpoch={}) hit retryable error ({}); "
+                "recreating reader to reconnect",
+                GetModuleName(),
+                myRouteId,
+                myEpoch,
+                readRes.errorMessage);
             CloseSlotReader(slot);
             if (!waitInterruptibleMs(20)) {
                 break;
@@ -1351,19 +1340,19 @@ void MultiStreamSourceModule::ReaderThreadMain(const std::shared_ptr<RouteSlot>&
             }
             continue;
         }
-        if (readRes.status == StreamReadStatus::kEndOfStream ||
-            readRes.status == StreamReadStatus::kFatalError) {
+        if (readRes.status == StreamReadStatus::kEndOfStream || readRes.status == StreamReadStatus::kFatalError) {
             // Contract (v0.2.0 §3.3): unexpected EOF / fatal error does NOT emit kRouteRemoved;
             // route remains Active until caller explicitly calls RemoveRoute().
             if (!eofOrFatalLogged) {
                 eofOrFatalLogged = true;
-                LOG_WARN("MultiStreamSourceModule '{}': route {} (routeEpoch={}) hit {} ({}); "
-                         "keeping route Active until explicit RemoveRoute()",
-                         GetModuleName(),
-                         myRouteId,
-                         myEpoch,
-                         readRes.status == StreamReadStatus::kEndOfStream ? "EOF" : "fatal error",
-                         readRes.errorMessage);
+                LOG_WARN(
+                    "MultiStreamSourceModule '{}': route {} (routeEpoch={}) hit {} ({}); "
+                    "keeping route Active until explicit RemoveRoute()",
+                    GetModuleName(),
+                    myRouteId,
+                    myEpoch,
+                    readRes.status == StreamReadStatus::kEndOfStream ? "EOF" : "fatal error",
+                    readRes.errorMessage);
             }
             if (!waitInterruptibleMs(50)) {
                 break;
@@ -1386,8 +1375,7 @@ void MultiStreamSourceModule::ReaderThreadMain(const std::shared_ptr<RouteSlot>&
         frame.stamp.key.epoch = slotStreamEpoch;
         frame.stamp.key.routeEpoch = myEpoch;
         if (frame.frameRef &&
-            (frame.frameRef->stamp.key.routeEpoch != myEpoch ||
-             frame.frameRef->stamp.key.epoch != slotStreamEpoch ||
+            (frame.frameRef->stamp.key.routeEpoch != myEpoch || frame.frameRef->stamp.key.epoch != slotStreamEpoch ||
              frame.frameRef->stamp.key.sourceId != myRouteId)) {
             auto updatedRec = std::make_shared<FrameRecord>(*frame.frameRef);
             updatedRec->stamp = frame.stamp;
@@ -1400,9 +1388,7 @@ void MultiStreamSourceModule::ReaderThreadMain(const std::shared_ptr<RouteSlot>&
         bool enqueued = false;
         {
             std::lock_guard<std::mutex> lock(m_dispatchMutex);
-            if (m_deinitializing ||
-                slot->state != RouteLifecycleState::kActive ||
-                slot->routeEpoch != myEpoch) {
+            if (m_deinitializing || slot->state != RouteLifecycleState::kActive || slot->routeEpoch != myEpoch) {
                 // Frame & its FrameRef are destroyed immediately upon leaving scope.
                 break;
             }
@@ -1432,8 +1418,7 @@ void MultiStreamSourceModule::ReaderThreadMain(const std::shared_ptr<RouteSlot>&
 bool MultiStreamSourceModule::HasAnyQueuedDataLocked() const {
     for (std::size_t i = 0; i < m_routeOrder.size(); ++i) {
         const auto it = m_routes.find(m_routeOrder[i]);
-        if (it != m_routes.end() && it->second &&
-            it->second->state == RouteLifecycleState::kActive &&
+        if (it != m_routes.end() && it->second && it->second->state == RouteLifecycleState::kActive &&
             !it->second->dataQueue.empty()) {
             return true;
         }
@@ -1458,12 +1443,9 @@ void MultiStreamSourceModule::ProcessGpu(Message& /*inputMessage*/, GpuStream& /
         if (m_deinitializing) {
             return;
         }
-        const bool wokeWithWork = m_dispatchCv.wait_for(
-            lock,
-            std::chrono::milliseconds(m_dispatchWaitMs),
-            [this]() {
-                return m_deinitializing || !m_controlQueue.empty() || HasAnyQueuedDataLocked();
-            });
+        const bool wokeWithWork = m_dispatchCv.wait_for(lock, std::chrono::milliseconds(m_dispatchWaitMs), [this]() {
+            return m_deinitializing || !m_controlQueue.empty() || HasAnyQueuedDataLocked();
+        });
         if (m_deinitializing) {
             return;
         }
@@ -1477,8 +1459,7 @@ void MultiStreamSourceModule::ProcessGpu(Message& /*inputMessage*/, GpuStream& /
             for (std::size_t offset = 0; offset < n; ++offset) {
                 const std::size_t idx = (m_roundRobinCursor + offset) % n;
                 const auto it = m_routes.find(m_routeOrder[idx]);
-                if (it == m_routes.end() || !it->second ||
-                    it->second->state != RouteLifecycleState::kActive ||
+                if (it == m_routes.end() || !it->second || it->second->state != RouteLifecycleState::kActive ||
                     it->second->dataQueue.empty()) {
                     continue;
                 }
@@ -1516,5 +1497,5 @@ void MultiStreamSourceModule::ProcessGpu(Message& /*inputMessage*/, GpuStream& /
     }
 }
 
-} // namespace gpu
-} // namespace nexusflow
+}  // namespace gpu
+}  // namespace nexusflow

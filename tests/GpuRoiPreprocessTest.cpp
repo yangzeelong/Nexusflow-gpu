@@ -1,5 +1,3 @@
-#include <gtest/gtest.h>
-
 #include <nexusflow_gpu/core/GpuBuffer.hpp>
 #include <nexusflow_gpu/core/GpuDevice.hpp>
 #include <nexusflow_gpu/core/GpuEvent.hpp>
@@ -14,6 +12,8 @@
 #include <memory>
 #include <stdexcept>
 #include <vector>
+
+#include <gtest/gtest.h>
 
 namespace nexusflow {
 namespace gpu {
@@ -45,11 +45,7 @@ PreprocessConfig MakeConfig(int width, int height, bool swapRB = false) {
     return config;
 }
 
-RoiCrop MakeCrop(std::size_t frameIndex,
-                 int x,
-                 int y,
-                 int width,
-                 int height) {
+RoiCrop MakeCrop(std::size_t frameIndex, int x, int y, int width, int height) {
     RoiCrop crop;
     crop.frameIndex = frameIndex;
     crop.x = x;
@@ -59,26 +55,17 @@ RoiCrop MakeCrop(std::size_t frameIndex,
     return crop;
 }
 
-void FillPattern(int width,
-                 int height,
-                 int pitch,
-                 PixelFormat format,
-                 std::vector<std::uint8_t>* bytes) {
+void FillPattern(int width, int height, int pitch, PixelFormat format, std::vector<std::uint8_t>* bytes) {
     const int channels = ChannelsForTest(format);
     bytes->assign(static_cast<std::size_t>(pitch) * static_cast<std::size_t>(height), 0xA5u);
     for (int y = 0; y < height; ++y) {
         for (int x = 0; x < width; ++x) {
-            const std::uint8_t r =
-                static_cast<std::uint8_t>((x * 37 + y * 11 + 13) % 251);
-            const std::uint8_t g =
-                static_cast<std::uint8_t>((x * 17 + y * 31 + 5) % 241);
-            const std::uint8_t b =
-                static_cast<std::uint8_t>((x * 7 + y * 13 + 7) % 239);
-            const std::uint8_t a =
-                static_cast<std::uint8_t>((x * 23 + y * 7 + 31) % 256);
-            const std::size_t offset =
-                static_cast<std::size_t>(y) * static_cast<std::size_t>(pitch) +
-                static_cast<std::size_t>(x) * static_cast<std::size_t>(channels);
+            const std::uint8_t r = static_cast<std::uint8_t>((x * 37 + y * 11 + 13) % 251);
+            const std::uint8_t g = static_cast<std::uint8_t>((x * 17 + y * 31 + 5) % 241);
+            const std::uint8_t b = static_cast<std::uint8_t>((x * 7 + y * 13 + 7) % 239);
+            const std::uint8_t a = static_cast<std::uint8_t>((x * 23 + y * 7 + 31) % 256);
+            const std::size_t offset = static_cast<std::size_t>(y) * static_cast<std::size_t>(pitch) +
+                                       static_cast<std::size_t>(x) * static_cast<std::size_t>(channels);
             if (channels == 3) {
                 if (format == PixelFormat::kRGB8) {
                     (*bytes)[offset + 0u] = r;
@@ -158,11 +145,9 @@ std::array<float, 3> ExpectedPixel(const std::vector<std::uint8_t>& pixels,
         sy = crop.y + crop.height - 1;
     }
     const int channels = ChannelsForTest(format);
-    const std::uint8_t* px =
-        pixels.data() + static_cast<std::size_t>(sy) * static_cast<std::size_t>(pitch) +
-        static_cast<std::size_t>(sx) * static_cast<std::size_t>(channels);
-    const bool implicitBgr =
-        (format == PixelFormat::kBGR8 || format == PixelFormat::kBGRA8);
+    const std::uint8_t* px = pixels.data() + static_cast<std::size_t>(sy) * static_cast<std::size_t>(pitch) +
+                             static_cast<std::size_t>(sx) * static_cast<std::size_t>(channels);
+    const bool implicitBgr = (format == PixelFormat::kBGR8 || format == PixelFormat::kBGRA8);
     const bool swapChannels = (config.swapRB != implicitBgr);
     const float c0 = static_cast<float>(swapChannels ? px[2] : px[0]);
     const float c1 = static_cast<float>(px[1]);
@@ -174,8 +159,7 @@ std::array<float, 3> ExpectedPixel(const std::vector<std::uint8_t>& pixels,
     return expected;
 }
 
-void ExpectPoolStatsEqual(const GpuMemoryPoolStats& expected,
-                          const GpuMemoryPoolStats& actual) {
+void ExpectPoolStatsEqual(const GpuMemoryPoolStats& expected, const GpuMemoryPoolStats& actual) {
     EXPECT_EQ(expected.hitsTotal, actual.hitsTotal);
     EXPECT_EQ(expected.missesTotal, actual.missesTotal);
     EXPECT_EQ(expected.allocationsTotal, actual.allocationsTotal);
@@ -209,8 +193,7 @@ protected:
             return values;
         }
         EXPECT_TRUE(m_stream->Synchronize());
-        EXPECT_TRUE(output.tensor.buffer->CopyToHost(
-            values.data(), output.tensor.ExpectedBytes(), m_stream.get()));
+        EXPECT_TRUE(output.tensor.buffer->CopyToHost(values.data(), output.tensor.ExpectedBytes(), m_stream.get()));
         EXPECT_TRUE(m_stream->Synchronize());
         return values;
     }
@@ -224,8 +207,7 @@ TEST_F(GpuRoiPreprocessTest, ZeroRoiReturnsEmptyWithoutTouchingPoolStreamOrFrame
     PreprocessOp op(config);
     std::vector<std::uint8_t> pixels;
     FillPattern(8, 6, 24, PixelFormat::kRGB8, &pixels);
-    GpuFrame frame = MakeFrame(8, 6, 24, PixelFormat::kRGB8, MemoryType::kPinnedHost,
-                               pixels, 3, 42);
+    GpuFrame frame = MakeFrame(8, 6, 24, PixelFormat::kRGB8, MemoryType::kPinnedHost, pixels, 3, 42);
     ASSERT_TRUE(frame.IsValid());
     const std::shared_ptr<GpuEvent> event = GpuEvent::Create(0);
     ASSERT_NE(nullptr, event.get());
@@ -235,8 +217,7 @@ TEST_F(GpuRoiPreprocessTest, ZeroRoiReturnsEmptyWithoutTouchingPoolStreamOrFrame
     frames.push_back(frame);
     const GpuMemoryPoolStats before = m_pool->GetStats();
 
-    const PreprocessOutput output =
-        op.RunRoiBatch(frames, std::vector<RoiCrop>(), *m_pool, *m_stream);
+    const PreprocessOutput output = op.RunRoiBatch(frames, std::vector<RoiCrop>(), *m_pool, *m_stream);
 
     EXPECT_FALSE(output.tensor.IsValid());
     EXPECT_TRUE(output.tensor.shape.empty());
@@ -255,8 +236,7 @@ TEST_F(GpuRoiPreprocessTest, InvalidRectsAndInvalidFramesAreRejectedBeforePoolWo
     PreprocessOp op(config);
     std::vector<std::uint8_t> pixels;
     FillPattern(10, 8, 30, PixelFormat::kRGB8, &pixels);
-    GpuFrame frame = MakeFrame(10, 8, 30, PixelFormat::kRGB8, MemoryType::kPinnedHost,
-                               pixels, 1, 1);
+    GpuFrame frame = MakeFrame(10, 8, 30, PixelFormat::kRGB8, MemoryType::kPinnedHost, pixels, 1, 1);
     ASSERT_TRUE(frame.IsValid());
     std::vector<GpuFrame> frames;
     frames.push_back(frame);
@@ -304,10 +284,8 @@ TEST_F(GpuRoiPreprocessTest, RoiBatchMatchesReferenceWithSourceTransformsAndStri
     std::vector<std::uint8_t> pixels1;
     FillPattern(8, 6, 37, PixelFormat::kRGBA8, &pixels0);
     FillPattern(7, 5, 21, PixelFormat::kBGR8, &pixels1);
-    GpuFrame frame0 = MakeFrame(8, 6, 37, PixelFormat::kRGBA8, MemoryType::kPinnedHost,
-                                pixels0, 3, 42);
-    GpuFrame frame1 = MakeFrame(7, 5, 21, PixelFormat::kBGR8, MemoryType::kPinnedHost,
-                                pixels1, 9, 77);
+    GpuFrame frame0 = MakeFrame(8, 6, 37, PixelFormat::kRGBA8, MemoryType::kPinnedHost, pixels0, 3, 42);
+    GpuFrame frame1 = MakeFrame(7, 5, 21, PixelFormat::kBGR8, MemoryType::kPinnedHost, pixels1, 9, 77);
     ASSERT_TRUE(frame0.IsValid());
     ASSERT_TRUE(frame1.IsValid());
     std::vector<GpuFrame> frames;
@@ -390,10 +368,8 @@ TEST_F(GpuRoiPreprocessTest, RoiBatchHonorsSwapAndPackedStrideForBothSourceForma
     std::vector<std::uint8_t> pixelsRgb;
     FillPattern(5, 4, 23, PixelFormat::kBGR8, &pixelsBgr);
     FillPattern(6, 3, 21, PixelFormat::kRGB8, &pixelsRgb);
-    GpuFrame frameBgr = MakeFrame(5, 4, 23, PixelFormat::kBGR8, MemoryType::kPinnedHost,
-                                  pixelsBgr, 1, 100);
-    GpuFrame frameRgb = MakeFrame(6, 3, 21, PixelFormat::kRGB8, MemoryType::kPinnedHost,
-                                  pixelsRgb, 2, 200);
+    GpuFrame frameBgr = MakeFrame(5, 4, 23, PixelFormat::kBGR8, MemoryType::kPinnedHost, pixelsBgr, 1, 100);
+    GpuFrame frameRgb = MakeFrame(6, 3, 21, PixelFormat::kRGB8, MemoryType::kPinnedHost, pixelsRgb, 2, 200);
     ASSERT_TRUE(frameBgr.IsValid());
     ASSERT_TRUE(frameRgb.IsValid());
     std::vector<GpuFrame> frames;
@@ -430,8 +406,7 @@ TEST_F(GpuRoiPreprocessTest, FullFrameRoiMatchesLegacySingleAndBatchDirectPaths)
     PreprocessOp op(config);
     std::vector<std::uint8_t> pixels;
     FillPattern(5, 4, 19, PixelFormat::kBGR8, &pixels);
-    GpuFrame frame = MakeFrame(5, 4, 19, PixelFormat::kBGR8, MemoryType::kPinnedHost,
-                               pixels, 6, 300);
+    GpuFrame frame = MakeFrame(5, 4, 19, PixelFormat::kBGR8, MemoryType::kPinnedHost, pixels, 6, 300);
     ASSERT_TRUE(frame.IsValid());
     std::vector<GpuFrame> frames;
     frames.push_back(frame);
@@ -482,10 +457,8 @@ TEST_F(GpuRoiPreprocessTest, DeviceRoiPathMatchesReferenceAndFullFrameLegacyPath
     std::vector<std::uint8_t> pixels1;
     FillPattern(9, 7, 41, PixelFormat::kRGBA8, &pixels0);
     FillPattern(8, 5, 26, PixelFormat::kBGR8, &pixels1);
-    GpuFrame frame0 = MakeFrame(9, 7, 41, PixelFormat::kRGBA8, MemoryType::kDevice,
-                                pixels0, 4, 500);
-    GpuFrame frame1 = MakeFrame(8, 5, 26, PixelFormat::kBGR8, MemoryType::kDevice,
-                                pixels1, 8, 600);
+    GpuFrame frame0 = MakeFrame(9, 7, 41, PixelFormat::kRGBA8, MemoryType::kDevice, pixels0, 4, 500);
+    GpuFrame frame1 = MakeFrame(8, 5, 26, PixelFormat::kBGR8, MemoryType::kDevice, pixels1, 8, 600);
     ASSERT_TRUE(frame0.IsValid());
     ASSERT_TRUE(frame1.IsValid());
     std::vector<GpuFrame> frames;
@@ -522,8 +495,7 @@ TEST_F(GpuRoiPreprocessTest, DeviceRoiPathMatchesReferenceAndFullFrameLegacyPath
 
     std::vector<std::uint8_t> fullPixels;
     FillPattern(7, 4, 23, PixelFormat::kBGR8, &fullPixels);
-    GpuFrame fullFrame = MakeFrame(7, 4, 23, PixelFormat::kBGR8, MemoryType::kDevice,
-                                   fullPixels, 12, 700);
+    GpuFrame fullFrame = MakeFrame(7, 4, 23, PixelFormat::kBGR8, MemoryType::kDevice, fullPixels, 12, 700);
     ASSERT_TRUE(fullFrame.IsValid());
     std::vector<GpuFrame> fullFrames;
     fullFrames.push_back(fullFrame);
@@ -548,6 +520,6 @@ TEST_F(GpuRoiPreprocessTest, DeviceRoiPathMatchesReferenceAndFullFrameLegacyPath
 #endif
 }
 
-} // namespace
-} // namespace gpu
-} // namespace nexusflow
+}  // namespace
+}  // namespace gpu
+}  // namespace nexusflow

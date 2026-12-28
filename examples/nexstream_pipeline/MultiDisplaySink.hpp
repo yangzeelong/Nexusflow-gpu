@@ -1,12 +1,12 @@
 #ifndef NEXUSFLOW_GPU_EXAMPLES_NEXSTREAM_PIPELINE_MULTI_DISPLAY_SINK_HPP
 #define NEXUSFLOW_GPU_EXAMPLES_NEXSTREAM_PIPELINE_MULTI_DISPLAY_SINK_HPP
 
-#include "ByteTracker.hpp"
-#include "FrameSlot.hpp"
-
 #include <nexusflow_gpu/core/GpuOsd.hpp>
 #include <nexusflow_gpu/modules/GpuModuleBase.hpp>
 #include <nexusflow_gpu/ops/CascadeTypes.hpp>
+
+#include "ByteTracker.hpp"
+#include "FrameSlot.hpp"
 
 #include <atomic>
 #include <cstddef>
@@ -35,9 +35,7 @@ namespace demo {
 class MultiDisplaySink : public GpuModuleBase {
 public:
     /// Per-route mode: publishes one DisplayFrame per route to `slots[route]`.
-    MultiDisplaySink(std::string name,
-                     std::vector<std::shared_ptr<FrameSlot>> slots,
-                     int defaultDeviceId = 0);
+    MultiDisplaySink(std::string name, std::vector<std::shared_ptr<FrameSlot>> slots, int defaultDeviceId = 0);
 
     /// GPU Tiling composite mode: blits every ready route onto a single
     /// `(gridCols * tileWidth) x (gridRows * tileHeight)` GPU canvas and
@@ -65,13 +63,9 @@ public:
     void ClearFocus();
     void HandleCanvasClick(int canvasX, int canvasY);
 
-    int GetCurrentPage() const {
-        return UnpackPage(m_viewState.load(std::memory_order_acquire));
-    }
+    int GetCurrentPage() const { return UnpackPage(m_viewState.load(std::memory_order_acquire)); }
     int GetTotalPages() const { return m_totalPages; }
-    int GetFocusedRoute() const {
-        return UnpackFocusedRoute(m_viewState.load(std::memory_order_acquire));
-    }
+    int GetFocusedRoute() const { return UnpackFocusedRoute(m_viewState.load(std::memory_order_acquire)); }
 
     /// Thread-safe snapshot of per-route displayed frame counts.
     std::vector<std::uint64_t> GetRouteFrameCounts() const;
@@ -86,12 +80,9 @@ protected:
 private:
     static std::uint64_t PackViewState(int page, int focusedRoute) {
         return (static_cast<std::uint64_t>(static_cast<std::uint32_t>(page)) << 32) |
-               static_cast<std::uint64_t>(
-                   static_cast<std::uint32_t>(static_cast<std::int32_t>(focusedRoute)));
+               static_cast<std::uint64_t>(static_cast<std::uint32_t>(static_cast<std::int32_t>(focusedRoute)));
     }
-    static int UnpackPage(std::uint64_t packed) {
-        return static_cast<int>(static_cast<std::int32_t>(packed >> 32));
-    }
+    static int UnpackPage(std::uint64_t packed) { return static_cast<int>(static_cast<std::int32_t>(packed >> 32)); }
     static int UnpackFocusedRoute(std::uint64_t packed) {
         return static_cast<int>(static_cast<std::int32_t>(packed & 0xFFFFFFFFu));
     }
@@ -183,8 +174,8 @@ private:
     int m_modelHeight = 640;
 };
 
-} // namespace demo
-} // namespace gpu
-} // namespace nexusflow
+}  // namespace demo
+}  // namespace gpu
+}  // namespace nexusflow
 
-#endif // NEXUSFLOW_GPU_EXAMPLES_NEXSTREAM_PIPELINE_MULTI_DISPLAY_SINK_HPP
+#endif  // NEXUSFLOW_GPU_EXAMPLES_NEXSTREAM_PIPELINE_MULTI_DISPLAY_SINK_HPP

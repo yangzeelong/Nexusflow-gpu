@@ -1,5 +1,3 @@
-#include <gtest/gtest.h>
-
 #include <nexusflow_gpu/ops/CascadeTypes.hpp>
 #include <nexusflow_gpu/types/CoordTransform.hpp>
 
@@ -8,17 +6,19 @@
 #include <type_traits>
 #include <vector>
 
+#include <gtest/gtest.h>
+
 namespace nexusflow {
 namespace gpu {
 namespace {
 
-static_assert(std::is_same<DetectionAttrBatch, std::vector<DetectionAttr> >::value,
+static_assert(std::is_same<DetectionAttrBatch, std::vector<DetectionAttr>>::value,
               "DetectionAttrBatch must remain a std::vector alias");
-static_assert(std::is_same<DetectBatchResult, std::vector<DetectResult> >::value,
+static_assert(std::is_same<DetectBatchResult, std::vector<DetectResult>>::value,
               "DetectBatchResult must remain a std::vector alias");
-static_assert(std::is_same<PoseBatchResult, std::vector<PoseResult> >::value,
+static_assert(std::is_same<PoseBatchResult, std::vector<PoseResult>>::value,
               "PoseBatchResult must remain a std::vector alias");
-static_assert(std::is_same<ClassifyBatchResult, std::vector<ClassifyResult> >::value,
+static_assert(std::is_same<ClassifyBatchResult, std::vector<ClassifyResult>>::value,
               "ClassifyBatchResult must remain a std::vector alias");
 
 TEST(GpuCascadeTypesTest, DetectionAttrDefaultsDescribeNoPrimaryAndNoSecondary) {
@@ -223,6 +223,6 @@ TEST(GpuCascadeTypesTest, CoordTransformDefaultsKeepLegacyFullFrameMapping) {
     EXPECT_FLOAT_EQ(12.0f, y2);
 }
 
-} // namespace
-} // namespace gpu
-} // namespace nexusflow
+}  // namespace
+}  // namespace gpu
+}  // namespace nexusflow

@@ -75,8 +75,8 @@ private:
     std::size_t m_capacity;
 };
 
-} // namespace demo
-} // namespace gpu
-} // namespace nexusflow
+}  // namespace demo
+}  // namespace gpu
+}  // namespace nexusflow
 
-#endif // NEXUSFLOW_GPU_EXAMPLES_NEXSTREAM_PIPELINE_FRAME_CACHE_HPP
+#endif  // NEXUSFLOW_GPU_EXAMPLES_NEXSTREAM_PIPELINE_FRAME_CACHE_HPP

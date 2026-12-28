@@ -1,6 +1,5 @@
-#include <nexusflow_gpu/inference/InferContext.hpp>
-
 #include <nexusflow_gpu/core/GpuDevice.hpp>
+#include <nexusflow_gpu/inference/InferContext.hpp>
 
 #include <algorithm>
 #include <atomic>
@@ -27,9 +26,7 @@ namespace gpu {
 
 namespace {
 
-bool ComputeShapeBytes(const std::vector<std::int64_t>& shape,
-                       DataType dtype,
-                       std::size_t& bytes) {
+bool ComputeShapeBytes(const std::vector<std::int64_t>& shape, DataType dtype, std::size_t& bytes) {
     if (shape.empty()) {
         return false;
     }
@@ -46,8 +43,7 @@ bool ComputeShapeBytes(const std::vector<std::int64_t>& shape,
         elements *= udim;
     }
     const std::size_t elementBytes = DataTypeSizeBytes(dtype);
-    if (elementBytes == 0 ||
-        elements > std::numeric_limits<std::size_t>::max() / elementBytes) {
+    if (elementBytes == 0 || elements > std::numeric_limits<std::size_t>::max() / elementBytes) {
         return false;
     }
     bytes = elements * elementBytes;
@@ -65,8 +61,7 @@ bool ValidateInputTensor(const GpuTensor& input,
         return false;
     }
     if (input.name != spec.name) {
-        error = "input tensor name mismatch: expected '" + spec.name + "', got '" +
-                input.name + "'";
+        error = "input tensor name mismatch: expected '" + spec.name + "', got '" + input.name + "'";
         return false;
     }
     if (input.dtype != spec.dtype) {
@@ -149,15 +144,14 @@ bool ResolveMockOutputSpec(const TensorBindingSpec& spec,
     return true;
 }
 
-bool CopyBytesAsync(const GpuBuffer& source,
-                     GpuBuffer& destination,
-                    std::size_t bytes,
-                    const GpuStream& stream) {
+bool CopyBytesAsync(const GpuBuffer& source, GpuBuffer& destination, std::size_t bytes, const GpuStream& stream) {
     if (bytes == 0 || source.SizeBytes() < bytes || destination.SizeBytes() < bytes) {
         return false;
     }
 #if NF_GPU_HAS_CUDA
-    cudaError_t err = cudaMemcpyAsync(destination.Data(), source.Data(), bytes,
+    cudaError_t err = cudaMemcpyAsync(destination.Data(),
+                                      source.Data(),
+                                      bytes,
                                       cudaMemcpyDeviceToDevice,
                                       static_cast<cudaStream_t>(stream.NativeHandle()));
     return err == cudaSuccess;
@@ -181,9 +175,7 @@ template <typename F>
 class ScopeExit {
 public:
     explicit ScopeExit(F callback) : callback_(std::move(callback)) {}
-    ~ScopeExit() {
-        callback_();
-    }
+    ~ScopeExit() { callback_(); }
 
     ScopeExit(const ScopeExit&) = delete;
     ScopeExit& operator=(const ScopeExit&) = delete;
@@ -192,9 +184,9 @@ private:
     F callback_;
 };
 
-void RetainJobBuffers(std::vector<std::shared_ptr<GpuBuffer> >& failedJobBuffers,
+void RetainJobBuffers(std::vector<std::shared_ptr<GpuBuffer>>& failedJobBuffers,
                       const std::vector<GpuTensor>& inputs,
-                      const std::vector<std::shared_ptr<GpuBuffer> >& inputStaging,
+                      const std::vector<std::shared_ptr<GpuBuffer>>& inputStaging,
                       const std::shared_ptr<GpuBuffer>& fillStaging,
                       const std::vector<GpuTensor>& outputs) {
     // A caller-owned input may still be read by the stream if failing the job
@@ -237,8 +229,7 @@ bool ResolveTrtOutput(const TensorBindingSpec& spec,
                       std::int64_t batch,
                       std::vector<std::int64_t>& shape,
                       std::string& error) {
-    if (dims.nbDims <= 0 ||
-        static_cast<std::size_t>(dims.nbDims) != spec.shape.size()) {
+    if (dims.nbDims <= 0 || static_cast<std::size_t>(dims.nbDims) != spec.shape.size()) {
         error = "output tensor '" + spec.name + "' has an unexpected rank";
         return false;
     }
@@ -263,9 +254,9 @@ bool ResolveTrtOutput(const TensorBindingSpec& spec,
     return true;
 }
 
-#endif // NF_GPU_HAS_TENSORRT && NF_GPU_HAS_CUDA
+#endif  // NF_GPU_HAS_TENSORRT && NF_GPU_HAS_CUDA
 
-} // namespace
+}  // namespace
 
 struct InferContext::Impl {
     mutable std::mutex mutex;
@@ -311,8 +302,7 @@ InferContext::InferContext(std::shared_ptr<ModelEngine::Impl> engine)
 
     ScopedDeviceGuard guard(m_impl->deviceId);
     if (!guard.IsValid()) {
-        m_impl->MarkFailed("InferContext: failed to bind CUDA device " +
-                           std::to_string(m_impl->deviceId));
+        m_impl->MarkFailed("InferContext: failed to bind CUDA device " + std::to_string(m_impl->deviceId));
         return;
     }
 
@@ -332,8 +322,7 @@ InferContext::InferContext(std::shared_ptr<ModelEngine::Impl> engine)
 
     if (m_engine->backend == "tensorrt") {
 #if NF_GPU_HAS_TENSORRT && NF_GPU_HAS_CUDA
-        nvinfer1::ICudaEngine* trtEngine =
-            static_cast<nvinfer1::ICudaEngine*>(m_engine->TrtEngineHandle());
+        nvinfer1::ICudaEngine* trtEngine = static_cast<nvinfer1::ICudaEngine*>(m_engine->TrtEngineHandle());
         if (trtEngine == nullptr) {
             m_impl->MarkFailed("InferContext: TensorRT engine is unavailable");
             return;
@@ -403,8 +392,7 @@ void InferContext::ReleaseResources() {
     m_engine.reset();
 }
 
-ErrorCode InferContext::Submit(const std::vector<GpuTensor>& inputs,
-                               std::vector<GpuTensor>& outputs) {
+ErrorCode InferContext::Submit(const std::vector<GpuTensor>& inputs, std::vector<GpuTensor>& outputs) {
     if (!m_impl || !m_engine) {
         return ErrorCode::FAILURE;
     }
@@ -420,8 +408,9 @@ ErrorCode InferContext::Submit(const std::vector<GpuTensor>& inputs,
                 // completion event could not be recorded (or a launch failed):
                 // outputs/inputStaging do not yet own those candidates.
                 impl.retainFailedJobBuffers = true;
-                detail += "; stream synchronization failed; job buffers are retained "
-                          "until context destruction";
+                detail +=
+                    "; stream synchronization failed; job buffers are retained "
+                    "until context destruction";
             }
         }
         impl.MarkFailed(detail);
@@ -438,9 +427,8 @@ ErrorCode InferContext::Submit(const std::vector<GpuTensor>& inputs,
     // A completed job is observed and retired here. A busy job is left
     // completely untouched: same outputs, same completion event, same staging.
     if (impl.inFlight) {
-        const GpuEventStatus status = impl.completionEvent
-            ? impl.completionEvent->QueryStatus()
-            : GpuEventStatus::kError;
+        const GpuEventStatus status =
+            impl.completionEvent ? impl.completionEvent->QueryStatus() : GpuEventStatus::kError;
         if (status == GpuEventStatus::kPending) {
             impl.lastError = "InferContext::Submit: context is busy with an in-flight job";
             return ErrorCode::FAILURE;
@@ -462,8 +450,7 @@ ErrorCode InferContext::Submit(const std::vector<GpuTensor>& inputs,
         return failJob("InferContext::Submit: engine has an unsupported backend");
     }
     if (inputs.size() != engine.inputSpecs.size()) {
-        impl.lastError = "InferContext::Submit: expected " +
-                         std::to_string(engine.inputSpecs.size()) +
+        impl.lastError = "InferContext::Submit: expected " + std::to_string(engine.inputSpecs.size()) +
                          " input tensor(s), got " + std::to_string(inputs.size());
         return ErrorCode::FAILURE;
     }
@@ -479,45 +466,41 @@ ErrorCode InferContext::Submit(const std::vector<GpuTensor>& inputs,
         std::int64_t inputBatch = 0;
         std::size_t bytes = 0;
         std::string error;
-        if (!ValidateInputTensor(inputs[i], engine.inputSpecs[i], impl.deviceId,
-                                 inputBatch, bytes, error)) {
+        if (!ValidateInputTensor(inputs[i], engine.inputSpecs[i], impl.deviceId, inputBatch, bytes, error)) {
             impl.lastError = "InferContext::Submit: " + error;
             return ErrorCode::FAILURE;
         }
         if (i == 0) {
             batch = inputBatch;
         } else if (inputBatch != batch) {
-            impl.lastError =
-                "InferContext::Submit: all input tensors must have the same batch size";
+            impl.lastError = "InferContext::Submit: all input tensors must have the same batch size";
             return ErrorCode::FAILURE;
         }
         inputBytes[i] = bytes;
     }
     if (batch < 1 || batch > static_cast<std::int64_t>(engine.maxBatchSize)) {
-        impl.lastError = "InferContext::Submit: batch size " + std::to_string(batch) +
-                         " is outside 1.." + std::to_string(engine.maxBatchSize);
+        impl.lastError = "InferContext::Submit: batch size " + std::to_string(batch) + " is outside 1.." +
+                         std::to_string(engine.maxBatchSize);
         return ErrorCode::FAILURE;
     }
     for (std::size_t i = 0; i < inputs.size(); ++i) {
-        if (i >= engine.inputProfileRanges.size() ||
-            engine.inputProfileRanges[i].empty()) {
+        if (i >= engine.inputProfileRanges.size() || engine.inputProfileRanges[i].empty()) {
             continue;
         }
-        const std::vector<std::pair<std::int64_t, std::int64_t> >& ranges =
-            engine.inputProfileRanges[i];
+        const std::vector<std::pair<std::int64_t, std::int64_t>>& ranges = engine.inputProfileRanges[i];
         if (ranges.size() != inputs[i].shape.size()) {
-            return failJob("InferContext::Submit: engine profile metadata does not match "
-                           "input '" + engine.inputSpecs[i].name + "' rank");
+            return failJob(
+                "InferContext::Submit: engine profile metadata does not match "
+                "input '" +
+                engine.inputSpecs[i].name + "' rank");
         }
         for (std::size_t d = 0; d < ranges.size(); ++d) {
             const std::int64_t dim = inputs[i].shape[d];
             if (dim < ranges[d].first || dim > ranges[d].second) {
-                impl.lastError =
-                    "InferContext::Submit: input tensor '" + engine.inputSpecs[i].name +
-                    "' dimension " + std::to_string(d) + " value " + std::to_string(dim) +
-                    " is outside the engine profile range [" +
-                    std::to_string(ranges[d].first) + ", " +
-                    std::to_string(ranges[d].second) + "]";
+                impl.lastError = "InferContext::Submit: input tensor '" + engine.inputSpecs[i].name + "' dimension " +
+                                 std::to_string(d) + " value " + std::to_string(dim) +
+                                 " is outside the engine profile range [" + std::to_string(ranges[d].first) + ", " +
+                                 std::to_string(ranges[d].second) + "]";
                 return ErrorCode::FAILURE;
             }
         }
@@ -531,21 +514,20 @@ ErrorCode InferContext::Submit(const std::vector<GpuTensor>& inputs,
         if (i >= engine.outputStaticRanges.size()) {
             continue;
         }
-        const std::vector<std::pair<std::int64_t, std::int64_t> >& ranges =
-            engine.outputStaticRanges[i];
+        const std::vector<std::pair<std::int64_t, std::int64_t>>& ranges = engine.outputStaticRanges[i];
         if (ranges.empty()) {
             continue;
         }
         if (ranges.size() != engine.outputSpecs[i].shape.size()) {
-            return failJob("InferContext::Submit: engine static output metadata does not "
-                           "match output '" + engine.outputSpecs[i].name + "' rank");
+            return failJob(
+                "InferContext::Submit: engine static output metadata does not "
+                "match output '" +
+                engine.outputSpecs[i].name + "' rank");
         }
         const std::int64_t staticBatch = ranges[0].first;
         if (staticBatch > 0 && staticBatch != batch) {
-            impl.lastError =
-                "InferContext::Submit: output tensor '" + engine.outputSpecs[i].name +
-                "' static batch " + std::to_string(staticBatch) +
-                " does not match input batch size " + std::to_string(batch);
+            impl.lastError = "InferContext::Submit: output tensor '" + engine.outputSpecs[i].name + "' static batch " +
+                             std::to_string(staticBatch) + " does not match input batch size " + std::to_string(batch);
             return ErrorCode::FAILURE;
         }
     }
@@ -553,23 +535,19 @@ ErrorCode InferContext::Submit(const std::vector<GpuTensor>& inputs,
     // Resolve every mock output shape and validate the copy operands here,
     // before touching the context stream. A malformed request must not enqueue
     // a ready-event wait or otherwise disturb a previously completed job.
-    std::vector<std::vector<std::int64_t> > mockOutputShapes;
+    std::vector<std::vector<std::int64_t>> mockOutputShapes;
     std::vector<std::size_t> mockOutputBytes;
     if (engine.backend == "mock") {
-        mockOutputShapes.assign(engine.outputSpecs.size(),
-                                std::vector<std::int64_t>());
+        mockOutputShapes.assign(engine.outputSpecs.size(), std::vector<std::int64_t>());
         mockOutputBytes.assign(engine.outputSpecs.size(), 0);
         for (std::size_t i = 0; i < engine.outputSpecs.size(); ++i) {
             std::string error;
-            if (!ResolveMockOutputSpec(engine.outputSpecs[i], batch,
-                                       mockOutputShapes[i], mockOutputBytes[i], error)) {
+            if (!ResolveMockOutputSpec(engine.outputSpecs[i], batch, mockOutputShapes[i], mockOutputBytes[i], error)) {
                 impl.lastError = "InferContext::Submit: " + error;
                 return ErrorCode::FAILURE;
             }
-            if (!engine.mockFillEnabled &&
-                (inputs.size() != 1 || inputBytes[0] != mockOutputBytes[i])) {
-                impl.lastError =
-                    "InferContext::Submit: mock copy mode requires matching input/output bytes";
+            if (!engine.mockFillEnabled && (inputs.size() != 1 || inputBytes[0] != mockOutputBytes[i])) {
+                impl.lastError = "InferContext::Submit: mock copy mode requires matching input/output bytes";
                 return ErrorCode::FAILURE;
             }
         }
@@ -577,8 +555,7 @@ ErrorCode InferContext::Submit(const std::vector<GpuTensor>& inputs,
 
     ScopedDeviceGuard guard(impl.deviceId);
     if (!guard.IsValid()) {
-        return failJob("InferContext::Submit: failed to bind CUDA device " +
-                       std::to_string(impl.deviceId));
+        return failJob("InferContext::Submit: failed to bind CUDA device " + std::to_string(impl.deviceId));
     }
 
     for (std::size_t i = 0; i < inputs.size(); ++i) {
@@ -586,8 +563,8 @@ ErrorCode InferContext::Submit(const std::vector<GpuTensor>& inputs,
             continue;
         }
         if (!impl.stream->WaitEvent(*inputs[i].readyEvent)) {
-            return failJob("InferContext::Submit: failed to wait for input '" +
-                           engine.inputSpecs[i].name + "' ready event");
+            return failJob("InferContext::Submit: failed to wait for input '" + engine.inputSpecs[i].name +
+                           "' ready event");
         }
     }
 
@@ -596,11 +573,9 @@ ErrorCode InferContext::Submit(const std::vector<GpuTensor>& inputs,
     std::vector<GpuTensor> newOutputs;
     newOutputs.reserve(engine.outputSpecs.size());
     bool usedFillStaging = false;
-    const auto retainOnFailure =
-        [&impl, &inputs, &newInputStaging, &newFillStaging, &newOutputs]() {
+    const auto retainOnFailure = [&impl, &inputs, &newInputStaging, &newFillStaging, &newOutputs]() {
         if (impl.retainFailedJobBuffers) {
-            RetainJobBuffers(impl.failedJobBuffers, inputs, newInputStaging,
-                             newFillStaging, newOutputs);
+            RetainJobBuffers(impl.failedJobBuffers, inputs, newInputStaging, newFillStaging, newOutputs);
             impl.retainFailedJobBuffers = false;
         }
     };
@@ -613,20 +588,18 @@ ErrorCode InferContext::Submit(const std::vector<GpuTensor>& inputs,
                 return failJob("InferContext::Submit: mock fill supports exactly one output");
             }
             fillBytes = mockOutputBytes[0];
-            if (!impl.fillStaging || !impl.fillStaging->IsValid() ||
-                impl.fillStaging->SizeBytes() < fillBytes) {
+            if (!impl.fillStaging || !impl.fillStaging->IsValid() || impl.fillStaging->SizeBytes() < fillBytes) {
                 std::size_t stagingBytes = fillBytes;
                 std::vector<std::int64_t> maxShape;
                 std::size_t maxBytes = 0;
                 std::string ignoredError;
-                if (ResolveMockOutputSpec(engine.outputSpecs[0], engine.maxBatchSize,
-                                          maxShape, maxBytes, ignoredError) &&
+                if (ResolveMockOutputSpec(
+                        engine.outputSpecs[0], engine.maxBatchSize, maxShape, maxBytes, ignoredError) &&
                     maxBytes > stagingBytes) {
                     stagingBytes = maxBytes;
                 }
                 std::shared_ptr<GpuBuffer> staging =
-                    GpuBuffer::Allocate(stagingBytes, impl.deviceId,
-                                        MemoryType::kPinnedHost);
+                    GpuBuffer::Allocate(stagingBytes, impl.deviceId, MemoryType::kPinnedHost);
                 if (!staging || !staging->IsValid()) {
                     return failJob("InferContext::Submit: failed to allocate mock fill staging");
                 }
@@ -635,26 +608,21 @@ ErrorCode InferContext::Submit(const std::vector<GpuTensor>& inputs,
                 newFillStaging = impl.fillStaging;
             }
             const std::size_t elementCount = fillBytes / sizeof(float);
-            std::fill_n(static_cast<float*>(newFillStaging->Data()), elementCount,
-                        engine.mockFillValue);
+            std::fill_n(static_cast<float*>(newFillStaging->Data()), elementCount, engine.mockFillValue);
         }
 
         for (std::size_t i = 0; i < engine.outputSpecs.size(); ++i) {
-            std::shared_ptr<GpuBuffer> buffer =
-                impl.pool->Acquire(mockOutputBytes[i], MemoryType::kDevice);
+            std::shared_ptr<GpuBuffer> buffer = impl.pool->Acquire(mockOutputBytes[i], MemoryType::kDevice);
             if (!buffer || !buffer->IsValid()) {
                 return failJob("InferContext::Submit: failed to acquire an output buffer");
             }
             if (engine.mockFillEnabled) {
-                if (!buffer->CopyFromHost(newFillStaging->Data(), mockOutputBytes[i],
-                                          impl.stream.get())) {
+                if (!buffer->CopyFromHost(newFillStaging->Data(), mockOutputBytes[i], impl.stream.get())) {
                     return failJob("InferContext::Submit: mock fill copy enqueue failed");
                 }
                 usedFillStaging = true;
             } else {
-                if (inputs.empty() ||
-                    !CopyBytesAsync(*inputs[0].buffer, *buffer, mockOutputBytes[i],
-                                    *impl.stream)) {
+                if (inputs.empty() || !CopyBytesAsync(*inputs[0].buffer, *buffer, mockOutputBytes[i], *impl.stream)) {
                     return failJob("InferContext::Submit: mock input-to-output copy failed");
                 }
             }
@@ -687,14 +655,12 @@ ErrorCode InferContext::Submit(const std::vector<GpuTensor>& inputs,
                 continue;
             }
             nvinfer1::Dims dims;
-            if (!ToTrtDims(inputs[i].shape, dims) ||
-                !trtContext->setInputShape(spec.name.c_str(), dims)) {
-                return failJob("InferContext::Submit: TensorRT setInputShape failed for input '" +
-                               spec.name + "'");
+            if (!ToTrtDims(inputs[i].shape, dims) || !trtContext->setInputShape(spec.name.c_str(), dims)) {
+                return failJob("InferContext::Submit: TensorRT setInputShape failed for input '" + spec.name + "'");
             }
         }
 
-        std::vector<std::vector<std::int64_t> > outputShapes(engine.outputSpecs.size());
+        std::vector<std::vector<std::int64_t>> outputShapes(engine.outputSpecs.size());
         std::vector<std::size_t> outputBytes(engine.outputSpecs.size(), 0);
         for (std::size_t i = 0; i < engine.outputSpecs.size(); ++i) {
             const TensorBindingSpec& spec = engine.outputSpecs[i];
@@ -715,8 +681,7 @@ ErrorCode InferContext::Submit(const std::vector<GpuTensor>& inputs,
             if (i < impl.inputStaging.size()) {
                 staging = impl.inputStaging[i];
             }
-            if (!staging || !staging->IsValid() ||
-                staging->SizeBytes() < inputBytes[i]) {
+            if (!staging || !staging->IsValid() || staging->SizeBytes() < inputBytes[i]) {
                 staging = impl.pool->Acquire(inputBytes[i], MemoryType::kDevice);
                 if (!staging || !staging->IsValid()) {
                     return failJob("InferContext::Submit: failed to acquire input staging for '" +
@@ -727,8 +692,7 @@ ErrorCode InferContext::Submit(const std::vector<GpuTensor>& inputs,
         }
 
         for (std::size_t i = 0; i < engine.outputSpecs.size(); ++i) {
-            std::shared_ptr<GpuBuffer> buffer =
-                impl.pool->Acquire(outputBytes[i], MemoryType::kDevice);
+            std::shared_ptr<GpuBuffer> buffer = impl.pool->Acquire(outputBytes[i], MemoryType::kDevice);
             if (!buffer || !buffer->IsValid()) {
                 return failJob("InferContext::Submit: failed to acquire an output buffer");
             }
@@ -749,23 +713,20 @@ ErrorCode InferContext::Submit(const std::vector<GpuTensor>& inputs,
         // Input data is copied from the caller's tensor into context-owned
         // staging; the caller's buffer is never retained as TRT input storage.
         for (std::size_t i = 0; i < inputs.size(); ++i) {
-            if (!CopyBytesAsync(*inputs[i].buffer, *newInputStaging[i], inputBytes[i],
-                                *impl.stream)) {
-                return failJob("InferContext::Submit: input staging copy failed for '" +
-                               engine.inputSpecs[i].name + "'");
+            if (!CopyBytesAsync(*inputs[i].buffer, *newInputStaging[i], inputBytes[i], *impl.stream)) {
+                return failJob("InferContext::Submit: input staging copy failed for '" + engine.inputSpecs[i].name +
+                               "'");
             }
         }
 
         for (std::size_t i = 0; i < inputs.size(); ++i) {
-            if (!trtContext->setTensorAddress(engine.inputSpecs[i].name.c_str(),
-                                              newInputStaging[i]->Data())) {
+            if (!trtContext->setTensorAddress(engine.inputSpecs[i].name.c_str(), newInputStaging[i]->Data())) {
                 return failJob("InferContext::Submit: TensorRT setTensorAddress failed for input '" +
                                engine.inputSpecs[i].name + "'");
             }
         }
         for (std::size_t i = 0; i < engine.outputSpecs.size(); ++i) {
-            if (!trtContext->setTensorAddress(engine.outputSpecs[i].name.c_str(),
-                                              newOutputs[i].buffer->Data())) {
+            if (!trtContext->setTensorAddress(engine.outputSpecs[i].name.c_str(), newOutputs[i].buffer->Data())) {
                 return failJob("InferContext::Submit: TensorRT setTensorAddress failed for output '" +
                                engine.outputSpecs[i].name + "'");
             }
@@ -833,9 +794,7 @@ GpuEventStatus InferContext::Status() const {
     if (!impl.inFlight) {
         return GpuEventStatus::kReady;
     }
-    const GpuEventStatus status = impl.completionEvent
-        ? impl.completionEvent->QueryStatus()
-        : GpuEventStatus::kError;
+    const GpuEventStatus status = impl.completionEvent ? impl.completionEvent->QueryStatus() : GpuEventStatus::kError;
     if (status == GpuEventStatus::kPending) {
         return GpuEventStatus::kPending;
     }
@@ -930,5 +889,5 @@ int InferContext::DeviceId() const {
     return m_impl ? m_impl->deviceId : 0;
 }
 
-} // namespace gpu
-} // namespace nexusflow
+}  // namespace gpu
+}  // namespace nexusflow

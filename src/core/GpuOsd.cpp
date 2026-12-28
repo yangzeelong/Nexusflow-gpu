@@ -1,9 +1,9 @@
-#include <nexusflow_gpu/core/GpuOsd.hpp>
-
-#include <nexusflow/Logging.hpp>
 #include <nexusflow_gpu/core/GpuBuffer.hpp>
 #include <nexusflow_gpu/core/GpuDevice.hpp>
+#include <nexusflow_gpu/core/GpuOsd.hpp>
 #include <nexusflow_gpu/core/GpuStream.hpp>
+
+#include <nexusflow/Logging.hpp>
 
 #include <algorithm>
 #include <cmath>
@@ -13,8 +13,9 @@
 #include <vector>
 
 #if NF_GPU_HAS_CUDA
-#include <cuda_runtime.h>
 #include "../cuda/GpuKernels.hpp"
+
+#include <cuda_runtime.h>
 #endif
 
 namespace nexusflow {
@@ -26,101 +27,101 @@ namespace {
 // Bit 7 (0x80) is the leftmost pixel, bit 0 (0x01) is the rightmost pixel.
 // Expanded vertically 2x into crisp 8x16 cells in OsdGlyphAtlas::CreateBuiltinAscii().
 const std::uint8_t kAscii8x8[95][8] = {
-    {0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00}, // 0x20 ' '
-    {0x18, 0x3C, 0x3C, 0x18, 0x18, 0x00, 0x18, 0x00}, // 0x21 '!'
-    {0x6C, 0x6C, 0x24, 0x00, 0x00, 0x00, 0x00, 0x00}, // 0x22 '"'
-    {0x6C, 0x6C, 0xFE, 0x6C, 0xFE, 0x6C, 0x6C, 0x00}, // 0x23 '#'
-    {0x18, 0x7E, 0xC0, 0x7C, 0x06, 0xFC, 0x18, 0x00}, // 0x24 '$'
-    {0xC6, 0xCC, 0x18, 0x30, 0x60, 0xCC, 0x86, 0x00}, // 0x25 '%'
-    {0x38, 0x6C, 0x38, 0x76, 0xDC, 0xCC, 0x76, 0x00}, // 0x26 '&'
-    {0x18, 0x18, 0x30, 0x00, 0x00, 0x00, 0x00, 0x00}, // 0x27 '\''
-    {0x0C, 0x18, 0x30, 0x30, 0x30, 0x18, 0x0C, 0x00}, // 0x28 '('
-    {0x30, 0x18, 0x0C, 0x0C, 0x0C, 0x18, 0x30, 0x00}, // 0x29 ')'
-    {0x00, 0x66, 0x3C, 0xFF, 0x3C, 0x66, 0x00, 0x00}, // 0x2A '*'
-    {0x00, 0x18, 0x18, 0x7E, 0x18, 0x18, 0x00, 0x00}, // 0x2B '+'
-    {0x00, 0x00, 0x00, 0x00, 0x00, 0x18, 0x18, 0x30}, // 0x2C ','
-    {0x00, 0x00, 0x00, 0x7E, 0x00, 0x00, 0x00, 0x00}, // 0x2D '-'
-    {0x00, 0x00, 0x00, 0x00, 0x00, 0x18, 0x18, 0x00}, // 0x2E '.'
-    {0x06, 0x0C, 0x18, 0x30, 0x60, 0xC0, 0x80, 0x00}, // 0x2F '/'
-    {0x7C, 0xC6, 0xCE, 0xD6, 0xE6, 0xC6, 0x7C, 0x00}, // 0x30 '0'
-    {0x18, 0x38, 0x18, 0x18, 0x18, 0x18, 0x7E, 0x00}, // 0x31 '1'
-    {0x7C, 0xC6, 0x06, 0x1C, 0x30, 0x66, 0xFE, 0x00}, // 0x32 '2'
-    {0x7C, 0xC6, 0x06, 0x3C, 0x06, 0xC6, 0x7C, 0x00}, // 0x33 '3'
-    {0x1C, 0x3C, 0x6C, 0xCC, 0xFE, 0x0C, 0x1E, 0x00}, // 0x34 '4'
-    {0xFE, 0xC0, 0xFC, 0x06, 0x06, 0xC6, 0x7C, 0x00}, // 0x35 '5'
-    {0x38, 0x60, 0xC0, 0xFC, 0xC6, 0xC6, 0x7C, 0x00}, // 0x36 '6'
-    {0xFE, 0xC6, 0x0C, 0x18, 0x30, 0x30, 0x30, 0x00}, // 0x37 '7'
-    {0x7C, 0xC6, 0xC6, 0x7C, 0xC6, 0xC6, 0x7C, 0x00}, // 0x38 '8'
-    {0x7C, 0xC6, 0xC6, 0x7E, 0x06, 0x0C, 0x78, 0x00}, // 0x39 '9'
-    {0x00, 0x18, 0x18, 0x00, 0x00, 0x18, 0x18, 0x00}, // 0x3A ':'
-    {0x00, 0x18, 0x18, 0x00, 0x00, 0x18, 0x18, 0x30}, // 0x3B ';'
-    {0x0C, 0x18, 0x30, 0x60, 0x30, 0x18, 0x0C, 0x00}, // 0x3C '<'
-    {0x00, 0x00, 0x7E, 0x00, 0x00, 0x7E, 0x00, 0x00}, // 0x3D '='
-    {0x60, 0x30, 0x18, 0x0C, 0x18, 0x30, 0x60, 0x00}, // 0x3E '>'
-    {0x7C, 0xC6, 0x0C, 0x18, 0x18, 0x00, 0x18, 0x00}, // 0x3F '?'
-    {0x7C, 0xC6, 0xDE, 0xDE, 0xDE, 0xC0, 0x78, 0x00}, // 0x40 '@'
-    {0x38, 0x6C, 0xC6, 0xFE, 0xC6, 0xC6, 0xC6, 0x00}, // 0x41 'A'
-    {0xFC, 0x66, 0x66, 0x7C, 0x66, 0x66, 0xFC, 0x00}, // 0x42 'B'
-    {0x3C, 0x66, 0xC0, 0xC0, 0xC0, 0x66, 0x3C, 0x00}, // 0x43 'C'
-    {0xF8, 0x6C, 0x66, 0x66, 0x66, 0x6C, 0xF8, 0x00}, // 0x44 'D'
-    {0xFE, 0x62, 0x68, 0x78, 0x68, 0x62, 0xFE, 0x00}, // 0x45 'E'
-    {0xFE, 0x62, 0x68, 0x78, 0x68, 0x60, 0xF0, 0x00}, // 0x46 'F'
-    {0x3C, 0x66, 0xC0, 0xC0, 0xCE, 0x66, 0x3E, 0x00}, // 0x47 'G'
-    {0xC6, 0xC6, 0xC6, 0xFE, 0xC6, 0xC6, 0xC6, 0x00}, // 0x48 'H'
-    {0x3C, 0x18, 0x18, 0x18, 0x18, 0x18, 0x3C, 0x00}, // 0x49 'I'
-    {0x1E, 0x0C, 0x0C, 0x0C, 0xCC, 0xCC, 0x78, 0x00}, // 0x4A 'J'
-    {0xE6, 0x66, 0x6C, 0x78, 0x6C, 0x66, 0xE6, 0x00}, // 0x4B 'K'
-    {0xF0, 0x60, 0x60, 0x60, 0x62, 0x66, 0xFE, 0x00}, // 0x4C 'L'
-    {0xC6, 0xEE, 0xFE, 0xFE, 0xD6, 0xC6, 0xC6, 0x00}, // 0x4D 'M'
-    {0xC6, 0xE6, 0xF6, 0xDE, 0xCE, 0xC6, 0xC6, 0x00}, // 0x4E 'N'
-    {0x7C, 0xC6, 0xC6, 0xC6, 0xC6, 0xC6, 0x7C, 0x00}, // 0x4F 'O'
-    {0xFC, 0x66, 0x66, 0x7C, 0x60, 0x60, 0xF0, 0x00}, // 0x50 'P'
-    {0x7C, 0xC6, 0xC6, 0xC6, 0xD6, 0xDE, 0x7C, 0x0E}, // 0x51 'Q'
-    {0xFC, 0x66, 0x66, 0x7C, 0x6C, 0x66, 0xE6, 0x00}, // 0x52 'R'
-    {0x7C, 0xC6, 0x60, 0x38, 0x0C, 0xC6, 0x7C, 0x00}, // 0x53 'S'
-    {0x7E, 0x5A, 0x18, 0x18, 0x18, 0x18, 0x3C, 0x00}, // 0x54 'T'
-    {0xC6, 0xC6, 0xC6, 0xC6, 0xC6, 0xC6, 0x7C, 0x00}, // 0x55 'U'
-    {0xC6, 0xC6, 0xC6, 0xC6, 0x6C, 0x38, 0x10, 0x00}, // 0x56 'V'
-    {0xC6, 0xC6, 0xC6, 0xD6, 0xFE, 0xEE, 0xC6, 0x00}, // 0x57 'W'
-    {0xC6, 0xC6, 0x6C, 0x38, 0x6C, 0xC6, 0xC6, 0x00}, // 0x58 'X'
-    {0x66, 0x66, 0x66, 0x3C, 0x18, 0x18, 0x3C, 0x00}, // 0x59 'Y'
-    {0xFE, 0xC6, 0x8C, 0x18, 0x32, 0x66, 0xFE, 0x00}, // 0x5A 'Z'
-    {0x3C, 0x30, 0x30, 0x30, 0x30, 0x30, 0x3C, 0x00}, // 0x5B '['
-    {0xC0, 0x60, 0x30, 0x18, 0x0C, 0x06, 0x02, 0x00}, // 0x5C '\\'
-    {0x3C, 0x0C, 0x0C, 0x0C, 0x0C, 0x0C, 0x3C, 0x00}, // 0x5D ']'
-    {0x10, 0x38, 0x6C, 0xC6, 0x00, 0x00, 0x00, 0x00}, // 0x5E '^'
-    {0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xFF}, // 0x5F '_'
-    {0x30, 0x18, 0x0C, 0x00, 0x00, 0x00, 0x00, 0x00}, // 0x60 '`'
-    {0x00, 0x00, 0x78, 0x0C, 0x7C, 0xCC, 0x76, 0x00}, // 0x61 'a'
-    {0xE0, 0x60, 0x7C, 0x66, 0x66, 0x66, 0xDC, 0x00}, // 0x62 'b'
-    {0x00, 0x00, 0x7C, 0xC6, 0xC0, 0xC6, 0x7C, 0x00}, // 0x63 'c'
-    {0x1C, 0x0C, 0x7C, 0xCC, 0xCC, 0xCC, 0x76, 0x00}, // 0x64 'd'
-    {0x00, 0x00, 0x7C, 0xC6, 0xFE, 0xC0, 0x7C, 0x00}, // 0x65 'e'
-    {0x38, 0x6C, 0x60, 0xF8, 0x60, 0x60, 0xF0, 0x00}, // 0x66 'f'
-    {0x00, 0x00, 0x76, 0xCC, 0xCC, 0x7C, 0x0C, 0xF8}, // 0x67 'g'
-    {0xE0, 0x60, 0x6C, 0x76, 0x66, 0x66, 0xE6, 0x00}, // 0x68 'h'
-    {0x18, 0x00, 0x38, 0x18, 0x18, 0x18, 0x3C, 0x00}, // 0x69 'i'
-    {0x06, 0x00, 0x0E, 0x06, 0x06, 0x66, 0x66, 0x3C}, // 0x6A 'j'
-    {0xE0, 0x60, 0x66, 0x6C, 0x78, 0x6C, 0xE6, 0x00}, // 0x6B 'k'
-    {0x38, 0x18, 0x18, 0x18, 0x18, 0x18, 0x3C, 0x00}, // 0x6C 'l'
-    {0x00, 0x00, 0xEC, 0xFE, 0xD6, 0xD6, 0xC6, 0x00}, // 0x6D 'm'
-    {0x00, 0x00, 0xDC, 0x66, 0x66, 0x66, 0x66, 0x00}, // 0x6E 'n'
-    {0x00, 0x00, 0x7C, 0xC6, 0xC6, 0xC6, 0x7C, 0x00}, // 0x6F 'o'
-    {0x00, 0x00, 0xDC, 0x66, 0x66, 0x7C, 0x60, 0xF0}, // 0x70 'p'
-    {0x00, 0x00, 0x76, 0xCC, 0xCC, 0x7C, 0x0C, 0x1E}, // 0x71 'q'
-    {0x00, 0x00, 0xDC, 0x76, 0x60, 0x60, 0xF0, 0x00}, // 0x72 'r'
-    {0x00, 0x00, 0x7C, 0xC0, 0x7C, 0x06, 0xFC, 0x00}, // 0x73 's'
-    {0x30, 0x30, 0xFC, 0x30, 0x30, 0x36, 0x1C, 0x00}, // 0x74 't'
-    {0x00, 0x00, 0xCC, 0xCC, 0xCC, 0xCC, 0x76, 0x00}, // 0x75 'u'
-    {0x00, 0x00, 0xC6, 0xC6, 0xC6, 0x6C, 0x38, 0x00}, // 0x76 'v'
-    {0x00, 0x00, 0xC6, 0xD6, 0xD6, 0xFE, 0x6C, 0x00}, // 0x77 'w'
-    {0x00, 0x00, 0xC6, 0x6C, 0x38, 0x6C, 0xC6, 0x00}, // 0x78 'x'
-    {0x00, 0x00, 0xC6, 0xC6, 0xC6, 0x7E, 0x06, 0xFC}, // 0x79 'y'
-    {0x00, 0x00, 0xFE, 0x8C, 0x18, 0x32, 0xFE, 0x00}, // 0x7A 'z'
-    {0x0E, 0x18, 0x18, 0x70, 0x18, 0x18, 0x0E, 0x00}, // 0x7B '{'
-    {0x18, 0x18, 0x18, 0x00, 0x18, 0x18, 0x18, 0x00}, // 0x7C '|'
-    {0x70, 0x18, 0x18, 0x0E, 0x18, 0x18, 0x70, 0x00}, // 0x7D '}'
-    {0x76, 0xDC, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00}, // 0x7E '~'
+    {0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00},  // 0x20 ' '
+    {0x18, 0x3C, 0x3C, 0x18, 0x18, 0x00, 0x18, 0x00},  // 0x21 '!'
+    {0x6C, 0x6C, 0x24, 0x00, 0x00, 0x00, 0x00, 0x00},  // 0x22 '"'
+    {0x6C, 0x6C, 0xFE, 0x6C, 0xFE, 0x6C, 0x6C, 0x00},  // 0x23 '#'
+    {0x18, 0x7E, 0xC0, 0x7C, 0x06, 0xFC, 0x18, 0x00},  // 0x24 '$'
+    {0xC6, 0xCC, 0x18, 0x30, 0x60, 0xCC, 0x86, 0x00},  // 0x25 '%'
+    {0x38, 0x6C, 0x38, 0x76, 0xDC, 0xCC, 0x76, 0x00},  // 0x26 '&'
+    {0x18, 0x18, 0x30, 0x00, 0x00, 0x00, 0x00, 0x00},  // 0x27 '\''
+    {0x0C, 0x18, 0x30, 0x30, 0x30, 0x18, 0x0C, 0x00},  // 0x28 '('
+    {0x30, 0x18, 0x0C, 0x0C, 0x0C, 0x18, 0x30, 0x00},  // 0x29 ')'
+    {0x00, 0x66, 0x3C, 0xFF, 0x3C, 0x66, 0x00, 0x00},  // 0x2A '*'
+    {0x00, 0x18, 0x18, 0x7E, 0x18, 0x18, 0x00, 0x00},  // 0x2B '+'
+    {0x00, 0x00, 0x00, 0x00, 0x00, 0x18, 0x18, 0x30},  // 0x2C ','
+    {0x00, 0x00, 0x00, 0x7E, 0x00, 0x00, 0x00, 0x00},  // 0x2D '-'
+    {0x00, 0x00, 0x00, 0x00, 0x00, 0x18, 0x18, 0x00},  // 0x2E '.'
+    {0x06, 0x0C, 0x18, 0x30, 0x60, 0xC0, 0x80, 0x00},  // 0x2F '/'
+    {0x7C, 0xC6, 0xCE, 0xD6, 0xE6, 0xC6, 0x7C, 0x00},  // 0x30 '0'
+    {0x18, 0x38, 0x18, 0x18, 0x18, 0x18, 0x7E, 0x00},  // 0x31 '1'
+    {0x7C, 0xC6, 0x06, 0x1C, 0x30, 0x66, 0xFE, 0x00},  // 0x32 '2'
+    {0x7C, 0xC6, 0x06, 0x3C, 0x06, 0xC6, 0x7C, 0x00},  // 0x33 '3'
+    {0x1C, 0x3C, 0x6C, 0xCC, 0xFE, 0x0C, 0x1E, 0x00},  // 0x34 '4'
+    {0xFE, 0xC0, 0xFC, 0x06, 0x06, 0xC6, 0x7C, 0x00},  // 0x35 '5'
+    {0x38, 0x60, 0xC0, 0xFC, 0xC6, 0xC6, 0x7C, 0x00},  // 0x36 '6'
+    {0xFE, 0xC6, 0x0C, 0x18, 0x30, 0x30, 0x30, 0x00},  // 0x37 '7'
+    {0x7C, 0xC6, 0xC6, 0x7C, 0xC6, 0xC6, 0x7C, 0x00},  // 0x38 '8'
+    {0x7C, 0xC6, 0xC6, 0x7E, 0x06, 0x0C, 0x78, 0x00},  // 0x39 '9'
+    {0x00, 0x18, 0x18, 0x00, 0x00, 0x18, 0x18, 0x00},  // 0x3A ':'
+    {0x00, 0x18, 0x18, 0x00, 0x00, 0x18, 0x18, 0x30},  // 0x3B ';'
+    {0x0C, 0x18, 0x30, 0x60, 0x30, 0x18, 0x0C, 0x00},  // 0x3C '<'
+    {0x00, 0x00, 0x7E, 0x00, 0x00, 0x7E, 0x00, 0x00},  // 0x3D '='
+    {0x60, 0x30, 0x18, 0x0C, 0x18, 0x30, 0x60, 0x00},  // 0x3E '>'
+    {0x7C, 0xC6, 0x0C, 0x18, 0x18, 0x00, 0x18, 0x00},  // 0x3F '?'
+    {0x7C, 0xC6, 0xDE, 0xDE, 0xDE, 0xC0, 0x78, 0x00},  // 0x40 '@'
+    {0x38, 0x6C, 0xC6, 0xFE, 0xC6, 0xC6, 0xC6, 0x00},  // 0x41 'A'
+    {0xFC, 0x66, 0x66, 0x7C, 0x66, 0x66, 0xFC, 0x00},  // 0x42 'B'
+    {0x3C, 0x66, 0xC0, 0xC0, 0xC0, 0x66, 0x3C, 0x00},  // 0x43 'C'
+    {0xF8, 0x6C, 0x66, 0x66, 0x66, 0x6C, 0xF8, 0x00},  // 0x44 'D'
+    {0xFE, 0x62, 0x68, 0x78, 0x68, 0x62, 0xFE, 0x00},  // 0x45 'E'
+    {0xFE, 0x62, 0x68, 0x78, 0x68, 0x60, 0xF0, 0x00},  // 0x46 'F'
+    {0x3C, 0x66, 0xC0, 0xC0, 0xCE, 0x66, 0x3E, 0x00},  // 0x47 'G'
+    {0xC6, 0xC6, 0xC6, 0xFE, 0xC6, 0xC6, 0xC6, 0x00},  // 0x48 'H'
+    {0x3C, 0x18, 0x18, 0x18, 0x18, 0x18, 0x3C, 0x00},  // 0x49 'I'
+    {0x1E, 0x0C, 0x0C, 0x0C, 0xCC, 0xCC, 0x78, 0x00},  // 0x4A 'J'
+    {0xE6, 0x66, 0x6C, 0x78, 0x6C, 0x66, 0xE6, 0x00},  // 0x4B 'K'
+    {0xF0, 0x60, 0x60, 0x60, 0x62, 0x66, 0xFE, 0x00},  // 0x4C 'L'
+    {0xC6, 0xEE, 0xFE, 0xFE, 0xD6, 0xC6, 0xC6, 0x00},  // 0x4D 'M'
+    {0xC6, 0xE6, 0xF6, 0xDE, 0xCE, 0xC6, 0xC6, 0x00},  // 0x4E 'N'
+    {0x7C, 0xC6, 0xC6, 0xC6, 0xC6, 0xC6, 0x7C, 0x00},  // 0x4F 'O'
+    {0xFC, 0x66, 0x66, 0x7C, 0x60, 0x60, 0xF0, 0x00},  // 0x50 'P'
+    {0x7C, 0xC6, 0xC6, 0xC6, 0xD6, 0xDE, 0x7C, 0x0E},  // 0x51 'Q'
+    {0xFC, 0x66, 0x66, 0x7C, 0x6C, 0x66, 0xE6, 0x00},  // 0x52 'R'
+    {0x7C, 0xC6, 0x60, 0x38, 0x0C, 0xC6, 0x7C, 0x00},  // 0x53 'S'
+    {0x7E, 0x5A, 0x18, 0x18, 0x18, 0x18, 0x3C, 0x00},  // 0x54 'T'
+    {0xC6, 0xC6, 0xC6, 0xC6, 0xC6, 0xC6, 0x7C, 0x00},  // 0x55 'U'
+    {0xC6, 0xC6, 0xC6, 0xC6, 0x6C, 0x38, 0x10, 0x00},  // 0x56 'V'
+    {0xC6, 0xC6, 0xC6, 0xD6, 0xFE, 0xEE, 0xC6, 0x00},  // 0x57 'W'
+    {0xC6, 0xC6, 0x6C, 0x38, 0x6C, 0xC6, 0xC6, 0x00},  // 0x58 'X'
+    {0x66, 0x66, 0x66, 0x3C, 0x18, 0x18, 0x3C, 0x00},  // 0x59 'Y'
+    {0xFE, 0xC6, 0x8C, 0x18, 0x32, 0x66, 0xFE, 0x00},  // 0x5A 'Z'
+    {0x3C, 0x30, 0x30, 0x30, 0x30, 0x30, 0x3C, 0x00},  // 0x5B '['
+    {0xC0, 0x60, 0x30, 0x18, 0x0C, 0x06, 0x02, 0x00},  // 0x5C '\\'
+    {0x3C, 0x0C, 0x0C, 0x0C, 0x0C, 0x0C, 0x3C, 0x00},  // 0x5D ']'
+    {0x10, 0x38, 0x6C, 0xC6, 0x00, 0x00, 0x00, 0x00},  // 0x5E '^'
+    {0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xFF},  // 0x5F '_'
+    {0x30, 0x18, 0x0C, 0x00, 0x00, 0x00, 0x00, 0x00},  // 0x60 '`'
+    {0x00, 0x00, 0x78, 0x0C, 0x7C, 0xCC, 0x76, 0x00},  // 0x61 'a'
+    {0xE0, 0x60, 0x7C, 0x66, 0x66, 0x66, 0xDC, 0x00},  // 0x62 'b'
+    {0x00, 0x00, 0x7C, 0xC6, 0xC0, 0xC6, 0x7C, 0x00},  // 0x63 'c'
+    {0x1C, 0x0C, 0x7C, 0xCC, 0xCC, 0xCC, 0x76, 0x00},  // 0x64 'd'
+    {0x00, 0x00, 0x7C, 0xC6, 0xFE, 0xC0, 0x7C, 0x00},  // 0x65 'e'
+    {0x38, 0x6C, 0x60, 0xF8, 0x60, 0x60, 0xF0, 0x00},  // 0x66 'f'
+    {0x00, 0x00, 0x76, 0xCC, 0xCC, 0x7C, 0x0C, 0xF8},  // 0x67 'g'
+    {0xE0, 0x60, 0x6C, 0x76, 0x66, 0x66, 0xE6, 0x00},  // 0x68 'h'
+    {0x18, 0x00, 0x38, 0x18, 0x18, 0x18, 0x3C, 0x00},  // 0x69 'i'
+    {0x06, 0x00, 0x0E, 0x06, 0x06, 0x66, 0x66, 0x3C},  // 0x6A 'j'
+    {0xE0, 0x60, 0x66, 0x6C, 0x78, 0x6C, 0xE6, 0x00},  // 0x6B 'k'
+    {0x38, 0x18, 0x18, 0x18, 0x18, 0x18, 0x3C, 0x00},  // 0x6C 'l'
+    {0x00, 0x00, 0xEC, 0xFE, 0xD6, 0xD6, 0xC6, 0x00},  // 0x6D 'm'
+    {0x00, 0x00, 0xDC, 0x66, 0x66, 0x66, 0x66, 0x00},  // 0x6E 'n'
+    {0x00, 0x00, 0x7C, 0xC6, 0xC6, 0xC6, 0x7C, 0x00},  // 0x6F 'o'
+    {0x00, 0x00, 0xDC, 0x66, 0x66, 0x7C, 0x60, 0xF0},  // 0x70 'p'
+    {0x00, 0x00, 0x76, 0xCC, 0xCC, 0x7C, 0x0C, 0x1E},  // 0x71 'q'
+    {0x00, 0x00, 0xDC, 0x76, 0x60, 0x60, 0xF0, 0x00},  // 0x72 'r'
+    {0x00, 0x00, 0x7C, 0xC0, 0x7C, 0x06, 0xFC, 0x00},  // 0x73 's'
+    {0x30, 0x30, 0xFC, 0x30, 0x30, 0x36, 0x1C, 0x00},  // 0x74 't'
+    {0x00, 0x00, 0xCC, 0xCC, 0xCC, 0xCC, 0x76, 0x00},  // 0x75 'u'
+    {0x00, 0x00, 0xC6, 0xC6, 0xC6, 0x6C, 0x38, 0x00},  // 0x76 'v'
+    {0x00, 0x00, 0xC6, 0xD6, 0xD6, 0xFE, 0x6C, 0x00},  // 0x77 'w'
+    {0x00, 0x00, 0xC6, 0x6C, 0x38, 0x6C, 0xC6, 0x00},  // 0x78 'x'
+    {0x00, 0x00, 0xC6, 0xC6, 0xC6, 0x7E, 0x06, 0xFC},  // 0x79 'y'
+    {0x00, 0x00, 0xFE, 0x8C, 0x18, 0x32, 0xFE, 0x00},  // 0x7A 'z'
+    {0x0E, 0x18, 0x18, 0x70, 0x18, 0x18, 0x0E, 0x00},  // 0x7B '{'
+    {0x18, 0x18, 0x18, 0x00, 0x18, 0x18, 0x18, 0x00},  // 0x7C '|'
+    {0x70, 0x18, 0x18, 0x0E, 0x18, 0x18, 0x70, 0x00},  // 0x7D '}'
+    {0x76, 0xDC, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00},  // 0x7E '~'
 };
 
 struct CpuRectCmd {
@@ -177,8 +178,8 @@ bool DecodeNextUtf8(const std::string& text, std::size_t& pos, std::uint32_t& co
     if ((c0 & 0xE0u) == 0xC0u && pos + 1u < text.size()) {
         const std::uint8_t c1 = static_cast<std::uint8_t>(text[pos + 1u]);
         if ((c1 & 0xC0u) == 0x80u) {
-            const std::uint32_t cp = (static_cast<std::uint32_t>(c0 & 0x1Fu) << 6) |
-                                     static_cast<std::uint32_t>(c1 & 0x3Fu);
+            const std::uint32_t cp =
+                (static_cast<std::uint32_t>(c0 & 0x1Fu) << 6) | static_cast<std::uint32_t>(c1 & 0x3Fu);
             if (cp >= 0x80u) {
                 codepoint = cp;
                 pos += 2u;
@@ -203,10 +204,9 @@ bool DecodeNextUtf8(const std::string& text, std::size_t& pos, std::uint32_t& co
         const std::uint8_t c2 = static_cast<std::uint8_t>(text[pos + 2u]);
         const std::uint8_t c3 = static_cast<std::uint8_t>(text[pos + 3u]);
         if ((c1 & 0xC0u) == 0x80u && (c2 & 0xC0u) == 0x80u && (c3 & 0xC0u) == 0x80u) {
-            const std::uint32_t cp = (static_cast<std::uint32_t>(c0 & 0x07u) << 18) |
-                                     (static_cast<std::uint32_t>(c1 & 0x3Fu) << 12) |
-                                     (static_cast<std::uint32_t>(c2 & 0x3Fu) << 6) |
-                                     static_cast<std::uint32_t>(c3 & 0x3Fu);
+            const std::uint32_t cp =
+                (static_cast<std::uint32_t>(c0 & 0x07u) << 18) | (static_cast<std::uint32_t>(c1 & 0x3Fu) << 12) |
+                (static_cast<std::uint32_t>(c2 & 0x3Fu) << 6) | static_cast<std::uint32_t>(c3 & 0x3Fu);
             if (cp >= 0x10000u && cp <= 0x10FFFFu) {
                 codepoint = cp;
                 pos += 4u;
@@ -222,8 +222,7 @@ bool DecodeNextUtf8(const std::string& text, std::size_t& pos, std::uint32_t& co
 // Exact round-half-away-from-zero of (delta * s / steps), identical to CUDA kernel.
 inline long long ScaleStepRoundCpu(long long delta, long long s, long long steps) {
     const bool neg = (delta < 0LL);
-    const unsigned long long absDelta =
-        static_cast<unsigned long long>(neg ? -delta : delta);
+    const unsigned long long absDelta = static_cast<unsigned long long>(neg ? -delta : delta);
     const unsigned long long us = static_cast<unsigned long long>(s);
     const unsigned long long usteps = static_cast<unsigned long long>(steps);
     const unsigned long long q = (absDelta * us + (usteps >> 1u)) / usteps;
@@ -243,9 +242,7 @@ inline void BlendBgr24PixelCpu(std::uint8_t* canvas,
     if (a == 0u || x < 0 || y < 0 || x >= canvasWidth || y >= canvasHeight) {
         return;
     }
-    std::uint8_t* px = canvas +
-                       static_cast<std::size_t>(y) * canvasPitchBytes +
-                       static_cast<std::size_t>(x) * 3u;
+    std::uint8_t* px = canvas + static_cast<std::size_t>(y) * canvasPitchBytes + static_cast<std::size_t>(x) * 3u;
     if (a == 255u) {
         px[0] = b;
         px[1] = g;
@@ -254,15 +251,12 @@ inline void BlendBgr24PixelCpu(std::uint8_t* canvas,
     }
     const unsigned int alpha = static_cast<unsigned int>(a);
     const unsigned int invAlpha = 255u - alpha;
-    px[0] = static_cast<std::uint8_t>((static_cast<unsigned int>(b) * alpha +
-                                       static_cast<unsigned int>(px[0]) * invAlpha + 127u) /
-                                      255u);
-    px[1] = static_cast<std::uint8_t>((static_cast<unsigned int>(g) * alpha +
-                                       static_cast<unsigned int>(px[1]) * invAlpha + 127u) /
-                                      255u);
-    px[2] = static_cast<std::uint8_t>((static_cast<unsigned int>(r) * alpha +
-                                       static_cast<unsigned int>(px[2]) * invAlpha + 127u) /
-                                      255u);
+    px[0] = static_cast<std::uint8_t>(
+        (static_cast<unsigned int>(b) * alpha + static_cast<unsigned int>(px[0]) * invAlpha + 127u) / 255u);
+    px[1] = static_cast<std::uint8_t>(
+        (static_cast<unsigned int>(g) * alpha + static_cast<unsigned int>(px[1]) * invAlpha + 127u) / 255u);
+    px[2] = static_cast<std::uint8_t>(
+        (static_cast<unsigned int>(r) * alpha + static_cast<unsigned int>(px[2]) * invAlpha + 127u) / 255u);
 }
 
 inline void FillClippedStripCpu(std::uint8_t* canvas,
@@ -309,21 +303,40 @@ void DrawRectsCpu(std::uint8_t* canvas,
         const long long x1 = x0 + static_cast<long long>(cmd.width);
         const long long y1 = y0 + static_cast<long long>(cmd.height);
         const long long t = cmd.thickness > 0 ? static_cast<long long>(cmd.thickness) : 1LL;
-        if (cmd.filled != 0u ||
-            2LL * t >= static_cast<long long>(cmd.width) ||
+        if (cmd.filled != 0u || 2LL * t >= static_cast<long long>(cmd.width) ||
             2LL * t >= static_cast<long long>(cmd.height)) {
-            FillClippedStripCpu(canvas, canvasWidth, canvasHeight, canvasPitchBytes,
-                                x0, y0, x1, y1, cmd.b, cmd.g, cmd.r, cmd.a);
+            FillClippedStripCpu(
+                canvas, canvasWidth, canvasHeight, canvasPitchBytes, x0, y0, x1, y1, cmd.b, cmd.g, cmd.r, cmd.a);
             continue;
         }
-        FillClippedStripCpu(canvas, canvasWidth, canvasHeight, canvasPitchBytes,
-                            x0, y0, x1, y0 + t, cmd.b, cmd.g, cmd.r, cmd.a);
-        FillClippedStripCpu(canvas, canvasWidth, canvasHeight, canvasPitchBytes,
-                            x0, y1 - t, x1, y1, cmd.b, cmd.g, cmd.r, cmd.a);
-        FillClippedStripCpu(canvas, canvasWidth, canvasHeight, canvasPitchBytes,
-                            x0, y0 + t, x0 + t, y1 - t, cmd.b, cmd.g, cmd.r, cmd.a);
-        FillClippedStripCpu(canvas, canvasWidth, canvasHeight, canvasPitchBytes,
-                            x1 - t, y0 + t, x1, y1 - t, cmd.b, cmd.g, cmd.r, cmd.a);
+        FillClippedStripCpu(
+            canvas, canvasWidth, canvasHeight, canvasPitchBytes, x0, y0, x1, y0 + t, cmd.b, cmd.g, cmd.r, cmd.a);
+        FillClippedStripCpu(
+            canvas, canvasWidth, canvasHeight, canvasPitchBytes, x0, y1 - t, x1, y1, cmd.b, cmd.g, cmd.r, cmd.a);
+        FillClippedStripCpu(canvas,
+                            canvasWidth,
+                            canvasHeight,
+                            canvasPitchBytes,
+                            x0,
+                            y0 + t,
+                            x0 + t,
+                            y1 - t,
+                            cmd.b,
+                            cmd.g,
+                            cmd.r,
+                            cmd.a);
+        FillClippedStripCpu(canvas,
+                            canvasWidth,
+                            canvasHeight,
+                            canvasPitchBytes,
+                            x1 - t,
+                            y0 + t,
+                            x1,
+                            y1 - t,
+                            cmd.b,
+                            cmd.g,
+                            cmd.r,
+                            cmd.a);
     }
 }
 
@@ -349,10 +362,18 @@ void DrawLinesCpu(std::uint8_t* canvas,
         const long long ady = dy < 0LL ? -dy : dy;
 
         if (adx == 0LL && ady == 0LL) {
-            FillClippedStripCpu(canvas, canvasWidth, canvasHeight, canvasPitchBytes,
-                                x1 - halfNeg, y1 - halfNeg,
-                                x1 + halfPos + 1LL, y1 + halfPos + 1LL,
-                                cmd.b, cmd.g, cmd.r, cmd.a);
+            FillClippedStripCpu(canvas,
+                                canvasWidth,
+                                canvasHeight,
+                                canvasPitchBytes,
+                                x1 - halfNeg,
+                                y1 - halfNeg,
+                                x1 + halfPos + 1LL,
+                                y1 + halfPos + 1LL,
+                                cmd.b,
+                                cmd.g,
+                                cmd.r,
+                                cmd.a);
             continue;
         }
 
@@ -364,17 +385,23 @@ void DrawLinesCpu(std::uint8_t* canvas,
             const long long steps = xEnd - xStart;
             const long long deltaY = yEnd - yStart;
             const long long sMin = std::max(0LL, -xStart);
-            const long long sMax =
-                std::min(steps, static_cast<long long>(canvasWidth - 1) - xStart);
+            const long long sMax = std::min(steps, static_cast<long long>(canvasWidth - 1) - xStart);
             for (long long s = sMin; s <= sMax; ++s) {
                 const int px = static_cast<int>(xStart + s);
                 const long long cy = yStart + ScaleStepRoundCpu(deltaY, s, steps);
                 const long long oyStart = std::max(-halfNeg, -cy);
-                const long long oyEnd =
-                    std::min(halfPos, static_cast<long long>(canvasHeight - 1) - cy);
+                const long long oyEnd = std::min(halfPos, static_cast<long long>(canvasHeight - 1) - cy);
                 for (long long oy = oyStart; oy <= oyEnd; ++oy) {
-                    BlendBgr24PixelCpu(canvas, canvasWidth, canvasHeight, canvasPitchBytes,
-                                       px, static_cast<int>(cy + oy), cmd.b, cmd.g, cmd.r, cmd.a);
+                    BlendBgr24PixelCpu(canvas,
+                                       canvasWidth,
+                                       canvasHeight,
+                                       canvasPitchBytes,
+                                       px,
+                                       static_cast<int>(cy + oy),
+                                       cmd.b,
+                                       cmd.g,
+                                       cmd.r,
+                                       cmd.a);
                 }
             }
         } else {
@@ -385,17 +412,23 @@ void DrawLinesCpu(std::uint8_t* canvas,
             const long long steps = yEnd - yStart;
             const long long deltaX = xEnd - xStart;
             const long long sMin = std::max(0LL, -yStart);
-            const long long sMax =
-                std::min(steps, static_cast<long long>(canvasHeight - 1) - yStart);
+            const long long sMax = std::min(steps, static_cast<long long>(canvasHeight - 1) - yStart);
             for (long long s = sMin; s <= sMax; ++s) {
                 const int py = static_cast<int>(yStart + s);
                 const long long cx = xStart + ScaleStepRoundCpu(deltaX, s, steps);
                 const long long oxStart = std::max(-halfNeg, -cx);
-                const long long oxEnd =
-                    std::min(halfPos, static_cast<long long>(canvasWidth - 1) - cx);
+                const long long oxEnd = std::min(halfPos, static_cast<long long>(canvasWidth - 1) - cx);
                 for (long long ox = oxStart; ox <= oxEnd; ++ox) {
-                    BlendBgr24PixelCpu(canvas, canvasWidth, canvasHeight, canvasPitchBytes,
-                                       static_cast<int>(cx + ox), py, cmd.b, cmd.g, cmd.r, cmd.a);
+                    BlendBgr24PixelCpu(canvas,
+                                       canvasWidth,
+                                       canvasHeight,
+                                       canvasPitchBytes,
+                                       static_cast<int>(cx + ox),
+                                       py,
+                                       cmd.b,
+                                       cmd.g,
+                                       cmd.r,
+                                       cmd.a);
                 }
             }
         }
@@ -422,13 +455,11 @@ void DrawGlyphsCpu(std::uint8_t* canvas,
         const long long h = static_cast<long long>(cmd.height);
 
         const long long gyStart = std::max(0LL, std::max(-dstY0, -atlasY0));
-        const long long gyEnd =
-            std::min(h, std::min(static_cast<long long>(canvasHeight) - dstY0,
-                                 static_cast<long long>(atlasHeight) - atlasY0));
+        const long long gyEnd = std::min(
+            h, std::min(static_cast<long long>(canvasHeight) - dstY0, static_cast<long long>(atlasHeight) - atlasY0));
         const long long gxStart = std::max(0LL, std::max(-dstX0, -atlasX0));
-        const long long gxEnd =
-            std::min(w, std::min(static_cast<long long>(canvasWidth) - dstX0,
-                                 static_cast<long long>(atlasWidth) - atlasX0));
+        const long long gxEnd = std::min(
+            w, std::min(static_cast<long long>(canvasWidth) - dstX0, static_cast<long long>(atlasWidth) - atlasX0));
         if (gyStart >= gyEnd || gxStart >= gxEnd) {
             continue;
         }
@@ -439,28 +470,26 @@ void DrawGlyphsCpu(std::uint8_t* canvas,
             for (long long gx = gxStart; gx < gxEnd; ++gx) {
                 const int px = static_cast<int>(dstX0 + gx);
                 const std::size_t ax = static_cast<std::size_t>(atlasX0 + gx);
-                const std::uint8_t glyphA =
-                    atlas[ay * static_cast<std::size_t>(atlasWidth) + ax];
+                const std::uint8_t glyphA = atlas[ay * static_cast<std::size_t>(atlasWidth) + ax];
                 if (glyphA == 0u) {
                     continue;
                 }
                 const std::uint8_t effA = static_cast<std::uint8_t>(
-                    (static_cast<unsigned int>(glyphA) * static_cast<unsigned int>(cmd.a) + 127u) /
-                    255u);
-                BlendBgr24PixelCpu(canvas, canvasWidth, canvasHeight, canvasPitchBytes,
-                                   px, py, cmd.b, cmd.g, cmd.r, effA);
+                    (static_cast<unsigned int>(glyphA) * static_cast<unsigned int>(cmd.a) + 127u) / 255u);
+                BlendBgr24PixelCpu(
+                    canvas, canvasWidth, canvasHeight, canvasPitchBytes, px, py, cmd.b, cmd.g, cmd.r, effA);
             }
         }
     }
 }
 
-} // namespace
+}  // namespace
 
 OsdGlyphAtlas OsdGlyphAtlas::CreateBuiltinAscii() {
     constexpr int kGlyphW = 8;
     constexpr int kGlyphH = 16;
     constexpr int kCols = 16;
-    constexpr int kRows = 6; // 16 * 6 = 96 slots >= 95 printable ASCII glyphs
+    constexpr int kRows = 6;  // 16 * 6 = 96 slots >= 95 printable ASCII glyphs
 
     OsdGlyphAtlas atlas;
     atlas.width = kCols * kGlyphW;
@@ -517,15 +546,15 @@ bool GpuOsdRenderer::Init(int deviceId, const OsdGlyphAtlas& atlas, GpuStream& s
     }
     if (stream.DeviceId() != deviceId) {
         LOG_ERROR("GpuOsdRenderer::Init: stream deviceId {} does not match renderer deviceId {}",
-                  stream.DeviceId(), deviceId);
+                  stream.DeviceId(),
+                  deviceId);
         return false;
     }
 
     m_deviceId = deviceId;
     m_atlas = atlas;
 
-    const std::size_t atlasBytes =
-        static_cast<std::size_t>(m_atlas.width) * static_cast<std::size_t>(m_atlas.height);
+    const std::size_t atlasBytes = static_cast<std::size_t>(m_atlas.width) * static_cast<std::size_t>(m_atlas.height);
 #if NF_GPU_HAS_CUDA
     m_deviceAtlas = GpuBuffer::Allocate(atlasBytes, deviceId, MemoryType::kDevice);
     if (!m_deviceAtlas || !m_deviceAtlas->IsValid()) {
@@ -533,8 +562,7 @@ bool GpuOsdRenderer::Init(int deviceId, const OsdGlyphAtlas& atlas, GpuStream& s
         Reset();
         return false;
     }
-    if (!m_deviceAtlas->CopyFromHost(m_atlas.pixels.data(), atlasBytes, &stream) ||
-        !stream.Synchronize()) {
+    if (!m_deviceAtlas->CopyFromHost(m_atlas.pixels.data(), atlasBytes, &stream) || !stream.Synchronize()) {
         LOG_ERROR("GpuOsdRenderer::Init: failed to upload glyph atlas to GPU");
         Reset();
         return false;
@@ -564,8 +592,8 @@ bool GpuOsdRenderer::EnsureStagingBuffer(std::shared_ptr<GpuBuffer>& buf,
     if (requiredBytes == 0) {
         return true;
     }
-    if (buf && buf->IsValid() && buf->SizeBytes() >= requiredBytes &&
-        buf->DeviceId() == m_deviceId && buf->Type() == MemoryType::kDevice) {
+    if (buf && buf->IsValid() && buf->SizeBytes() >= requiredBytes && buf->DeviceId() == m_deviceId &&
+        buf->Type() == MemoryType::kDevice) {
         return true;
     }
     // Synchronize the stream before releasing a previously used staging buffer
@@ -599,7 +627,8 @@ bool GpuOsdRenderer::Render(GpuBuffer& canvas,
     }
     if (stream.DeviceId() != m_deviceId) {
         LOG_ERROR("GpuOsdRenderer::Render: stream deviceId {} does not match renderer deviceId {}",
-                  stream.DeviceId(), m_deviceId);
+                  stream.DeviceId(),
+                  m_deviceId);
         return false;
     }
     if (canvasWidth <= 0 || canvasHeight <= 0) {
@@ -610,8 +639,7 @@ bool GpuOsdRenderer::Render(GpuBuffer& canvas,
         return false;
     }
     const std::size_t minRowBytes = static_cast<std::size_t>(canvasWidth) * 3u;
-    if (canvasPitch < minRowBytes ||
-        static_cast<std::size_t>(canvasHeight) > maxSize / canvasPitch) {
+    if (canvasPitch < minRowBytes || static_cast<std::size_t>(canvasHeight) > maxSize / canvasPitch) {
         return false;
     }
     const std::size_t requiredCanvasBytes = canvasPitch * static_cast<std::size_t>(canvasHeight);
@@ -697,9 +725,7 @@ bool GpuOsdRenderer::Render(GpuBuffer& canvas,
     }
 
 #if NF_GPU_HAS_CUDA
-    if (canvas.Type() == MemoryType::kDevice &&
-        canvas.DeviceId() == m_deviceId &&
-        stream.DeviceId() == m_deviceId &&
+    if (canvas.Type() == MemoryType::kDevice && canvas.DeviceId() == m_deviceId && stream.DeviceId() == m_deviceId &&
         m_deviceAtlas && m_deviceAtlas->IsValid()) {
         ScopedDeviceGuard guard(m_deviceId);
         if (!guard.IsValid()) {
@@ -707,9 +733,12 @@ bool GpuOsdRenderer::Render(GpuBuffer& canvas,
         }
         void* currentStreamHandle = stream.NativeHandle();
         if (m_hasLastRenderStream && currentStreamHandle != m_lastRenderStreamHandle) {
-            LOG_WARN("GpuOsdRenderer::Render: stream handle changed ({} -> {}); "
-                     "synchronizing device {} to protect shared staging buffers",
-                     m_lastRenderStreamHandle, currentStreamHandle, m_deviceId);
+            LOG_WARN(
+                "GpuOsdRenderer::Render: stream handle changed ({} -> {}); "
+                "synchronizing device {} to protect shared staging buffers",
+                m_lastRenderStreamHandle,
+                currentStreamHandle,
+                m_deviceId);
             const cudaError_t syncErr = cudaDeviceSynchronize();
             if (syncErr != cudaSuccess) {
                 LOG_ERROR("GpuOsdRenderer::Render: cudaDeviceSynchronize failed on stream switch: {}",
@@ -745,14 +774,14 @@ bool GpuOsdRenderer::Render(GpuBuffer& canvas,
                 !m_rectStaging->CopyFromHost(hostRects.data(), bytes, &stream)) {
                 return false;
             }
-            const cudaError_t err = cuda::LaunchDrawOsdRects(
-                canvasPtr,
-                canvasWidth,
-                canvasHeight,
-                canvasPitch,
-                static_cast<const cuda::OsdRectCmd*>(m_rectStaging->Data()),
-                hostRects.size(),
-                cudaStream);
+            const cudaError_t err =
+                cuda::LaunchDrawOsdRects(canvasPtr,
+                                         canvasWidth,
+                                         canvasHeight,
+                                         canvasPitch,
+                                         static_cast<const cuda::OsdRectCmd*>(m_rectStaging->Data()),
+                                         hostRects.size(),
+                                         cudaStream);
             if (err != cudaSuccess) {
                 LOG_ERROR("GpuOsdRenderer: LaunchDrawOsdRects failed: {}", cudaGetErrorString(err));
                 return false;
@@ -780,14 +809,14 @@ bool GpuOsdRenderer::Render(GpuBuffer& canvas,
                 !m_lineStaging->CopyFromHost(hostLines.data(), bytes, &stream)) {
                 return false;
             }
-            const cudaError_t err = cuda::LaunchDrawOsdLines(
-                canvasPtr,
-                canvasWidth,
-                canvasHeight,
-                canvasPitch,
-                static_cast<const cuda::OsdLineCmd*>(m_lineStaging->Data()),
-                hostLines.size(),
-                cudaStream);
+            const cudaError_t err =
+                cuda::LaunchDrawOsdLines(canvasPtr,
+                                         canvasWidth,
+                                         canvasHeight,
+                                         canvasPitch,
+                                         static_cast<const cuda::OsdLineCmd*>(m_lineStaging->Data()),
+                                         hostLines.size(),
+                                         cudaStream);
             if (err != cudaSuccess) {
                 LOG_ERROR("GpuOsdRenderer: LaunchDrawOsdLines failed: {}", cudaGetErrorString(err));
                 return false;
@@ -816,17 +845,17 @@ bool GpuOsdRenderer::Render(GpuBuffer& canvas,
                 !m_glyphStaging->CopyFromHost(hostGlyphs.data(), bytes, &stream)) {
                 return false;
             }
-            const cudaError_t err = cuda::LaunchDrawOsdGlyphs(
-                canvasPtr,
-                canvasWidth,
-                canvasHeight,
-                canvasPitch,
-                static_cast<const std::uint8_t*>(m_deviceAtlas->Data()),
-                m_atlas.width,
-                m_atlas.height,
-                static_cast<const cuda::OsdGlyphCmd*>(m_glyphStaging->Data()),
-                hostGlyphs.size(),
-                cudaStream);
+            const cudaError_t err =
+                cuda::LaunchDrawOsdGlyphs(canvasPtr,
+                                          canvasWidth,
+                                          canvasHeight,
+                                          canvasPitch,
+                                          static_cast<const std::uint8_t*>(m_deviceAtlas->Data()),
+                                          m_atlas.width,
+                                          m_atlas.height,
+                                          static_cast<const cuda::OsdGlyphCmd*>(m_glyphStaging->Data()),
+                                          hostGlyphs.size(),
+                                          cudaStream);
             if (err != cudaSuccess) {
                 LOG_ERROR("GpuOsdRenderer: LaunchDrawOsdGlyphs failed: {}", cudaGetErrorString(err));
                 return false;
@@ -839,8 +868,7 @@ bool GpuOsdRenderer::Render(GpuBuffer& canvas,
 
     // CPU fallback (used when NF_GPU_HAS_CUDA=0 or when canvas is non-device memory).
     std::vector<std::uint8_t> hostCanvas(requiredCanvasBytes, 0u);
-    if (!canvas.CopyToHost(hostCanvas.data(), requiredCanvasBytes, &stream) ||
-        !stream.Synchronize()) {
+    if (!canvas.CopyToHost(hostCanvas.data(), requiredCanvasBytes, &stream) || !stream.Synchronize()) {
         LOG_ERROR("GpuOsdRenderer CPU fallback failed to download canvas");
         return false;
     }
@@ -911,13 +939,12 @@ bool GpuOsdRenderer::Render(GpuBuffer& canvas,
                       cpuGlyphs);
     }
 
-    if (!canvas.CopyFromHost(hostCanvas.data(), requiredCanvasBytes, &stream) ||
-        !stream.Synchronize()) {
+    if (!canvas.CopyFromHost(hostCanvas.data(), requiredCanvasBytes, &stream) || !stream.Synchronize()) {
         LOG_ERROR("GpuOsdRenderer CPU fallback failed to upload canvas");
         return false;
     }
     return true;
 }
 
-} // namespace gpu
-} // namespace nexusflow
+}  // namespace gpu
+}  // namespace nexusflow

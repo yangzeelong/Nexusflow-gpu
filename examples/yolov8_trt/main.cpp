@@ -1,3 +1,9 @@
+#include <nexusflow_gpu/GpuExtension.hpp>
+#include <nexusflow_gpu/core/GpuDevice.hpp>
+#include <nexusflow_gpu/core/GpuMemoryPool.hpp>
+#include <nexusflow_gpu/inference/IInferenceEngine.hpp>
+#include <nexusflow_gpu/payload/GpuPayload.hpp>
+
 #include <nexusflow/Logging.hpp>
 #include <nexusflow/Message.hpp>
 #include <nexusflow/Metrics.hpp>
@@ -5,11 +11,6 @@
 #include <nexusflow/ModuleFactory.hpp>
 #include <nexusflow/Pipeline.hpp>
 #include <nexusflow/PipelineContext.hpp>
-#include <nexusflow_gpu/GpuExtension.hpp>
-#include <nexusflow_gpu/core/GpuDevice.hpp>
-#include <nexusflow_gpu/core/GpuMemoryPool.hpp>
-#include <nexusflow_gpu/inference/IInferenceEngine.hpp>
-#include <nexusflow_gpu/payload/GpuPayload.hpp>
 
 #include <algorithm>
 #include <atomic>
@@ -33,19 +34,32 @@ namespace {
 
 const char* CocoClassName(int classId) {
     static const char* const kNames[80] = {
-        "person",        "bicycle",      "car",           "motorcycle",    "airplane",      "bus",
-        "train",         "truck",        "boat",          "traffic light", "fire hydrant",  "stop sign",
-        "parking meter", "bench",        "bird",          "cat",           "dog",           "horse",
-        "sheep",         "cow",          "elephant",      "bear",          "zebra",         "giraffe",
-        "backpack",      "umbrella",     "handbag",       "tie",           "suitcase",      "frisbee",
-        "skis",          "snowboard",    "sports ball",   "kite",          "baseball bat",  "baseball glove",
-        "skateboard",    "surfboard",    "tennis racket", "bottle",        "wine glass",    "cup",
-        "fork",          "knife",        "spoon",         "bowl",          "banana",        "apple",
-        "sandwich",      "orange",       "broccoli",      "carrot",        "hot dog",       "pizza",
-        "donut",         "cake",         "chair",         "couch",         "potted plant",  "bed",
-        "dining table",  "toilet",       "tv",            "laptop",        "mouse",         "remote",
-        "keyboard",      "cell phone",   "microwave",     "oven",          "toaster",       "sink",
-        "refrigerator",  "book",         "clock",         "vase",          "scissors",      "teddy bear",
+        "person",        "bicycle",      "car",
+        "motorcycle",    "airplane",     "bus",
+        "train",         "truck",        "boat",
+        "traffic light", "fire hydrant", "stop sign",
+        "parking meter", "bench",        "bird",
+        "cat",           "dog",          "horse",
+        "sheep",         "cow",          "elephant",
+        "bear",          "zebra",        "giraffe",
+        "backpack",      "umbrella",     "handbag",
+        "tie",           "suitcase",     "frisbee",
+        "skis",          "snowboard",    "sports ball",
+        "kite",          "baseball bat", "baseball glove",
+        "skateboard",    "surfboard",    "tennis racket",
+        "bottle",        "wine glass",   "cup",
+        "fork",          "knife",        "spoon",
+        "bowl",          "banana",       "apple",
+        "sandwich",      "orange",       "broccoli",
+        "carrot",        "hot dog",      "pizza",
+        "donut",         "cake",         "chair",
+        "couch",         "potted plant", "bed",
+        "dining table",  "toilet",       "tv",
+        "laptop",        "mouse",        "remote",
+        "keyboard",      "cell phone",   "microwave",
+        "oven",          "toaster",      "sink",
+        "refrigerator",  "book",         "clock",
+        "vase",          "scissors",     "teddy bear",
         "hair drier",    "toothbrush",
     };
     if (classId >= 0 && classId < 80) {
@@ -126,7 +140,7 @@ bool LoadRawFile(const std::string& path, std::vector<std::uint8_t>& out, std::s
     return static_cast<std::size_t>(f.gcount()) == expectedBytes;
 }
 
-} // namespace
+}  // namespace
 
 int main(int argc, char** argv) {
     std::string yamlPath = "examples/yolov8_trt/pipeline.yaml";

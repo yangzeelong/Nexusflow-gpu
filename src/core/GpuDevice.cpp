@@ -15,7 +15,7 @@ namespace {
 thread_local int g_mockCurrentDevice = 0;
 #endif
 
-} // namespace
+}  // namespace
 
 int GpuDevice::GetDeviceCount() {
 #if NF_GPU_HAS_CUDA
@@ -115,5 +115,5 @@ ScopedDeviceGuard::~ScopedDeviceGuard() {
     }
 }
 
-} // namespace gpu
-} // namespace nexusflow
+}  // namespace gpu
+}  // namespace nexusflow

@@ -1,7 +1,3 @@
-#include <nexusflow/Config.hpp>
-#include <nexusflow/Message.hpp>
-#include <nexusflow/Pipeline.hpp>
-#include <nexusflow/PipelineBuilder.hpp>
 #include <nexusflow_gpu/core/GpuBuffer.hpp>
 #include <nexusflow_gpu/core/GpuDevice.hpp>
 #include <nexusflow_gpu/modules/GpuBatcherModule.hpp>
@@ -10,7 +6,10 @@
 #include <nexusflow_gpu/modules/GpuPreprocessModule.hpp>
 #include <nexusflow_gpu/payload/GpuPayload.hpp>
 
-#include <gtest/gtest.h>
+#include <nexusflow/Config.hpp>
+#include <nexusflow/Message.hpp>
+#include <nexusflow/Pipeline.hpp>
+#include <nexusflow/PipelineBuilder.hpp>
 
 #include <chrono>
 #include <cmath>
@@ -20,10 +19,14 @@
 #include <string>
 #include <vector>
 
+#include <gtest/gtest.h>
+
 #if NF_GPU_HAS_CUDA
-#include <cuda_runtime.h>
-#include "../src/cuda/GpuKernels.hpp"
 #include <nexusflow_gpu/core/GpuStream.hpp>
+
+#include "../src/cuda/GpuKernels.hpp"
+
+#include <cuda_runtime.h>
 #endif
 
 namespace {
@@ -100,8 +103,8 @@ void RunPreprocessCase(int srcWidth,
                        int pitchExtraBytes,
                        std::vector<float>& outValues) {
     ASSERT_TRUE(channels == 3 || channels == 4);
-    ASSERT_TRUE(format == PixelFormat::kRGB8 || format == PixelFormat::kBGR8 ||
-                format == PixelFormat::kRGBA8 || format == PixelFormat::kBGRA8);
+    ASSERT_TRUE(format == PixelFormat::kRGB8 || format == PixelFormat::kBGR8 || format == PixelFormat::kRGBA8 ||
+                format == PixelFormat::kBGRA8);
 
     const int pitch = srcWidth * channels + pitchExtraBytes;
     std::vector<std::uint8_t> srcBytes(static_cast<std::size_t>(pitch) * static_cast<std::size_t>(srcHeight), 0xEE);
@@ -426,10 +429,10 @@ TEST(GpuVisionModulesTest, PostprocessXyxy6UsesShapeAndAppliesClassAwareNms) {
     }
 
     const std::vector<float> rows = {
-        0.0f,  0.0f,  10.0f, 10.0f, 0.90f, 0.0f, // kept (class 0)
-        1.0f,  1.0f,  10.0f, 10.0f, 0.80f, 0.0f, // suppressed by class-0 NMS
-        1.0f,  1.0f,  10.0f, 10.0f, 0.70f, 1.0f, // kept (class 1)
-        20.0f, 20.0f, 30.0f, 30.0f, 0.10f, 0.0f, // filtered by score threshold
+        0.0f,  0.0f,  10.0f, 10.0f, 0.90f, 0.0f,  // kept (class 0)
+        1.0f,  1.0f,  10.0f, 10.0f, 0.80f, 0.0f,  // suppressed by class-0 NMS
+        1.0f,  1.0f,  10.0f, 10.0f, 0.70f, 1.0f,  // kept (class 1)
+        20.0f, 20.0f, 30.0f, 30.0f, 0.10f, 0.0f,  // filtered by score threshold
     };
 
     FrameDetections dets;
@@ -452,7 +455,7 @@ TEST(GpuVisionModulesTest, PostprocessYoloV8DecodesBatchAndAppliesNms) {
     }
 
     const std::size_t batchSize = 2;
-    const std::size_t channels = 6; // 4 box + 2 classes
+    const std::size_t channels = 6;  // 4 box + 2 classes
     const std::size_t numAnchors = 3;
     std::vector<float> data(batchSize * channels * numAnchors, 0.0f);
 
@@ -478,9 +481,10 @@ TEST(GpuVisionModulesTest, PostprocessYoloV8DecodesBatchAndAppliesNms) {
     setAnchor(1, 2, 30.0f, 30.0f, 4.0f, 4.0f, 0.95f, 0.00f);
 
     DetectionBatch batch;
-    RunYoloV8Postprocess(data, {static_cast<std::int64_t>(batchSize),
-                                static_cast<std::int64_t>(channels),
-                                static_cast<std::int64_t>(numAnchors)},
+    RunYoloV8Postprocess(data,
+                         {static_cast<std::int64_t>(batchSize),
+                          static_cast<std::int64_t>(channels),
+                          static_cast<std::int64_t>(numAnchors)},
                          batch);
 
     ASSERT_EQ(2u, batch.items.size());
@@ -605,7 +609,8 @@ TEST(GpuVisionModulesTest, GpuNmsMatchesCpuApplyNmsForBatchedCandidates) {
 
     std::vector<unsigned int> hostKeptCounts(batchSize, 0u);
     std::vector<float> hostKept(batchSize * keptStrideFloats, 0.0f);
-    ASSERT_TRUE(keptCounts->CopyToHost(hostKeptCounts.data(), hostKeptCounts.size() * sizeof(unsigned int), stream.get()));
+    ASSERT_TRUE(
+        keptCounts->CopyToHost(hostKeptCounts.data(), hostKeptCounts.size() * sizeof(unsigned int), stream.get()));
     ASSERT_TRUE(kept->CopyToHost(hostKept.data(), hostKept.size() * sizeof(float), stream.get()));
     ASSERT_TRUE(stream->Synchronize());
 
@@ -636,9 +641,8 @@ TEST(GpuVisionModulesTest, PostprocessNmsBackendModesProduceSameDetections) {
             return false;
         }
         for (std::size_t i = 0; i < a.size(); ++i) {
-            if (a[i].classId != b[i].classId || a[i].score != b[i].score ||
-                a[i].box.x1 != b[i].box.x1 || a[i].box.y1 != b[i].box.y1 ||
-                a[i].box.x2 != b[i].box.x2 || a[i].box.y2 != b[i].box.y2) {
+            if (a[i].classId != b[i].classId || a[i].score != b[i].score || a[i].box.x1 != b[i].box.x1 ||
+                a[i].box.y1 != b[i].box.y1 || a[i].box.x2 != b[i].box.x2 || a[i].box.y2 != b[i].box.y2) {
                 return false;
             }
         }
@@ -646,9 +650,24 @@ TEST(GpuVisionModulesTest, PostprocessNmsBackendModesProduceSameDetections) {
     };
 
     const std::vector<float> xyxyRows = {
-        0.0f, 0.0f, 10.0f, 10.0f, 0.90f, 0.0f,
-        1.0f, 1.0f, 10.0f, 10.0f, 0.80f, 0.0f,
-        20.0f, 20.0f, 30.0f, 30.0f, 0.70f, 1.0f,
+        0.0f,
+        0.0f,
+        10.0f,
+        10.0f,
+        0.90f,
+        0.0f,
+        1.0f,
+        1.0f,
+        10.0f,
+        10.0f,
+        0.80f,
+        0.0f,
+        20.0f,
+        20.0f,
+        30.0f,
+        30.0f,
+        0.70f,
+        1.0f,
     };
     FrameDetections xyxyCpu;
     FrameDetections xyxyGpu;
@@ -658,7 +677,7 @@ TEST(GpuVisionModulesTest, PostprocessNmsBackendModesProduceSameDetections) {
     EXPECT_EQ(2u, xyxyCpu.detections.size());
 
     const std::size_t yoloBatchSize = 2;
-    const std::size_t channels = 5; // 1 class
+    const std::size_t channels = 5;  // 1 class
     const std::size_t numAnchors = 2;
     std::vector<float> yoloData(yoloBatchSize * channels * numAnchors, 0.0f);
     for (std::size_t b = 0; b < yoloBatchSize; ++b) {
@@ -676,10 +695,9 @@ TEST(GpuVisionModulesTest, PostprocessNmsBackendModesProduceSameDetections) {
         base[4u * numAnchors + 1u] = 0.80f;
     }
 
-    const std::vector<std::int64_t> yoloShape = {
-        static_cast<std::int64_t>(yoloBatchSize),
-        static_cast<std::int64_t>(channels),
-        static_cast<std::int64_t>(numAnchors)};
+    const std::vector<std::int64_t> yoloShape = {static_cast<std::int64_t>(yoloBatchSize),
+                                                 static_cast<std::int64_t>(channels),
+                                                 static_cast<std::int64_t>(numAnchors)};
     DetectionBatch yoloCpu;
     DetectionBatch yoloGpu;
     RunYoloV8Postprocess(yoloData, yoloShape, yoloCpu, "cpu");
@@ -700,19 +718,19 @@ TEST(GpuVisionModulesTest, PostprocessYoloV8GpuAndCpuMatchOnLargeTensor) {
     // batchSize must be > 1 so the module emits DetectionBatch (batch == 1
     // emits FrameDetections).
     const std::size_t batchSize = 2;
-    const std::size_t channels = 20;    // 4 box + 16 classes
+    const std::size_t channels = 20;  // 4 box + 16 classes
     const std::size_t numAnchors = 25000;
     std::vector<float> data(batchSize * channels * numAnchors, 0.0f);
 
-    auto setAnchor = [&](std::size_t b, std::size_t a, std::size_t cls,
-                         float cx, float cy, float w, float h, float score) {
-        float* base = data.data() + b * channels * numAnchors;
-        base[0u * numAnchors + a] = cx;
-        base[1u * numAnchors + a] = cy;
-        base[2u * numAnchors + a] = w;
-        base[3u * numAnchors + a] = h;
-        base[(4u + cls) * numAnchors + a] = score;
-    };
+    auto setAnchor =
+        [&](std::size_t b, std::size_t a, std::size_t cls, float cx, float cy, float w, float h, float score) {
+            float* base = data.data() + b * channels * numAnchors;
+            base[0u * numAnchors + a] = cx;
+            base[1u * numAnchors + a] = cy;
+            base[2u * numAnchors + a] = w;
+            base[3u * numAnchors + a] = h;
+            base[(4u + cls) * numAnchors + a] = score;
+        };
 
     // Each batch: anchor 0 (class 0) wins; anchor 1 overlaps with class 0 and is
     // suppressed; anchor 2 is the same box as anchor 1 but class 1 and is kept;
@@ -727,10 +745,9 @@ TEST(GpuVisionModulesTest, PostprocessYoloV8GpuAndCpuMatchOnLargeTensor) {
     setAnchor(1u, 2u, 1u, 30.5f, 30.5f, 6.0f, 6.0f, 0.80f);
     setAnchor(1u, numAnchors - 1u, 15u, 200.0f, 200.0f, 10.0f, 20.0f, 0.75f);
 
-    const std::vector<std::int64_t> shape = {
-        static_cast<std::int64_t>(batchSize),
-        static_cast<std::int64_t>(channels),
-        static_cast<std::int64_t>(numAnchors)};
+    const std::vector<std::int64_t> shape = {static_cast<std::int64_t>(batchSize),
+                                             static_cast<std::int64_t>(channels),
+                                             static_cast<std::int64_t>(numAnchors)};
     DetectionBatch cpuBatch;
     DetectionBatch gpuBatch;
     RunYoloV8Postprocess(data, shape, cpuBatch, "cpu");
@@ -912,7 +929,7 @@ TEST(GpuVisionModulesTest, PostprocessRestoresPackedBatchFrameIds) {
     // entries. This is the layout the multi-route demo actually runs, and the
     // engine only reports the first input's frameId on the output tensor.
     const std::size_t batchSize = 2;
-    const std::size_t channels = 5; // 4 box + 1 class
+    const std::size_t channels = 5;  // 4 box + 1 class
     const std::size_t numAnchors = 2;
     std::vector<float> data(batchSize * channels * numAnchors, 0.0f);
 
@@ -927,10 +944,9 @@ TEST(GpuVisionModulesTest, PostprocessRestoresPackedBatchFrameIds) {
     setAnchor(0u, 0u, 10.0f, 10.0f, 4.0f, 4.0f, 0.90f);
     setAnchor(1u, 0u, 50.0f, 50.0f, 8.0f, 8.0f, 0.80f);
 
-    const std::vector<std::int64_t> shape = {
-        static_cast<std::int64_t>(batchSize),
-        static_cast<std::int64_t>(channels),
-        static_cast<std::int64_t>(numAnchors)};
+    const std::vector<std::int64_t> shape = {static_cast<std::int64_t>(batchSize),
+                                             static_cast<std::int64_t>(channels),
+                                             static_cast<std::int64_t>(numAnchors)};
     std::vector<GpuTensor> tensors;
     tensors.push_back(MakeYoloV8Tensor(data, shape, 1, 0));
 
@@ -949,4 +965,4 @@ TEST(GpuVisionModulesTest, PostprocessRestoresPackedBatchFrameIds) {
     EXPECT_FLOAT_EQ(0.80f, batch.items[1].detections[0].score);
 }
 
-} // namespace
+}  // namespace

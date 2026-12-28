@@ -58,8 +58,7 @@ ErrorCode GpuInferModule::OnGpuInit() {
     if (!m_engine) {
         m_engine = InferenceEngineFactory::GetInstance().Create(m_backendName);
         if (!m_engine) {
-            LOG_ERROR("GpuInferModule '{}': failed to create inference backend '{}'",
-                      GetModuleName(), m_backendName);
+            LOG_ERROR("GpuInferModule '{}': failed to create inference backend '{}'", GetModuleName(), m_backendName);
             return ErrorCode::FAILURE;
         }
     }
@@ -68,7 +67,9 @@ ErrorCode GpuInferModule::OnGpuInit() {
         ErrorCode code = m_engine->Load(m_engineConfig);
         if (code != ErrorCode::SUCCESS) {
             LOG_ERROR("GpuInferModule '{}': backend '{}' failed to load model '{}'",
-                      GetModuleName(), m_engine->BackendName(), m_engineConfig.modelPath);
+                      GetModuleName(),
+                      m_engine->BackendName(),
+                      m_engineConfig.modelPath);
             return code;
         }
     }
@@ -174,7 +175,8 @@ void GpuInferModule::ProcessGpu(Message& inputMessage, GpuStream& stream) {
 
         if (inputTensors.empty()) {
             LOG_WARN("GpuInferModule '{}': received GpuBatch without tensor items (batchId={})",
-                     GetModuleName(), inBatch.batchId);
+                     GetModuleName(),
+                     inBatch.batchId);
             return;
         }
 
@@ -252,9 +254,9 @@ void GpuInferModule::ProcessGpu(Message& inputMessage, GpuStream& stream) {
         return;
     }
 
-    LOG_WARN("GpuInferModule '{}': ignoring unsupported message payload ({})",
-             GetModuleName(), inputMessage.ToString());
+    LOG_WARN(
+        "GpuInferModule '{}': ignoring unsupported message payload ({})", GetModuleName(), inputMessage.ToString());
 }
 
-} // namespace gpu
-} // namespace nexusflow
+}  // namespace gpu
+}  // namespace nexusflow

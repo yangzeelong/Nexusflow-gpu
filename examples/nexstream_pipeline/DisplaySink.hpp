@@ -1,12 +1,12 @@
 #ifndef NEXUSFLOW_GPU_EXAMPLES_NEXSTREAM_PIPELINE_DISPLAY_SINK_HPP
 #define NEXUSFLOW_GPU_EXAMPLES_NEXSTREAM_PIPELINE_DISPLAY_SINK_HPP
 
-#include "ByteTracker.hpp"
-#include "FrameSlot.hpp"
-
 #include <nexusflow_gpu/core/GpuOsd.hpp>
 #include <nexusflow_gpu/modules/GpuModuleBase.hpp>
 #include <nexusflow_gpu/ops/CascadeTypes.hpp>
+
+#include "ByteTracker.hpp"
+#include "FrameSlot.hpp"
 
 #include <cstddef>
 #include <memory>
@@ -29,9 +29,7 @@ namespace demo {
 /// (GpuStructuredOutputModule).
 class DisplaySink : public GpuModuleBase {
 public:
-    DisplaySink(std::string name,
-                std::shared_ptr<FrameSlot> slot,
-                int defaultDeviceId = 0);
+    DisplaySink(std::string name, std::shared_ptr<FrameSlot> slot, int defaultDeviceId = 0);
 
     ErrorCode Configure(const Config& config) override;
 
@@ -78,8 +76,8 @@ private:
     int m_modelHeight = 640;
 };
 
-} // namespace demo
-} // namespace gpu
-} // namespace nexusflow
+}  // namespace demo
+}  // namespace gpu
+}  // namespace nexusflow
 
-#endif // NEXUSFLOW_GPU_EXAMPLES_NEXSTREAM_PIPELINE_DISPLAY_SINK_HPP
+#endif  // NEXUSFLOW_GPU_EXAMPLES_NEXSTREAM_PIPELINE_DISPLAY_SINK_HPP

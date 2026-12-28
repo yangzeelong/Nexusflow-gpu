@@ -24,9 +24,7 @@ FrameDetections ToFrameDetections(DetectResult&& result) {
     return out;
 }
 
-PostprocessItem ToPostprocessItem(const FrameStamp& stamp,
-                                 const FrameRef& frameRef,
-                                 std::uint32_t routeId) {
+PostprocessItem ToPostprocessItem(const FrameStamp& stamp, const FrameRef& frameRef, std::uint32_t routeId) {
     PostprocessItem item;
     item.stamp = stamp;
     item.frameRef = frameRef;
@@ -34,7 +32,7 @@ PostprocessItem ToPostprocessItem(const FrameStamp& stamp,
     return item;
 }
 
-} // namespace
+}  // namespace
 
 GpuPostprocessModule::GpuPostprocessModule(std::string name, int defaultDeviceId)
     : GpuModuleBase(std::move(name), defaultDeviceId),
@@ -64,8 +62,13 @@ ErrorCode GpuPostprocessModule::Configure(const Config& config) {
     }
 
     if (maxDet <= 0 || m_postprocess.Configure(opConfig) != ErrorCode::SUCCESS) {
-        LOG_ERROR("GpuPostprocessModule '{}': invalid config (format='{}', nmsIou={}, maxDetections={}, nmsBackend='{}')",
-                  GetModuleName(), opConfig.format, opConfig.nmsIouThreshold, maxDet, opConfig.nmsBackend);
+        LOG_ERROR(
+            "GpuPostprocessModule '{}': invalid config (format='{}', nmsIou={}, maxDetections={}, nmsBackend='{}')",
+            GetModuleName(),
+            opConfig.format,
+            opConfig.nmsIouThreshold,
+            maxDet,
+            opConfig.nmsBackend);
         return ErrorCode::FAILURE;
     }
     return ErrorCode::SUCCESS;
@@ -155,9 +158,8 @@ void GpuPostprocessModule::ProcessGpu(Message& inputMessage, GpuStream& stream) 
             input.tensor = packed;
             input.items.reserve(batch.items.size());
             for (std::size_t i = 0; i < batch.items.size(); ++i) {
-                input.items.push_back(ToPostprocessItem(batch.items[i].stamp,
-                                                        batch.items[i].frameRef,
-                                                        batch.items[i].routeId));
+                input.items.push_back(
+                    ToPostprocessItem(batch.items[i].stamp, batch.items[i].frameRef, batch.items[i].routeId));
             }
             input.hasRouteIds = batch.hasRouteIds;
 
@@ -213,9 +215,8 @@ void GpuPostprocessModule::ProcessGpu(Message& inputMessage, GpuStream& stream) 
         return;
     }
 
-    LOG_WARN("GpuPostprocessModule '{}': ignoring unsupported message ({})",
-             GetModuleName(), inputMessage.ToString());
+    LOG_WARN("GpuPostprocessModule '{}': ignoring unsupported message ({})", GetModuleName(), inputMessage.ToString());
 }
 
-} // namespace gpu
-} // namespace nexusflow
+}  // namespace gpu
+}  // namespace nexusflow

@@ -1,10 +1,11 @@
 #ifndef NEXUSFLOW_GPU_MODULES_GPU_MODULE_BASE_HPP
 #define NEXUSFLOW_GPU_MODULES_GPU_MODULE_BASE_HPP
 
-#include <nexusflow/Module.hpp>
 #include <nexusflow_gpu/core/GpuBuffer.hpp>
 #include <nexusflow_gpu/core/GpuEvent.hpp>
 #include <nexusflow_gpu/core/GpuStream.hpp>
+
+#include <nexusflow/Module.hpp>
 
 #include <cstddef>
 #include <deque>
@@ -67,8 +68,7 @@ protected:
 
     /// Retains @p buffer until @p readyEvent completes and attaches @p readyEvent
     /// as a completion event on @p buffer. Reaped at the entry of every Process().
-    void RetainInputUntil(const std::shared_ptr<GpuBuffer>& buffer,
-                          const std::shared_ptr<GpuEvent>& readyEvent);
+    void RetainInputUntil(const std::shared_ptr<GpuBuffer>& buffer, const std::shared_ptr<GpuEvent>& readyEvent);
 
     /// Reaps completed retained inputs. Throws std::runtime_error (and increments
     /// `<moduleName>.gpuSyncErrorsTotal`) if any retained event reports kError.
@@ -99,7 +99,7 @@ private:
     std::string m_metricGpuSyncErrorsTotal;
 };
 
-} // namespace gpu
-} // namespace nexusflow
+}  // namespace gpu
+}  // namespace nexusflow
 
-#endif // NEXUSFLOW_GPU_MODULES_GPU_MODULE_BASE_HPP
+#endif  // NEXUSFLOW_GPU_MODULES_GPU_MODULE_BASE_HPP

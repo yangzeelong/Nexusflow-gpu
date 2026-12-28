@@ -1,7 +1,3 @@
-#include <nexusflow/Config.hpp>
-#include <nexusflow/Message.hpp>
-#include <nexusflow/Pipeline.hpp>
-#include <nexusflow/PipelineBuilder.hpp>
 #include <nexusflow_gpu/GpuExtension.hpp>
 #include <nexusflow_gpu/core/GpuBuffer.hpp>
 #include <nexusflow_gpu/core/GpuDevice.hpp>
@@ -11,7 +7,10 @@
 #include <nexusflow_gpu/modules/GpuInferModule.hpp>
 #include <nexusflow_gpu/payload/GpuPayload.hpp>
 
-#include <gtest/gtest.h>
+#include <nexusflow/Config.hpp>
+#include <nexusflow/Message.hpp>
+#include <nexusflow/Pipeline.hpp>
+#include <nexusflow/PipelineBuilder.hpp>
 
 #include <chrono>
 #include <cmath>
@@ -21,6 +20,8 @@
 #include <memory>
 #include <string>
 #include <vector>
+
+#include <gtest/gtest.h>
 
 #if NF_GPU_HAS_TENSORRT
 
@@ -554,6 +555,6 @@ TEST(GpuTensorRtTest, RejectsBatchExceedingProfileMaxBatchWithoutClobberingOutpu
     EXPECT_NEAR(3.0f, hostOut[0], 1e-4f);
 }
 
-} // namespace
+}  // namespace
 
-#endif // NF_GPU_HAS_TENSORRT
+#endif  // NF_GPU_HAS_TENSORRT

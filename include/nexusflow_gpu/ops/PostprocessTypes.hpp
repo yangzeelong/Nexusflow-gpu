@@ -75,7 +75,7 @@ struct ClassifyResult {
 /// class.
 using ClassifyBatchResult = std::vector<ClassifyResult>;
 
-} // namespace gpu
-} // namespace nexusflow
+}  // namespace gpu
+}  // namespace nexusflow
 
-#endif // NEXUSFLOW_GPU_OPS_POSTPROCESS_TYPES_HPP
+#endif  // NEXUSFLOW_GPU_OPS_POSTPROCESS_TYPES_HPP

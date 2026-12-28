@@ -1,12 +1,13 @@
 #ifndef NEXUSFLOW_GPU_INFERENCE_INFER_CONTEXT_HPP
 #define NEXUSFLOW_GPU_INFERENCE_INFER_CONTEXT_HPP
 
-#include <nexusflow/ErrorCode.hpp>
 #include <nexusflow_gpu/core/GpuEvent.hpp>
 #include <nexusflow_gpu/core/GpuMemoryPool.hpp>
 #include <nexusflow_gpu/core/GpuStream.hpp>
 #include <nexusflow_gpu/inference/ModelEngine.hpp>
 #include <nexusflow_gpu/payload/GpuPayload.hpp>
+
+#include <nexusflow/ErrorCode.hpp>
 
 #include <cstdint>
 #include <memory>
@@ -92,7 +93,7 @@ private:
     std::unique_ptr<Impl> m_impl;
 };
 
-} // namespace gpu
-} // namespace nexusflow
+}  // namespace gpu
+}  // namespace nexusflow
 
-#endif // NEXUSFLOW_GPU_INFERENCE_INFER_CONTEXT_HPP
+#endif  // NEXUSFLOW_GPU_INFERENCE_INFER_CONTEXT_HPP

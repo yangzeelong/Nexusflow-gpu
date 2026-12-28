@@ -4,8 +4,6 @@
 #include <nexusflow_gpu/inference/InferContext.hpp>
 #include <nexusflow_gpu/inference/ModelEngine.hpp>
 
-#include <gtest/gtest.h>
-
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -16,6 +14,8 @@
 #include <type_traits>
 #include <utility>
 #include <vector>
+
+#include <gtest/gtest.h>
 
 namespace {
 
@@ -57,10 +57,7 @@ std::vector<float> PatternValues(std::size_t count, float base) {
     return values;
 }
 
-GpuTensor MakeInputTensor(const std::string& name,
-                          const TensorShape& shape,
-                          float base,
-                          int allocationBatch = -1) {
+GpuTensor MakeInputTensor(const std::string& name, const TensorShape& shape, float base, int allocationBatch = -1) {
     GpuTensor tensor;
     tensor.name = name;
     tensor.shape = shape;
@@ -118,8 +115,7 @@ bool ExpectMockOutput(InferContext& context,
     if (outputs[0].name != "output" || outputs[0].dtype != DataType::kFloat32) {
         return false;
     }
-    const TensorShape expectedShape = {
-        static_cast<std::int64_t>(batchSize), 3, 8, 8};
+    const TensorShape expectedShape = {static_cast<std::int64_t>(batchSize), 3, 8, 8};
     if (outputs[0].shape != expectedShape) {
         return false;
     }
@@ -281,8 +277,7 @@ TEST(GpuModelEngineContextTest, MockStaticBatchShapesMustMatchMaxBatchSize) {
         config.backendOptions["mock.output.shape"] = "3,3,8,8";
         EXPECT_EQ(ErrorCode::FAILURE, engine.Load(config));
         EXPECT_FALSE(engine.IsLoaded());
-        EXPECT_NE(std::string::npos,
-                  engine.GetLastError().find("static mock output batch"));
+        EXPECT_NE(std::string::npos, engine.GetLastError().find("static mock output batch"));
     }
     {
         // A static output batch below maxBatchSize is selectable by concrete
@@ -305,11 +300,9 @@ TEST(GpuModelEngineContextTest, MockStaticBatchShapesMustMatchMaxBatchSize) {
         ASSERT_NE(nullptr, context.get());
         GpuTensor input = MakeInputTensor("input", {2, 3, 8, 8}, 11.0f);
         std::vector<GpuTensor> outputs;
-        ASSERT_EQ(ErrorCode::SUCCESS, context->Submit({input}, outputs))
-            << context->GetLastError();
+        ASSERT_EQ(ErrorCode::SUCCESS, context->Submit({input}, outputs)) << context->GetLastError();
         ASSERT_EQ(ErrorCode::SUCCESS, context->Wait()) << context->GetLastError();
-        ASSERT_TRUE(ExpectMockOutput(*context, 2,
-                                     PatternValues(2u * kDefaultInputElements, 11.0f)));
+        ASSERT_TRUE(ExpectMockOutput(*context, 2, PatternValues(2u * kDefaultInputElements, 11.0f)));
     }
 }
 
@@ -320,8 +313,7 @@ TEST(GpuModelEngineContextTest, MockProfileOptionsValidateAtLoad) {
         config.backendOptions["mock.input.profile.minShape"] = "1,3,8,8";
         EXPECT_EQ(ErrorCode::FAILURE, engine.Load(config));
         EXPECT_FALSE(engine.IsLoaded());
-        EXPECT_NE(std::string::npos,
-                  engine.GetLastError().find("must be provided together"));
+        EXPECT_NE(std::string::npos, engine.GetLastError().find("must be provided together"));
     }
     {
         ModelEngine engine;
@@ -330,8 +322,7 @@ TEST(GpuModelEngineContextTest, MockProfileOptionsValidateAtLoad) {
         config.backendOptions["mock.input.profile.maxShape"] = "1,3,8,8";
         EXPECT_EQ(ErrorCode::FAILURE, engine.Load(config));
         EXPECT_FALSE(engine.IsLoaded());
-        EXPECT_NE(std::string::npos,
-                  engine.GetLastError().find("min shape must not exceed max shape"));
+        EXPECT_NE(std::string::npos, engine.GetLastError().find("min shape must not exceed max shape"));
     }
     {
         ModelEngine engine;
@@ -340,8 +331,7 @@ TEST(GpuModelEngineContextTest, MockProfileOptionsValidateAtLoad) {
         config.backendOptions["mock.input.profile.maxShape"] = "4,3,8,8";
         EXPECT_EQ(ErrorCode::FAILURE, engine.Load(config));
         EXPECT_FALSE(engine.IsLoaded());
-        EXPECT_NE(std::string::npos,
-                  engine.GetLastError().find("below the profile kMIN batch"));
+        EXPECT_NE(std::string::npos, engine.GetLastError().find("below the profile kMIN batch"));
     }
     {
         ModelEngine engine;
@@ -350,8 +340,7 @@ TEST(GpuModelEngineContextTest, MockProfileOptionsValidateAtLoad) {
         config.backendOptions["mock.input.profile.maxShape"] = "2,3,8,8";
         EXPECT_EQ(ErrorCode::FAILURE, engine.Load(config));
         EXPECT_FALSE(engine.IsLoaded());
-        EXPECT_NE(std::string::npos,
-                  engine.GetLastError().find("exceeds the profile kMAX batch"));
+        EXPECT_NE(std::string::npos, engine.GetLastError().find("exceeds the profile kMAX batch"));
     }
     {
         ModelEngine engine;
@@ -361,8 +350,7 @@ TEST(GpuModelEngineContextTest, MockProfileOptionsValidateAtLoad) {
         config.backendOptions["mock.input.profile.maxShape"] = "1,3,8,8";
         EXPECT_EQ(ErrorCode::FAILURE, engine.Load(config));
         EXPECT_FALSE(engine.IsLoaded());
-        EXPECT_NE(std::string::npos,
-                  engine.GetLastError().find("profile range for static input dimension"));
+        EXPECT_NE(std::string::npos, engine.GetLastError().find("profile range for static input dimension"));
     }
     {
         ModelEngine engine;
@@ -395,8 +383,7 @@ TEST(GpuModelEngineContextTest, MockProfileBoundsRejectInputsWithoutFailingConte
 
     GpuTensor firstInput = MakeInputTensor("input", {2, 3, 2, 8}, 25.0f);
     std::vector<GpuTensor> outputs;
-    ASSERT_EQ(ErrorCode::SUCCESS, context->Submit({firstInput}, outputs))
-        << context->GetLastError();
+    ASSERT_EQ(ErrorCode::SUCCESS, context->Submit({firstInput}, outputs)) << context->GetLastError();
     ASSERT_EQ(ErrorCode::SUCCESS, context->Wait()) << context->GetLastError();
     ASSERT_EQ(1u, outputs.size());
     ASSERT_EQ((TensorShape{2, 3, 2, 8}), outputs[0].shape);
@@ -420,8 +407,7 @@ TEST(GpuModelEngineContextTest, MockProfileBoundsRejectInputsWithoutFailingConte
         EXPECT_EQ(sentinelBuffer.get(), rejectedOutputs[0].buffer.get());
         ASSERT_EQ(1u, context->Outputs().size());
         EXPECT_EQ(completedBuffer.get(), context->Outputs()[0].buffer.get());
-        ExpectValuesEqual(std::vector<float>(96u, 7.5f),
-                          ReadTensorFloats(context->Outputs()[0]));
+        ExpectValuesEqual(std::vector<float>(96u, 7.5f), ReadTensorFloats(context->Outputs()[0]));
     };
 
     GpuTensor batchBelowMin = MakeInputTensor("input", {1, 3, 2, 8}, 26.0f);
@@ -440,21 +426,18 @@ TEST(GpuModelEngineContextTest, MockProfileBoundsRejectInputsWithoutFailingConte
     // after profile errors, and the error does not poison the context's last
     // completed outputs.
     GpuTensor validAtMaxDim = MakeInputTensor("input", {2, 3, 5, 8}, 29.0f);
-    ASSERT_EQ(ErrorCode::SUCCESS, context->Submit({validAtMaxDim}, rejectedOutputs))
-        << context->GetLastError();
+    ASSERT_EQ(ErrorCode::SUCCESS, context->Submit({validAtMaxDim}, rejectedOutputs)) << context->GetLastError();
     ASSERT_EQ(ErrorCode::SUCCESS, context->Wait()) << context->GetLastError();
     ASSERT_EQ(1u, rejectedOutputs.size());
     EXPECT_EQ((TensorShape{2, 3, 2, 8}), rejectedOutputs[0].shape);
     ExpectValuesEqual(std::vector<float>(96u, 7.5f), ReadTensorFloats(rejectedOutputs[0]));
 
     GpuTensor validAtMaxBatch = MakeInputTensor("input", {4, 3, 2, 8}, 30.0f);
-    ASSERT_EQ(ErrorCode::SUCCESS, context->Submit({validAtMaxBatch}, rejectedOutputs))
-        << context->GetLastError();
+    ASSERT_EQ(ErrorCode::SUCCESS, context->Submit({validAtMaxBatch}, rejectedOutputs)) << context->GetLastError();
     ASSERT_EQ(ErrorCode::SUCCESS, context->Wait()) << context->GetLastError();
     ASSERT_EQ(1u, context->Outputs().size());
     EXPECT_EQ((TensorShape{4, 3, 2, 8}), context->Outputs()[0].shape);
-    ExpectValuesEqual(std::vector<float>(192u, 7.5f),
-                      ReadTensorFloats(context->Outputs()[0]));
+    ExpectValuesEqual(std::vector<float>(192u, 7.5f), ReadTensorFloats(context->Outputs()[0]));
 }
 
 TEST(GpuModelEngineContextTest, MockFillAndShapeOptionsDriveOutputs) {
@@ -531,13 +514,11 @@ TEST(GpuModelEngineContextTest, FourContextsSubmitConcurrentlyWithDistinctOutput
     EXPECT_EQ(contextCount, outputBuffers.size());
 
     for (std::size_t i = 0; i < contextCount; ++i) {
-        ASSERT_EQ(ErrorCode::SUCCESS, contexts[i]->Wait())
-            << "context " << i << ": " << contexts[i]->GetLastError();
+        ASSERT_EQ(ErrorCode::SUCCESS, contexts[i]->Wait()) << "context " << i << ": " << contexts[i]->GetLastError();
         EXPECT_FALSE(contexts[i]->IsInFlight());
         EXPECT_FALSE(contexts[i]->IsFailed());
         EXPECT_EQ(GpuEventStatus::kReady, contexts[i]->Status());
-        EXPECT_TRUE(ExpectMockOutput(
-            *contexts[i], 1, PatternValues(kDefaultInputElements, bases[i])));
+        EXPECT_TRUE(ExpectMockOutput(*contexts[i], 1, PatternValues(kDefaultInputElements, bases[i])));
         EXPECT_EQ(1u, contexts[i]->Outputs().size());
     }
     std::set<const void*> completedOutputBuffers;
@@ -605,8 +586,7 @@ TEST(GpuModelEngineContextTest, BatchBoundsAndBusySubmitPreserveInFlightJob) {
     completionEvent->SetTestStatusOverride(true, GpuEventStatus::kPending);
 
     GpuTensor inFlightInputB2 = MakeInputTensor("input", {2, 3, 8, 8}, 30.0f);
-    ASSERT_EQ(ErrorCode::SUCCESS, context->Submit({inFlightInputB2}, outputs))
-        << context->GetLastError();
+    ASSERT_EQ(ErrorCode::SUCCESS, context->Submit({inFlightInputB2}, outputs)) << context->GetLastError();
     ASSERT_TRUE(context->IsInFlight());
     const std::shared_ptr<GpuBuffer> inFlightOutputBuffer = context->Outputs()[0].buffer;
     const GpuEvent* inFlightEvent = context->GetCompletionEvent().get();
@@ -631,16 +611,13 @@ TEST(GpuModelEngineContextTest, BatchBoundsAndBusySubmitPreserveInFlightJob) {
     ASSERT_EQ(ErrorCode::SUCCESS, context->Wait()) << context->GetLastError();
     EXPECT_FALSE(context->IsInFlight());
     EXPECT_FALSE(context->IsFailed());
-    ASSERT_TRUE(
-        ExpectMockOutput(*context, 2, PatternValues(2u * kDefaultInputElements, 30.0f)));
+    ASSERT_TRUE(ExpectMockOutput(*context, 2, PatternValues(2u * kDefaultInputElements, 30.0f)));
 
     // After Wait the same context can submit and complete another job.
     GpuTensor resumedInputB3 = MakeInputTensor("input", {3, 3, 8, 8}, 40.0f);
-    ASSERT_EQ(ErrorCode::SUCCESS, context->Submit({resumedInputB3}, outputs))
-        << context->GetLastError();
+    ASSERT_EQ(ErrorCode::SUCCESS, context->Submit({resumedInputB3}, outputs)) << context->GetLastError();
     ASSERT_EQ(ErrorCode::SUCCESS, context->Wait()) << context->GetLastError();
-    ASSERT_TRUE(
-        ExpectMockOutput(*context, 3, PatternValues(3u * kDefaultInputElements, 40.0f)));
+    ASSERT_TRUE(ExpectMockOutput(*context, 3, PatternValues(3u * kDefaultInputElements, 40.0f)));
 }
 
 TEST(GpuModelEngineContextTest, ParameterErrorsLeaveCompletedOutputsUsable) {
@@ -651,8 +628,7 @@ TEST(GpuModelEngineContextTest, ParameterErrorsLeaveCompletedOutputsUsable) {
 
     GpuTensor initialInput = MakeInputTensor("input", {1, 3, 8, 8}, 50.0f);
     std::vector<GpuTensor> outputs;
-    ASSERT_EQ(ErrorCode::SUCCESS, context->Submit({initialInput}, outputs))
-        << context->GetLastError();
+    ASSERT_EQ(ErrorCode::SUCCESS, context->Submit({initialInput}, outputs)) << context->GetLastError();
     ASSERT_EQ(ErrorCode::SUCCESS, context->Wait()) << context->GetLastError();
     const std::shared_ptr<GpuBuffer> completedBuffer = context->Outputs()[0].buffer;
     ASSERT_NE(nullptr, completedBuffer.get());
@@ -710,11 +686,9 @@ TEST(GpuModelEngineContextTest, ParameterErrorsLeaveCompletedOutputsUsable) {
     expectRejectedWithoutFailure();
 
     std::vector<GpuTensor> finalOutputs;
-    ASSERT_EQ(ErrorCode::SUCCESS, context->Submit({validInput}, finalOutputs))
-        << context->GetLastError();
+    ASSERT_EQ(ErrorCode::SUCCESS, context->Submit({validInput}, finalOutputs)) << context->GetLastError();
     ASSERT_EQ(ErrorCode::SUCCESS, context->Wait()) << context->GetLastError();
-    ASSERT_TRUE(
-        ExpectMockOutput(*context, 1, PatternValues(kDefaultInputElements, 51.0f)));
+    ASSERT_TRUE(ExpectMockOutput(*context, 1, PatternValues(kDefaultInputElements, 51.0f)));
 
     // A mock output whose concrete batch cannot be resolved for the requested
     // input batch is a parameter error too: no failure state, and the last
@@ -722,13 +696,11 @@ TEST(GpuModelEngineContextTest, ParameterErrorsLeaveCompletedOutputsUsable) {
     ModelEngine shapeEngine;
     ModelEngineConfig shapeConfig = MakeMockConfig(2, "params-shape-v1");
     shapeConfig.backendOptions["mock.output.shape"] = "1,3,8,8";
-    ASSERT_EQ(ErrorCode::SUCCESS, shapeEngine.Load(shapeConfig))
-        << shapeEngine.GetLastError();
+    ASSERT_EQ(ErrorCode::SUCCESS, shapeEngine.Load(shapeConfig)) << shapeEngine.GetLastError();
     std::unique_ptr<InferContext> shapeContext = shapeEngine.CreateContext();
     ASSERT_NE(nullptr, shapeContext.get());
     std::vector<GpuTensor> shapeOutputs;
-    ASSERT_EQ(ErrorCode::SUCCESS, shapeContext->Submit({validInput}, shapeOutputs))
-        << shapeContext->GetLastError();
+    ASSERT_EQ(ErrorCode::SUCCESS, shapeContext->Submit({validInput}, shapeOutputs)) << shapeContext->GetLastError();
     ASSERT_EQ(ErrorCode::SUCCESS, shapeContext->Wait()) << shapeContext->GetLastError();
     const std::shared_ptr<GpuBuffer> shapeCompletedBuffer = shapeContext->Outputs()[0].buffer;
     ASSERT_NE(nullptr, shapeCompletedBuffer.get());
@@ -736,8 +708,7 @@ TEST(GpuModelEngineContextTest, ParameterErrorsLeaveCompletedOutputsUsable) {
     std::vector<GpuTensor> shapeRejectedOutputs;
     shapeRejectedOutputs.push_back(MakeSentinelTensor());
     const std::shared_ptr<GpuBuffer> shapeSentinelBuffer = shapeRejectedOutputs[0].buffer;
-    EXPECT_EQ(ErrorCode::FAILURE,
-              shapeContext->Submit({batch2Input}, shapeRejectedOutputs));
+    EXPECT_EQ(ErrorCode::FAILURE, shapeContext->Submit({batch2Input}, shapeRejectedOutputs));
     EXPECT_FALSE(shapeContext->IsFailed());
     EXPECT_FALSE(shapeContext->IsInFlight());
     EXPECT_FALSE(shapeContext->GetLastError().empty());
@@ -746,11 +717,9 @@ TEST(GpuModelEngineContextTest, ParameterErrorsLeaveCompletedOutputsUsable) {
     EXPECT_EQ(shapeSentinelBuffer.get(), shapeRejectedOutputs[0].buffer.get());
     ASSERT_EQ(1u, shapeContext->Outputs().size());
     EXPECT_EQ(shapeCompletedBuffer.get(), shapeContext->Outputs()[0].buffer.get());
-    ASSERT_EQ(ErrorCode::SUCCESS, shapeContext->Submit({validInput}, shapeOutputs))
-        << shapeContext->GetLastError();
+    ASSERT_EQ(ErrorCode::SUCCESS, shapeContext->Submit({validInput}, shapeOutputs)) << shapeContext->GetLastError();
     ASSERT_EQ(ErrorCode::SUCCESS, shapeContext->Wait()) << shapeContext->GetLastError();
-    ASSERT_TRUE(
-        ExpectMockOutput(*shapeContext, 1, PatternValues(kDefaultInputElements, 51.0f)));
+    ASSERT_TRUE(ExpectMockOutput(*shapeContext, 1, PatternValues(kDefaultInputElements, 51.0f)));
 }
 
 TEST(GpuModelEngineContextTest, StaticOutputBatchMismatchIsParameterError) {
@@ -781,11 +750,9 @@ TEST(GpuModelEngineContextTest, StaticOutputBatchMismatchIsParameterError) {
     // replace the previously completed output.
     GpuTensor validBatchInput = MakeInputTensor("input", {2, 3, 8, 8}, 71.0f);
     std::vector<GpuTensor> outputs;
-    ASSERT_EQ(ErrorCode::SUCCESS, context->Submit({validBatchInput}, outputs))
-        << context->GetLastError();
+    ASSERT_EQ(ErrorCode::SUCCESS, context->Submit({validBatchInput}, outputs)) << context->GetLastError();
     ASSERT_EQ(ErrorCode::SUCCESS, context->Wait()) << context->GetLastError();
-    ASSERT_TRUE(
-        ExpectMockOutput(*context, 2, PatternValues(2u * kDefaultInputElements, 71.0f)));
+    ASSERT_TRUE(ExpectMockOutput(*context, 2, PatternValues(2u * kDefaultInputElements, 71.0f)));
     const std::shared_ptr<GpuBuffer> completedBuffer = context->Outputs()[0].buffer;
 
     std::vector<GpuTensor> laterRejectedOutputs;
@@ -801,14 +768,11 @@ TEST(GpuModelEngineContextTest, StaticOutputBatchMismatchIsParameterError) {
     EXPECT_EQ(laterSentinelBuffer.get(), laterRejectedOutputs[0].buffer.get());
     ASSERT_EQ(1u, context->Outputs().size());
     EXPECT_EQ(completedBuffer.get(), context->Outputs()[0].buffer.get());
-    ASSERT_TRUE(
-        ExpectMockOutput(*context, 2, PatternValues(2u * kDefaultInputElements, 71.0f)));
+    ASSERT_TRUE(ExpectMockOutput(*context, 2, PatternValues(2u * kDefaultInputElements, 71.0f)));
 
-    ASSERT_EQ(ErrorCode::SUCCESS, context->Submit({validBatchInput}, outputs))
-        << context->GetLastError();
+    ASSERT_EQ(ErrorCode::SUCCESS, context->Submit({validBatchInput}, outputs)) << context->GetLastError();
     ASSERT_EQ(ErrorCode::SUCCESS, context->Wait()) << context->GetLastError();
-    ASSERT_TRUE(
-        ExpectMockOutput(*context, 2, PatternValues(2u * kDefaultInputElements, 71.0f)));
+    ASSERT_TRUE(ExpectMockOutput(*context, 2, PatternValues(2u * kDefaultInputElements, 71.0f)));
 }
 
 TEST(GpuModelEngineContextTest, CompletionEventErrorsAreIsolatedPerContext) {
@@ -889,20 +853,17 @@ TEST(GpuModelEngineContextTest, CompletionEventErrorsAreIsolatedPerContext) {
     expectRejected(*waitContext, waitInput, waitBuffer, waitError);
 
     // The healthy context is unaffected by the two failed contexts.
-    ASSERT_EQ(ErrorCode::SUCCESS, healthyContext->Wait())
-        << healthyContext->GetLastError();
+    ASSERT_EQ(ErrorCode::SUCCESS, healthyContext->Wait()) << healthyContext->GetLastError();
     EXPECT_FALSE(healthyContext->IsFailed());
     EXPECT_EQ(GpuEventStatus::kReady, healthyContext->Status());
-    ASSERT_TRUE(
-        ExpectMockOutput(*healthyContext, 1, PatternValues(kDefaultInputElements, 80.0f)));
+    ASSERT_TRUE(ExpectMockOutput(*healthyContext, 1, PatternValues(kDefaultInputElements, 80.0f)));
 
     GpuTensor healthySecondInput = MakeInputTensor("input", {1, 3, 8, 8}, 81.0f);
     std::vector<GpuTensor> healthySecondOutputs;
     ASSERT_EQ(ErrorCode::SUCCESS, healthyContext->Submit({healthySecondInput}, healthySecondOutputs))
         << healthyContext->GetLastError();
     ASSERT_EQ(ErrorCode::SUCCESS, healthyContext->Wait()) << healthyContext->GetLastError();
-    ASSERT_TRUE(
-        ExpectMockOutput(*healthyContext, 1, PatternValues(kDefaultInputElements, 81.0f)));
+    ASSERT_TRUE(ExpectMockOutput(*healthyContext, 1, PatternValues(kDefaultInputElements, 81.0f)));
 
     statusEvent->SetTestStatusOverride(false);
     waitEvent->SetTestStatusOverride(false);
@@ -924,8 +885,7 @@ TEST(GpuModelEngineContextTest, InputReadyEventsAreAwaitedByContext) {
     GpuTensor input = MakeInputTensor("input", {1, 3, 8, 8}, 90.0f);
     input.readyEvent = inputReadyEvent;
     std::vector<GpuTensor> outputs;
-    ASSERT_EQ(ErrorCode::SUCCESS, context->Submit({input}, outputs))
-        << context->GetLastError();
+    ASSERT_EQ(ErrorCode::SUCCESS, context->Submit({input}, outputs)) << context->GetLastError();
     ASSERT_EQ(ErrorCode::SUCCESS, context->Wait()) << context->GetLastError();
     ASSERT_TRUE(ExpectMockOutput(*context, 1, PatternValues(kDefaultInputElements, 90.0f)));
 
@@ -960,8 +920,7 @@ TEST(GpuModelEngineContextTest, OutputsStayIndependentAcrossContextsAndSubmissio
 
     GpuTensor inputA1 = MakeInputTensor("input", {1, 3, 8, 8}, 100.0f);
     std::vector<GpuTensor> outputsA;
-    ASSERT_EQ(ErrorCode::SUCCESS, contextA->Submit({inputA1}, outputsA))
-        << contextA->GetLastError();
+    ASSERT_EQ(ErrorCode::SUCCESS, contextA->Submit({inputA1}, outputsA)) << contextA->GetLastError();
     ASSERT_EQ(ErrorCode::SUCCESS, contextA->Wait()) << contextA->GetLastError();
     // Hold the old output handle while the context runs a later job.
     GpuTensor oldOutputA = contextA->Outputs()[0];
@@ -969,8 +928,7 @@ TEST(GpuModelEngineContextTest, OutputsStayIndependentAcrossContextsAndSubmissio
 
     GpuTensor inputB1 = MakeInputTensor("input", {1, 3, 8, 8}, 200.0f);
     std::vector<GpuTensor> outputsB;
-    ASSERT_EQ(ErrorCode::SUCCESS, contextB->Submit({inputB1}, outputsB))
-        << contextB->GetLastError();
+    ASSERT_EQ(ErrorCode::SUCCESS, contextB->Submit({inputB1}, outputsB)) << contextB->GetLastError();
     ASSERT_EQ(ErrorCode::SUCCESS, contextB->Wait()) << contextB->GetLastError();
     ASSERT_EQ(1u, contextB->Outputs().size());
     const GpuTensor outputB = contextB->Outputs()[0];
@@ -991,8 +949,7 @@ TEST(GpuModelEngineContextTest, OutputsStayIndependentAcrossContextsAndSubmissio
     // Submitting again on A allocates a fresh output buffer; the still-held old
     // output keeps its contents instead of being reused/overwritten in place.
     GpuTensor inputA2 = MakeInputTensor("input", {1, 3, 8, 8}, 300.0f);
-    ASSERT_EQ(ErrorCode::SUCCESS, contextA->Submit({inputA2}, outputsA))
-        << contextA->GetLastError();
+    ASSERT_EQ(ErrorCode::SUCCESS, contextA->Submit({inputA2}, outputsA)) << contextA->GetLastError();
     ASSERT_EQ(ErrorCode::SUCCESS, contextA->Wait()) << contextA->GetLastError();
     ASSERT_EQ(1u, contextA->Outputs().size());
     const GpuTensor newOutputA = contextA->Outputs()[0];
@@ -1004,14 +961,10 @@ TEST(GpuModelEngineContextTest, OutputsStayIndependentAcrossContextsAndSubmissio
 }
 
 TEST(GpuModelEngineContextTest, SharedModelImplAndContextCountStructure) {
-    static_assert(!std::is_copy_constructible<ModelEngine>::value,
-                  "ModelEngine must not copy model weights");
-    static_assert(!std::is_copy_assignable<ModelEngine>::value,
-                  "ModelEngine must not copy model weights");
-    static_assert(std::is_move_constructible<ModelEngine>::value,
-                  "ModelEngine handles must be movable");
-    static_assert(std::is_move_assignable<ModelEngine>::value,
-                  "ModelEngine handles must be move-assignable");
+    static_assert(!std::is_copy_constructible<ModelEngine>::value, "ModelEngine must not copy model weights");
+    static_assert(!std::is_copy_assignable<ModelEngine>::value, "ModelEngine must not copy model weights");
+    static_assert(std::is_move_constructible<ModelEngine>::value, "ModelEngine handles must be movable");
+    static_assert(std::is_move_assignable<ModelEngine>::value, "ModelEngine handles must be move-assignable");
 
     ModelEngine engine;
     ASSERT_EQ(ErrorCode::SUCCESS, engine.Load(MakeMockConfig(2, "shared-v1")));
@@ -1074,8 +1027,7 @@ TEST(GpuModelEngineContextTest, SharedModelImplAndContextCountStructure) {
     GpuTensor input3 = MakeInputTensor("input", {2, 3, 8, 8}, 130.0f);
     ASSERT_EQ(ErrorCode::SUCCESS, fresh->Submit({input3}, outputs)) << fresh->GetLastError();
     ASSERT_EQ(ErrorCode::SUCCESS, fresh->Wait()) << fresh->GetLastError();
-    ASSERT_TRUE(
-        ExpectMockOutput(*fresh, 2, PatternValues(2u * kDefaultInputElements, 130.0f)));
+    ASSERT_TRUE(ExpectMockOutput(*fresh, 2, PatternValues(2u * kDefaultInputElements, 130.0f)));
     fresh.reset();
     EXPECT_EQ(0u, assigned.ContextCount());
 }
@@ -1096,10 +1048,8 @@ TEST(GpuModelEngineContextTest, ContextsSurviveDestroyedModelEngineHandle) {
     GpuTensor secondInput = MakeInputTensor("input", {1, 3, 8, 8}, 150.0f);
     std::vector<GpuTensor> firstOutputs;
     std::vector<GpuTensor> secondOutputs;
-    ASSERT_EQ(ErrorCode::SUCCESS, first->Submit({firstInput}, firstOutputs))
-        << first->GetLastError();
-    ASSERT_EQ(ErrorCode::SUCCESS, second->Submit({secondInput}, secondOutputs))
-        << second->GetLastError();
+    ASSERT_EQ(ErrorCode::SUCCESS, first->Submit({firstInput}, firstOutputs)) << first->GetLastError();
+    ASSERT_EQ(ErrorCode::SUCCESS, second->Submit({secondInput}, secondOutputs)) << second->GetLastError();
     EXPECT_TRUE(first->IsInFlight());
     EXPECT_TRUE(second->IsInFlight());
     ASSERT_EQ(ErrorCode::SUCCESS, first->Wait()) << first->GetLastError();
@@ -1133,8 +1083,8 @@ TEST(GpuModelEngineContextTest, ContextDestroyedWhileInFlightDrainsItsStream) {
     // execution context and engine reference, so an in-flight job must not make
     // destruction hang or let the output buffer be recycled prematurely.
     context.reset();
-    const std::chrono::milliseconds elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
-        std::chrono::steady_clock::now() - start);
+    const std::chrono::milliseconds elapsed =
+        std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start);
     EXPECT_LT(elapsed.count(), 10000);
     EXPECT_EQ(0u, engine.ContextCount());
     EXPECT_TRUE(engine.IsLoaded());
@@ -1181,8 +1131,7 @@ TEST(GpuModelEngineContextTest, RealTensorRtEngineSharedByTwoContexts) {
         ASSERT_FALSE(spec.shape.empty());
         for (std::size_t d = 1; d < spec.shape.size(); ++d) {
             if (spec.shape[d] <= 0) {
-                GTEST_SKIP() << "Engine has non-batch dynamic input dimension for '"
-                             << spec.name << "'";
+                GTEST_SKIP() << "Engine has non-batch dynamic input dimension for '" << spec.name << "'";
             }
         }
         if (spec.shape[0] > 0) {
@@ -1264,10 +1213,8 @@ TEST(GpuModelEngineContextTest, RealTensorRtEngineSharedByTwoContexts) {
 
     std::vector<GpuTensor> outputsA;
     std::vector<GpuTensor> outputsB;
-    ASSERT_EQ(ErrorCode::SUCCESS, contextA->Submit(inputsA, outputsA))
-        << contextA->GetLastError();
-    ASSERT_EQ(ErrorCode::SUCCESS, contextB->Submit(inputsB, outputsB))
-        << contextB->GetLastError();
+    ASSERT_EQ(ErrorCode::SUCCESS, contextA->Submit(inputsA, outputsA)) << contextA->GetLastError();
+    ASSERT_EQ(ErrorCode::SUCCESS, contextB->Submit(inputsB, outputsB)) << contextB->GetLastError();
     EXPECT_TRUE(contextA->IsInFlight());
     EXPECT_TRUE(contextB->IsInFlight());
     ASSERT_EQ(ErrorCode::SUCCESS, contextA->Wait()) << contextA->GetLastError();
@@ -1338,8 +1285,7 @@ TEST(GpuModelEngineContextTest, RealTensorRtStaticBatchRequiresMatchingMaxBatchS
             break;
         }
     }
-    ASSERT_NE(nullptr, loaded.get())
-        << "NF_GPU_TENSORRT_ENGINE did not load with maxBatchSize in 1..16";
+    ASSERT_NE(nullptr, loaded.get()) << "NF_GPU_TENSORRT_ENGINE did not load with maxBatchSize in 1..16";
 
     const std::vector<TensorBindingSpec> inputSpecs = loaded->GetInputSpecs();
     ASSERT_FALSE(inputSpecs.empty());
@@ -1375,4 +1321,4 @@ TEST(GpuModelEngineContextTest, RealTensorRtStaticBatchRequiresMatchingMaxBatchS
 }
 #endif
 
-} // namespace
+}  // namespace

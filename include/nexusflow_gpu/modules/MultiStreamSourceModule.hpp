@@ -189,9 +189,7 @@ public:
 
     /// Dynamically adds a route with a fresh monotonic `routeEpoch >= 1`.
     /// Optionally outputs the assigned epoch via @p outRouteEpoch.
-    RouteOpStatus AddRoute(std::uint32_t routeId,
-                           const StreamRouteConfig& cfg,
-                           std::uint64_t* outRouteEpoch = nullptr);
+    RouteOpStatus AddRoute(std::uint32_t routeId, const StreamRouteConfig& cfg, std::uint64_t* outRouteEpoch = nullptr);
 
     /// Dynamically removes an active route, atomically closing its enqueue gate,
     /// purging unsent frames, and enqueueing `kRouteRemoved`.
@@ -212,9 +210,7 @@ public:
     /// Thread-safe inspection helpers.
     RouteLifecycleState GetRouteState(std::uint32_t routeId) const;
     std::size_t GetActiveRouteCount() const;
-    std::uint64_t PeekNextRouteEpoch() const {
-        return m_nextRouteEpoch.load(std::memory_order_acquire);
-    }
+    std::uint64_t PeekNextRouteEpoch() const { return m_nextRouteEpoch.load(std::memory_order_acquire); }
     std::size_t GetPerRouteStagingCapacity() const { return m_perRouteStagingCapacity; }
     static bool HasNexStreamBackend();
 
@@ -261,17 +257,14 @@ private:
     static bool ValidateRouteConfig(const StreamRouteConfig& cfg);
     void VerifyBlockPolicyOrThrow() const;
     bool AcquireApiCallSlotLocked(ApiCallGuard& guard);
-    std::unique_ptr<IStreamReader> CreateReaderInstance(std::uint32_t routeId,
-                                                        const StreamRouteConfig& cfg);
+    std::unique_ptr<IStreamReader> CreateReaderInstance(std::uint32_t routeId, const StreamRouteConfig& cfg);
     static std::shared_ptr<IStreamReader> GetSlotReader(const std::shared_ptr<RouteSlot>& slot);
-    static bool InstallSlotReaderIfNotStopped(const std::shared_ptr<RouteSlot>& slot,
-                                              std::shared_ptr<IStreamReader> reader);
+    static bool
+    InstallSlotReaderIfNotStopped(const std::shared_ptr<RouteSlot>& slot, std::shared_ptr<IStreamReader> reader);
     static void InterruptSlotReader(const std::shared_ptr<RouteSlot>& slot);
     static void CloseSlotReader(const std::shared_ptr<RouteSlot>& slot);
 
-    RouteOpStatus AddRouteInternal(std::uint32_t routeId,
-                                   const StreamRouteConfig& cfg,
-                                   std::uint64_t* outRouteEpoch);
+    RouteOpStatus AddRouteInternal(std::uint32_t routeId, const StreamRouteConfig& cfg, std::uint64_t* outRouteEpoch);
     RouteOpStatus RemoveRouteInternal(std::uint32_t routeId, int timeoutMs);
 
     void ReaderThreadMain(const std::shared_ptr<RouteSlot>& slot);
@@ -325,7 +318,7 @@ private:
     std::string m_metricAsyncReapedTotal;
 };
 
-} // namespace gpu
-} // namespace nexusflow
+}  // namespace gpu
+}  // namespace nexusflow
 
-#endif // NEXUSFLOW_GPU_MODULES_MULTI_STREAM_SOURCE_MODULE_HPP
+#endif  // NEXUSFLOW_GPU_MODULES_MULTI_STREAM_SOURCE_MODULE_HPP

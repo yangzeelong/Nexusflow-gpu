@@ -1,4 +1,5 @@
 #include <nexusflow_gpu/GpuExtension.hpp>
+
 #include <nexusflow/Logging.hpp>
 
 int main() {

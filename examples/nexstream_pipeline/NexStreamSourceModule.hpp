@@ -3,8 +3,6 @@
 
 #include <nexusflow_gpu/modules/GpuModuleBase.hpp>
 
-#include <nexstream/Nexstream.hpp>
-
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -14,6 +12,8 @@
 #include <mutex>
 #include <string>
 #include <thread>
+
+#include <nexstream/Nexstream.hpp>
 
 namespace nexusflow {
 namespace gpu {
@@ -71,9 +71,7 @@ namespace demo {
 /// work for frames nobody sees.
 class NexStreamSourceModule : public GpuModuleBase {
 public:
-    NexStreamSourceModule(std::string name,
-                          std::string uri,
-                          int defaultDeviceId = 0);
+    NexStreamSourceModule(std::string name, std::string uri, int defaultDeviceId = 0);
     ~NexStreamSourceModule() override;
 
     ErrorCode Configure(const Config& config) override;
@@ -87,12 +85,8 @@ public:
     const std::string& GetUri() const { return m_uri; }
     std::size_t GetMaxInFlightFrames() const { return m_maxInFlightFrames; }
     std::size_t GetInFlightFrames() const;
-    std::uint64_t GetPlaceholderFrameCount() const {
-        return m_placeholderFrames.load(std::memory_order_relaxed);
-    }
-    std::uint64_t GetReconnectSuccessCount() const {
-        return m_reconnectSuccesses.load(std::memory_order_relaxed);
-    }
+    std::uint64_t GetPlaceholderFrameCount() const { return m_placeholderFrames.load(std::memory_order_relaxed); }
+    std::uint64_t GetReconnectSuccessCount() const { return m_reconnectSuccesses.load(std::memory_order_relaxed); }
 
 protected:
     ErrorCode OnGpuInit() override;
@@ -164,8 +158,8 @@ private:
     std::atomic<std::uint64_t> m_reconnectSuccesses{0};
 };
 
-} // namespace demo
-} // namespace gpu
-} // namespace nexusflow
+}  // namespace demo
+}  // namespace gpu
+}  // namespace nexusflow
 
-#endif // NEXUSFLOW_GPU_EXAMPLES_NEXSTREAM_PIPELINE_NEXSTREAM_SOURCE_MODULE_HPP
+#endif  // NEXUSFLOW_GPU_EXAMPLES_NEXSTREAM_PIPELINE_NEXSTREAM_SOURCE_MODULE_HPP
