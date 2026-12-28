@@ -149,7 +149,9 @@ def build_stats(
     frames_out = parse_int(row.get("frames_out"))
     fps = (frames_out * 1000.0 / duration_ms) if duration_ms > 0.0 else 0.0
     actual_engine = benchmark.get("engine") or args.engine
-    actual_format = benchmark.get("format") or args.format
+    # Only the driver's probe result is the actual format; do not promote the
+    # requested --format (often "auto") into the observed value.
+    actual_format = benchmark.get("format") or ""
     stats: Dict[str, Any] = {
         "mode": row.get("mode", args.mode),
         "model": row.get("model", args.model),
@@ -298,6 +300,16 @@ def canonical_engine_path(value: Any) -> str:
     return os.path.normcase(os.path.normpath(str(value)))
 
 
+def compare_config_value(item: Dict[str, Any], key: str) -> Any:
+    value = item.get(key)
+    # Older stats.json files (before requested_format existed) stored the
+    # requested default --format ("auto") in "format". Treat that as unknown
+    # so mixing old and new files does not produce a false mismatch.
+    if key == "format" and not has_value(item, "requested_format") and value == "auto":
+        return None
+    return value
+
+
 def compare_config(entries: List[tuple]) -> bool:
     stats = [item for _, item in entries]
     failed = False
@@ -309,14 +321,15 @@ def compare_config(entries: List[tuple]) -> bool:
             print(f"warning: config '{key}' differs across runs: {', '.join(values)}", file=sys.stderr)
 
     for key in compare_config_keys() + ["format"]:
-        missing = [name for name, item in entries if not has_value(item, key)]
+        values_by_entry = [(name, compare_config_value(item, key)) for name, item in entries]
+        missing = [name for name, value in values_by_entry if value is None or value == ""]
         if missing:
             print(
                 f"warning: skipping config '{key}' (missing in: {', '.join(missing)})",
                 file=sys.stderr,
             )
             continue
-        check_values(key, [str(item.get(key, "")) for item in stats])
+        check_values(key, [str(value) for _, value in values_by_entry])
 
     if all(has_value(item, "engine_sha256") for item in stats):
         check_values("engine_sha256", [str(item["engine_sha256"]) for item in stats])
@@ -396,6 +409,14 @@ def cmd_compare(args: argparse.Namespace) -> int:
         if exit_code != 0:
             failed = True
             print(f"warning: run '{name}' exit_code is {exit_code} (expected 0)", file=sys.stderr)
+        if "process_exit_code" in item:
+            process_exit = parse_int(item.get("process_exit_code"), 1)
+            if process_exit != 0:
+                failed = True
+                print(
+                    f"warning: run '{name}' process_exit_code is {process_exit} (expected 0)",
+                    file=sys.stderr,
+                )
     if compare_config(entries):
         failed = True
     if failed:

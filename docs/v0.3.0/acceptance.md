@@ -31,7 +31,7 @@
 
 - **功能验收：通过（最小闭环口径）**。构建、全量单测、两平台代表格 A/B 均有真实日志、`results.csv`、`metrics.json` 与退出码（Windows 另含 `scripts/pipeline_stats.py` 生成的 `stats.json`；Linux 证据目录只含 `results.csv`/`metrics.json`/日志，未生成 `stats.json`）。
 - **全量性能矩阵：未验证**。本次未跑 1152 格及长稳/RTSP/sanitizer/SDL/golden；单窗口数值不作正式性能矩阵结论。
-- 四臂均真实走 TensorRT/GPU 链路并满足 `frames_out == frames_in > 0`、0 drop / 0 GPU error；`staged` 与 `fused` 架构不等价：staged 为 **6 个模块**（`src → pre → batch → infer → post → sink`；默认 `--threads 0` 时 6 条模块执行线程，其中 pre/batch/infer/post 为 4 个 GPU 处理阶段），`fused` 为 **3 个模块**（`src → GpuModelInferModule → sink`；默认 3 条模块执行线程，GPU 处理全部在 infer 模块的 1 条模块执行线程内串行完成，`numContexts=1`）。
+- 四臂均真实走 TensorRT/GPU 链路并满足 `frames_out == frames_in > 0`、0 drop / 0 GPU error；`staged` 与 `fused` 架构不等价：staged 为 **6 个模块**（`src → pre → batch → infer → post → sink`；默认 `--threads 0` 时 6 条模块执行线程，其中 pre/infer/post 为 **3 个 GPU 处理阶段**，batch 为 CPU 侧组批模块），`fused` 为 **3 个模块**（`src → GpuModelInferModule → sink`；默认 3 条模块执行线程，GPU 处理全部在 infer 模块的 1 条模块执行线程内串行完成，`numContexts=1`）。
 - **资源控制结论补充**：默认多线程下 staged 因多模块线程流水线并行吞吐更高；在**相同模块执行线程预算**（`--threads 1`，全部模块共享 1 条 `ThreadPool` 工作线程）下 fused（≈1915 fps）高于 staged（≈1668 fps），说明 fused 在单线程预算下资源开销更低。v0.3.0 资源控制包括模块执行线程数（共享线程池 `--threads N`）、`numContexts`、`maxBufferedFramesPerCamera`、`Block/DropOldest`、超时/级联积压上限，以及 GPU 完成事件驱动等待（去掉 Windows 1ms sleep 被 tick 放大的性能塌陷与 idle 空转）。
 - Linux 使用 TensorRT 10.7.0.23 + `/root/work/trt_engines/yolov8n_dynamic.engine`（max batch 16），Windows 使用 TensorRT 10.14.1.48 + `third_party/yolov8n_dynamic_b32.engine`；同一 ONNX/GPU 架构/输入输出形状，但不是同一 engine 二进制。
 
@@ -47,7 +47,7 @@
 ## 5. 本次最终收尾变更
 
 - `GpuModelInferModule` 等待改为 CUDA host callback + condition variable 事件驱动，修复 Windows `sleep_until(1ms)` 被系统 tick 放大约 15.6ms 导致的 fused 性能塌陷；修复 `ActivePartialDue`/`NextIdleDeadline` idle 忙等。
-- 交叉评审修复：`StreamCompletionNotifier::Arm()` 增加 stream device guard 并在 `cudaLaunchHostFunc` 失败时记录告警；基准驱动补回 `NF_AB_THREADS` 环境变量采集与失败路径真实耗时；`scripts/pipeline_stats.py compare` 校验 engine/format 并在非 passed/配置不一致时返回非零；清理过期文档/旧工具命令引用与根 CMake 临时测试挂载。
+- 交叉评审修复：`StreamCompletionNotifier::Arm()` 增加 stream device guard 并在 `cudaLaunchHostFunc` 失败时记录告警；基准驱动补回 `NF_AB_THREADS` 环境变量采集与失败路径真实耗时；`scripts/pipeline_stats.py compare` 校验 engine/format/process_exit_code 并在非 passed/配置不一致时返回非零，兼容旧 stats 中把请求 `auto` 写入 `format` 的文件；清理过期文档/旧工具命令引用与根 CMake 临时测试挂载。
 - 第二轮交叉评审修复：`gpu-model-infer-module.md` 的 `pollIntervalMs` 与 Block 等待流程改为 CUDA host callback + `condition_variable` 事件驱动描述；`scripts/pipeline_stats.py run` 读取 `pipeline_benchmark.json` 记录驱动解析的实际 `format`、`engine_sha256`/`engine_size_bytes`/`engine_max_batch_size` 及 `requested_*`，`compare` 按 `engine_sha256`（旧文件回退 canonical engine path）与实际 `format` 比较并对缺失字段告警跳过；新增 `IdleDeadlineAdvancesWhenPartialBatchDueButAllContextsBusy` 回归测试（208 tests）。
 - A/B 臂名统一为 `staged` / `fused`；驱动新增 `--threads N` / `NF_AB_THREADS`。
 - C++ 驱动由 `nexusflow_gpu_ab_benchmark` 改名为 `nexusflow_gpu_pipeline_benchmark`（`tools/benchmarks/pipeline_benchmark.cpp`、`pipeline_benchmark_support.hpp`、`tests/GpuPipelineBenchmarkTest.cpp`），移除 Task7 evidence/nonce/ab_report 契约输出。
