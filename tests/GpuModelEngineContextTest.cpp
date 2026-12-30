@@ -403,7 +403,7 @@ TEST(GpuModelEngineContextTest, MockProfileBoundsRejectInputsWithoutFailingConte
 
     const auto expectRejectedWithoutFailure = [&]() {
         EXPECT_FALSE(context->IsFailed());
-        EXPECT_FALSE(context->IsInFlight());
+        EXPECT_FALSE(context->IsRunning());
         EXPECT_FALSE(context->GetLastError().empty());
         EXPECT_NE(std::string::npos, context->GetLastError().find("profile range"));
         EXPECT_EQ(GpuEventStatus::kReady, context->QueryStatus());
@@ -504,7 +504,7 @@ TEST(GpuModelEngineContextTest, FourContextsSubmitConcurrentlyWithDistinctOutput
             << contexts.back()->GetLastError();
         ASSERT_EQ(1u, outputs.size());
         ASSERT_TRUE(outputs[0].IsValid());
-        EXPECT_TRUE(contexts.back()->IsInFlight());
+        EXPECT_TRUE(contexts.back()->IsRunning());
         EXPECT_FALSE(contexts.back()->IsFailed());
         EXPECT_EQ(outputs[0].readyEvent.get(), contexts.back()->GetCompletionEvent().get());
     }
@@ -512,7 +512,7 @@ TEST(GpuModelEngineContextTest, FourContextsSubmitConcurrentlyWithDistinctOutput
     EXPECT_EQ(contextCount, engine.ContextCount());
     std::set<const void*> outputBuffers;
     for (std::size_t i = 0; i < contextCount; ++i) {
-        EXPECT_TRUE(contexts[i]->IsInFlight());
+        EXPECT_TRUE(contexts[i]->IsRunning());
         ASSERT_EQ(1u, contexts[i]->Outputs().size());
         outputBuffers.insert(contexts[i]->Outputs()[0].buffer.get());
     }
@@ -520,7 +520,7 @@ TEST(GpuModelEngineContextTest, FourContextsSubmitConcurrentlyWithDistinctOutput
 
     for (std::size_t i = 0; i < contextCount; ++i) {
         ASSERT_EQ(ErrorCode::SUCCESS, contexts[i]->Wait()) << "context " << i << ": " << contexts[i]->GetLastError();
-        EXPECT_FALSE(contexts[i]->IsInFlight());
+        EXPECT_FALSE(contexts[i]->IsRunning());
         EXPECT_FALSE(contexts[i]->IsFailed());
         EXPECT_EQ(GpuEventStatus::kReady, contexts[i]->QueryStatus());
         EXPECT_TRUE(ExpectMockOutput(*contexts[i], 1, PatternValues(kDefaultInputElements, bases[i])));
@@ -533,7 +533,7 @@ TEST(GpuModelEngineContextTest, FourContextsSubmitConcurrentlyWithDistinctOutput
     EXPECT_EQ(contextCount, completedOutputBuffers.size());
 }
 
-TEST(GpuModelEngineContextTest, BatchBoundsAndBusySubmitPreserveInFlightJob) {
+TEST(GpuModelEngineContextTest, BatchBoundsAndBusySubmitPreserveRunningJob) {
     ModelEngine engine;
     ASSERT_EQ(ErrorCode::SUCCESS, engine.LoadModel(MakeMockConfig(4, "batch-v1")));
     std::unique_ptr<InferContext> context = engine.CreateContext();
@@ -563,7 +563,7 @@ TEST(GpuModelEngineContextTest, BatchBoundsAndBusySubmitPreserveInFlightJob) {
     const std::shared_ptr<GpuBuffer> sentinelBuffer = rejectedOutputs[0].buffer;
     EXPECT_EQ(ErrorCode::FAILURE, context->InferAsync({inputB0}, rejectedOutputs));
     EXPECT_FALSE(context->IsFailed());
-    EXPECT_FALSE(context->IsInFlight());
+    EXPECT_FALSE(context->IsRunning());
     EXPECT_EQ(GpuEventStatus::kReady, context->QueryStatus());
     EXPECT_FALSE(context->GetLastError().empty());
     ASSERT_EQ(1u, rejectedOutputs.size());
@@ -577,7 +577,7 @@ TEST(GpuModelEngineContextTest, BatchBoundsAndBusySubmitPreserveInFlightJob) {
     ASSERT_TRUE(inputB5.IsValid());
     EXPECT_EQ(ErrorCode::FAILURE, context->InferAsync({inputB5}, rejectedOutputs));
     EXPECT_FALSE(context->IsFailed());
-    EXPECT_FALSE(context->IsInFlight());
+    EXPECT_FALSE(context->IsRunning());
     EXPECT_FALSE(context->GetLastError().empty());
     ASSERT_EQ(1u, rejectedOutputs.size());
     EXPECT_EQ("sentinel", rejectedOutputs[0].name);
@@ -590,11 +590,11 @@ TEST(GpuModelEngineContextTest, BatchBoundsAndBusySubmitPreserveInFlightJob) {
     ASSERT_NE(nullptr, completionEvent.get());
     completionEvent->SetTestStatusOverride(true, GpuEventStatus::kPending);
 
-    GpuTensor inFlightInputB2 = MakeInputTensor("input", {2, 3, 8, 8}, 30.0f);
-    ASSERT_EQ(ErrorCode::SUCCESS, context->InferAsync({inFlightInputB2}, outputs)) << context->GetLastError();
-    ASSERT_TRUE(context->IsInFlight());
-    const std::shared_ptr<GpuBuffer> inFlightOutputBuffer = context->Outputs()[0].buffer;
-    const GpuEvent* inFlightEvent = context->GetCompletionEvent().get();
+    GpuTensor runningInputB2 = MakeInputTensor("input", {2, 3, 8, 8}, 30.0f);
+    ASSERT_EQ(ErrorCode::SUCCESS, context->InferAsync({runningInputB2}, outputs)) << context->GetLastError();
+    ASSERT_TRUE(context->IsRunning());
+    const std::shared_ptr<GpuBuffer> runningOutputBuffer = context->Outputs()[0].buffer;
+    const GpuEvent* runningEvent = context->GetCompletionEvent().get();
 
     // A second Submit while busy is rejected without replacing outputs or event.
     GpuTensor busyProbeInput = MakeInputTensor("input", {1, 3, 8, 8}, 35.0f);
@@ -602,19 +602,19 @@ TEST(GpuModelEngineContextTest, BatchBoundsAndBusySubmitPreserveInFlightJob) {
     rejectedOutputs.push_back(MakeSentinelTensor());
     EXPECT_EQ(ErrorCode::FAILURE, context->InferAsync({busyProbeInput}, rejectedOutputs));
     EXPECT_FALSE(context->IsFailed());
-    EXPECT_TRUE(context->IsInFlight());
+    EXPECT_TRUE(context->IsRunning());
     EXPECT_EQ(GpuEventStatus::kPending, context->QueryStatus());
-    EXPECT_TRUE(context->IsInFlight());
+    EXPECT_TRUE(context->IsRunning());
     EXPECT_FALSE(context->GetLastError().empty());
     ASSERT_EQ(1u, rejectedOutputs.size());
     EXPECT_EQ("sentinel", rejectedOutputs[0].name);
     ASSERT_EQ(1u, context->Outputs().size());
-    EXPECT_EQ(inFlightOutputBuffer.get(), context->Outputs()[0].buffer.get());
-    EXPECT_EQ(inFlightEvent, context->GetCompletionEvent().get());
+    EXPECT_EQ(runningOutputBuffer.get(), context->Outputs()[0].buffer.get());
+    EXPECT_EQ(runningEvent, context->GetCompletionEvent().get());
 
     completionEvent->SetTestStatusOverride(false);
     ASSERT_EQ(ErrorCode::SUCCESS, context->Wait()) << context->GetLastError();
-    EXPECT_FALSE(context->IsInFlight());
+    EXPECT_FALSE(context->IsRunning());
     EXPECT_FALSE(context->IsFailed());
     ASSERT_TRUE(ExpectMockOutput(*context, 2, PatternValues(2u * kDefaultInputElements, 30.0f)));
 
@@ -645,7 +645,7 @@ TEST(GpuModelEngineContextTest, ParameterErrorsLeaveCompletedOutputsUsable) {
 
     const auto expectRejectedWithoutFailure = [&]() {
         EXPECT_FALSE(context->IsFailed());
-        EXPECT_FALSE(context->IsInFlight());
+        EXPECT_FALSE(context->IsRunning());
         EXPECT_FALSE(context->GetLastError().empty());
         EXPECT_EQ(GpuEventStatus::kReady, context->QueryStatus());
         ASSERT_EQ(1u, rejectedOutputs.size());
@@ -715,7 +715,7 @@ TEST(GpuModelEngineContextTest, ParameterErrorsLeaveCompletedOutputsUsable) {
     const std::shared_ptr<GpuBuffer> shapeSentinelBuffer = shapeRejectedOutputs[0].buffer;
     EXPECT_EQ(ErrorCode::FAILURE, shapeContext->InferAsync({batch2Input}, shapeRejectedOutputs));
     EXPECT_FALSE(shapeContext->IsFailed());
-    EXPECT_FALSE(shapeContext->IsInFlight());
+    EXPECT_FALSE(shapeContext->IsRunning());
     EXPECT_FALSE(shapeContext->GetLastError().empty());
     ASSERT_EQ(1u, shapeRejectedOutputs.size());
     EXPECT_EQ("sentinel", shapeRejectedOutputs[0].name);
@@ -743,7 +743,7 @@ TEST(GpuModelEngineContextTest, StaticOutputBatchMismatchIsParameterError) {
     const std::shared_ptr<GpuBuffer> sentinelBuffer = rejectedOutputs[0].buffer;
     EXPECT_EQ(ErrorCode::FAILURE, context->InferAsync({wrongBatchInput}, rejectedOutputs));
     EXPECT_FALSE(context->IsFailed());
-    EXPECT_FALSE(context->IsInFlight());
+    EXPECT_FALSE(context->IsRunning());
     EXPECT_EQ(GpuEventStatus::kReady, context->QueryStatus());
     EXPECT_NE(std::string::npos, context->GetLastError().find("static batch"));
     ASSERT_EQ(1u, rejectedOutputs.size());
@@ -765,7 +765,7 @@ TEST(GpuModelEngineContextTest, StaticOutputBatchMismatchIsParameterError) {
     const std::shared_ptr<GpuBuffer> laterSentinelBuffer = laterRejectedOutputs[0].buffer;
     EXPECT_EQ(ErrorCode::FAILURE, context->InferAsync({wrongBatchInput}, laterRejectedOutputs));
     EXPECT_FALSE(context->IsFailed());
-    EXPECT_FALSE(context->IsInFlight());
+    EXPECT_FALSE(context->IsRunning());
     EXPECT_EQ(GpuEventStatus::kReady, context->QueryStatus());
     EXPECT_NE(std::string::npos, context->GetLastError().find("static batch"));
     ASSERT_EQ(1u, laterRejectedOutputs.size());
@@ -800,9 +800,9 @@ TEST(GpuModelEngineContextTest, CompletionEventErrorsAreIsolatedPerContext) {
     ASSERT_EQ(ErrorCode::SUCCESS, statusContext->InferAsync({statusInput}, statusOutputs));
     ASSERT_EQ(ErrorCode::SUCCESS, waitContext->InferAsync({waitInput}, waitOutputs));
     ASSERT_EQ(ErrorCode::SUCCESS, healthyContext->InferAsync({healthyInput}, healthyOutputs));
-    ASSERT_TRUE(statusContext->IsInFlight());
-    ASSERT_TRUE(waitContext->IsInFlight());
-    ASSERT_TRUE(healthyContext->IsInFlight());
+    ASSERT_TRUE(statusContext->IsRunning());
+    ASSERT_TRUE(waitContext->IsRunning());
+    ASSERT_TRUE(healthyContext->IsRunning());
 
     std::shared_ptr<GpuEvent> statusEvent = statusContext->GetCompletionEvent();
     std::shared_ptr<GpuEvent> waitEvent = waitContext->GetCompletionEvent();
@@ -822,7 +822,7 @@ TEST(GpuModelEngineContextTest, CompletionEventErrorsAreIsolatedPerContext) {
     // Status() discovers the event error and marks only that context failed.
     EXPECT_EQ(GpuEventStatus::kError, statusContext->QueryStatus());
     EXPECT_TRUE(statusContext->IsFailed());
-    EXPECT_FALSE(statusContext->IsInFlight());
+    EXPECT_FALSE(statusContext->IsRunning());
     EXPECT_FALSE(statusContext->GetLastError().empty());
     EXPECT_EQ(GpuEventStatus::kError, statusContext->QueryStatus());
     EXPECT_TRUE(statusContext->IsFailed());
@@ -832,7 +832,7 @@ TEST(GpuModelEngineContextTest, CompletionEventErrorsAreIsolatedPerContext) {
     // must not have affected the healthy context.
     EXPECT_EQ(ErrorCode::FAILURE, waitContext->Wait());
     EXPECT_TRUE(waitContext->IsFailed());
-    EXPECT_FALSE(waitContext->IsInFlight());
+    EXPECT_FALSE(waitContext->IsRunning());
     EXPECT_FALSE(waitContext->GetLastError().empty());
     const std::string waitError = waitContext->GetLastError();
     EXPECT_FALSE(healthyContext->IsFailed());
@@ -846,7 +846,7 @@ TEST(GpuModelEngineContextTest, CompletionEventErrorsAreIsolatedPerContext) {
         const std::shared_ptr<GpuBuffer> sentinelBuffer = rejectedOutputs[0].buffer;
         EXPECT_EQ(ErrorCode::FAILURE, failedContext.InferAsync({input}, rejectedOutputs));
         EXPECT_TRUE(failedContext.IsFailed());
-        EXPECT_FALSE(failedContext.IsInFlight());
+        EXPECT_FALSE(failedContext.IsRunning());
         EXPECT_EQ(expectedError, failedContext.GetLastError());
         ASSERT_EQ(1u, rejectedOutputs.size());
         EXPECT_EQ("sentinel", rejectedOutputs[0].name);
@@ -907,7 +907,7 @@ TEST(GpuModelEngineContextTest, InputReadyEventsAreAwaitedByContext) {
     const std::shared_ptr<GpuBuffer> sentinelBuffer = rejectedOutputs[0].buffer;
     EXPECT_EQ(ErrorCode::FAILURE, failingContext->InferAsync({failingInput}, rejectedOutputs));
     EXPECT_TRUE(failingContext->IsFailed());
-    EXPECT_FALSE(failingContext->IsInFlight());
+    EXPECT_FALSE(failingContext->IsRunning());
     EXPECT_FALSE(failingContext->GetLastError().empty());
     ASSERT_EQ(1u, rejectedOutputs.size());
     EXPECT_EQ("sentinel", rejectedOutputs[0].name);
@@ -1055,8 +1055,8 @@ TEST(GpuModelEngineContextTest, ContextsSurviveDestroyedModelEngineHandle) {
     std::vector<GpuTensor> secondOutputs;
     ASSERT_EQ(ErrorCode::SUCCESS, first->InferAsync({firstInput}, firstOutputs)) << first->GetLastError();
     ASSERT_EQ(ErrorCode::SUCCESS, second->InferAsync({secondInput}, secondOutputs)) << second->GetLastError();
-    EXPECT_TRUE(first->IsInFlight());
-    EXPECT_TRUE(second->IsInFlight());
+    EXPECT_TRUE(first->IsRunning());
+    EXPECT_TRUE(second->IsRunning());
     ASSERT_EQ(ErrorCode::SUCCESS, first->Wait()) << first->GetLastError();
     ASSERT_EQ(ErrorCode::SUCCESS, second->Wait()) << second->GetLastError();
     ASSERT_TRUE(ExpectMockOutput(*first, 1, PatternValues(kDefaultInputElements, 140.0f)));
@@ -1065,9 +1065,9 @@ TEST(GpuModelEngineContextTest, ContextsSurviveDestroyedModelEngineHandle) {
     EXPECT_FALSE(second->IsFailed());
 }
 
-TEST(GpuModelEngineContextTest, ContextDestroyedWhileInFlightDrainsItsStream) {
+TEST(GpuModelEngineContextTest, ContextDestroyedWhileRunningDrainsItsStream) {
     ModelEngine engine;
-    ASSERT_EQ(ErrorCode::SUCCESS, engine.LoadModel(MakeMockConfig(2, "inflight-v1")));
+    ASSERT_EQ(ErrorCode::SUCCESS, engine.LoadModel(MakeMockConfig(2, "running-v1")));
     std::unique_ptr<InferContext> context = engine.CreateContext();
     ASSERT_NE(nullptr, context.get());
     EXPECT_EQ(1u, engine.ContextCount());
@@ -1075,7 +1075,7 @@ TEST(GpuModelEngineContextTest, ContextDestroyedWhileInFlightDrainsItsStream) {
     GpuTensor input = MakeInputTensor("input", {1, 3, 8, 8}, 160.0f);
     std::vector<GpuTensor> outputs;
     ASSERT_EQ(ErrorCode::SUCCESS, context->InferAsync({input}, outputs)) << context->GetLastError();
-    ASSERT_TRUE(context->IsInFlight());
+    ASSERT_TRUE(context->IsRunning());
     // Keep a handle to the in-flight output and make the job deterministically pending.
     GpuTensor savedOutput = context->Outputs()[0];
     ASSERT_TRUE(savedOutput.IsValid());
@@ -1220,12 +1220,12 @@ TEST(GpuModelEngineContextTest, RealTensorRtEngineSharedByTwoContexts) {
     std::vector<GpuTensor> outputsB;
     ASSERT_EQ(ErrorCode::SUCCESS, contextA->InferAsync(inputsA, outputsA)) << contextA->GetLastError();
     ASSERT_EQ(ErrorCode::SUCCESS, contextB->InferAsync(inputsB, outputsB)) << contextB->GetLastError();
-    EXPECT_TRUE(contextA->IsInFlight());
-    EXPECT_TRUE(contextB->IsInFlight());
+    EXPECT_TRUE(contextA->IsRunning());
+    EXPECT_TRUE(contextB->IsRunning());
     ASSERT_EQ(ErrorCode::SUCCESS, contextA->Wait()) << contextA->GetLastError();
     ASSERT_EQ(ErrorCode::SUCCESS, contextB->Wait()) << contextB->GetLastError();
-    EXPECT_FALSE(contextA->IsInFlight());
-    EXPECT_FALSE(contextB->IsInFlight());
+    EXPECT_FALSE(contextA->IsRunning());
+    EXPECT_FALSE(contextB->IsRunning());
     EXPECT_FALSE(contextA->IsFailed());
     EXPECT_FALSE(contextB->IsFailed());
     EXPECT_EQ(GpuEventStatus::kReady, contextA->QueryStatus());
@@ -1462,7 +1462,7 @@ TEST(GpuModelEngineContextTest, NewFacadeLoadModelInferAsyncQueryStatusWait) {
     std::unique_ptr<InferContext> context = engine.CreateContext();
     ASSERT_NE(nullptr, context.get());
     EXPECT_EQ(GpuEventStatus::kReady, context->QueryStatus());
-    EXPECT_FALSE(context->IsInFlight());
+    EXPECT_FALSE(context->IsRunning());
     EXPECT_FALSE(context->IsFailed());
 
     GpuTensor input = MakeInputTensor("input", {2, 3, 8, 8}, 12.0f);
@@ -1471,7 +1471,7 @@ TEST(GpuModelEngineContextTest, NewFacadeLoadModelInferAsyncQueryStatusWait) {
     ASSERT_EQ(1u, outputs.size());
     ASSERT_EQ(ErrorCode::SUCCESS, context->Wait()) << context->GetLastError();
     EXPECT_EQ(GpuEventStatus::kReady, context->QueryStatus());
-    EXPECT_FALSE(context->IsInFlight());
+    EXPECT_FALSE(context->IsRunning());
     EXPECT_FALSE(context->IsFailed());
     ASSERT_TRUE(ExpectMockOutput(*context, 2, PatternValues(2u * kDefaultInputElements, 12.0f)));
 }
@@ -1554,7 +1554,7 @@ TEST(GpuModelEngineContextTest, InferStatusSeparatesInvalidInputFromExecutionErr
     const std::shared_ptr<GpuBuffer> sentinelBuffer = rejectedOutputs[0].buffer;
     EXPECT_EQ(ErrorCode::FAILURE, ctx->InferAsync({input}, rejectedOutputs));
     EXPECT_FALSE(ctx->IsFailed());
-    EXPECT_FALSE(ctx->IsInFlight());
+    EXPECT_FALSE(ctx->IsRunning());
     EXPECT_EQ(GpuEventStatus::kReady, ctx->QueryStatus());
     EXPECT_NE(std::string::npos, ctx->GetLastError().find("custom backend rejected invalid input"));
     ASSERT_EQ(1u, rejectedOutputs.size());
@@ -1574,7 +1574,7 @@ TEST(GpuModelEngineContextTest, InferStatusSeparatesInvalidInputFromExecutionErr
     control->nextStatus.store(static_cast<int>(InferStatus::kExecutionError), std::memory_order_release);
     EXPECT_EQ(ErrorCode::FAILURE, ctx->InferAsync({input}, rejectedOutputs));
     EXPECT_TRUE(ctx->IsFailed());
-    EXPECT_FALSE(ctx->IsInFlight());
+    EXPECT_FALSE(ctx->IsRunning());
     EXPECT_EQ(GpuEventStatus::kError, ctx->QueryStatus());
     EXPECT_NE(std::string::npos, ctx->GetLastError().find("simulated device execution error"));
     ASSERT_EQ(1u, rejectedOutputs.size());

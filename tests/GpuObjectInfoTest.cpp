@@ -78,12 +78,12 @@ TEST(GpuObjectInfoTest, GeometryTypesDefaultsAndCoordTransformMapping) {
     EXPECT_FLOAT_EQ(0.0f, kp.y);
     EXPECT_FLOAT_EQ(0.0f, kp.score);
 
-    RoiRect roi;
-    EXPECT_EQ(0u, roi.frameIndex);
-    EXPECT_EQ(0, roi.x);
-    EXPECT_EQ(0, roi.y);
-    EXPECT_EQ(0, roi.width);
-    EXPECT_EQ(0, roi.height);
+    CropRect crop;
+    EXPECT_EQ(0u, crop.frameIndex);
+    EXPECT_EQ(0, crop.x);
+    EXPECT_EQ(0, crop.y);
+    EXPECT_EQ(0, crop.width);
+    EXPECT_EQ(0, crop.height);
 
     CoordTransform transform;
     EXPECT_EQ(0, transform.srcWidth);

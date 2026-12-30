@@ -391,10 +391,10 @@ TEST(GpuInferReloadTest, WorkerTerminalErrorWakesWaitingReloadCallerWithoutDeadl
     ASSERT_EQ(ErrorCode::SUCCESS, module->DeInit());
 }
 
-TEST(GpuInferReloadTest, RoiModeLiveReloadFinishesBoundChunksOnRetiringAndRoutesNewBatchesToActive) {
+TEST(GpuInferReloadTest, CropModeLiveReloadFinishesBoundChunksOnRetiringAndRoutesNewBatchesToActive) {
     Config cfg = MakeBaseConfig(1, 1500);
     cfg.Add("cropFromObjects", true);
-    cfg.Add("maxPendingRoiBatches", 4);
+    cfg.Add("maxPendingCropBatches", 4);
 
     auto src = std::make_shared<ReloadSource>("src");
     auto module = std::make_shared<GpuInferModule>("roiReload");
@@ -414,7 +414,7 @@ TEST(GpuInferReloadTest, RoiModeLiveReloadFinishesBoundChunksOnRetiringAndRoutes
 
     // Push an ROI batch with 2 objects while maxBatchSize=1: chunk 0 is in-flight on old runtime
     // and chunk 1 stays bound by runtimeId to the old runtime.
-    auto makeRoiBatch = [](std::uint32_t routeId, std::uint64_t frameIndex, std::size_t numObjects) {
+    auto makeCropBatch = [](std::uint32_t routeId, std::uint64_t frameIndex, std::size_t numObjects) {
         GpuFrame frame = MakeFrame(routeId, frameIndex);
         FrameResult fr;
         fr.routeId = routeId;
@@ -434,7 +434,7 @@ TEST(GpuInferReloadTest, RoiModeLiveReloadFinishesBoundChunksOnRetiringAndRoutes
         return batch;
     };
 
-    ASSERT_EQ(PushResult::kOk, pipeline->Push("src", MakeMessage(makeRoiBatch(0, 10, 2))));
+    ASSERT_EQ(PushResult::kOk, pipeline->Push("src", MakeMessage(makeCropBatch(0, 10, 2))));
     std::this_thread::sleep_for(std::chrono::milliseconds(40));
 
     // Reload to v-new while retiring runtime holds chunk 0 in-flight + chunk 1 unsubmitted.
@@ -445,7 +445,7 @@ TEST(GpuInferReloadTest, RoiModeLiveReloadFinishesBoundChunksOnRetiringAndRoutes
     EXPECT_EQ(1u, GpuInferTestProbe::GetRuntimeCounts(*module).retiringRuntimes);
 
     // Push a second ROI batch after switch -> bound to new runtime ("v-new").
-    ASSERT_EQ(PushResult::kOk, pipeline->Push("src", MakeMessage(makeRoiBatch(1, 20, 1))));
+    ASSERT_EQ(PushResult::kOk, pipeline->Push("src", MakeMessage(makeCropBatch(1, 20, 1))));
     std::this_thread::sleep_for(std::chrono::milliseconds(40));
 
     // Release old runtime -> retiring chunks finish ("v-old"), then FIFO emits batch 1 (v-old)

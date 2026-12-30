@@ -4,13 +4,13 @@
 namespace nexusflow {
 namespace gpu {
 
-/// Geometry metadata emitted for every frame and ROI processed by preprocessing.
+/// Geometry metadata emitted for every frame and crop processed by preprocessing.
 ///
 /// scaleX/scaleY convert a destination-space coordinate back to source-space:
 ///   srcX = offsetX + dstX * scaleX, srcY = offsetY + dstY * scaleY
 /// For a full-frame resize this is the inverse resize ratio
 /// (srcWidth / targetWidth, srcHeight / targetHeight) with zero offsets. For a
-/// ROI, srcWidth/srcHeight describe the complete source frame while
+/// crop, srcWidth/srcHeight describe the complete source frame while
 /// scaleX/scaleY describe the crop-to-target ratio and the offsets are the
 /// crop's top-left corner in source pixels. The mapping helpers perform pure
 /// linear mapping and do not clamp to the source image. Apply the result-space

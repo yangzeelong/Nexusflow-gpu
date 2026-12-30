@@ -1,4 +1,4 @@
-#include "pipeline/infer/RoiBatchAggregator.hpp"
+#include "pipeline/infer/CropBatchAggregator.hpp"
 
 #include <nexusflow/Logging.hpp>
 
@@ -86,15 +86,15 @@ FrameStamp ResolveResultStamp(const FrameResult& result) {
 
 }  // namespace
 
-void RoiBatchAggregator::Configure(const std::vector<int>& filterClassIds,
-                                   const std::string& filterModelName,
-                                   const std::string& moduleName) {
+void CropBatchAggregator::Configure(const std::vector<int>& filterClassIds,
+                                    const std::string& filterModelName,
+                                    const std::string& moduleName) {
     m_filterClassIds = filterClassIds;
     m_filterModelName = filterModelName;
     m_moduleName = moduleName;
 }
 
-bool RoiBatchAggregator::ReconstructFrameFromRef(const FrameResult& result, GpuFrame& outFrame, std::string* error) {
+bool CropBatchAggregator::ReconstructFrameFromRef(const FrameResult& result, GpuFrame& outFrame, std::string* error) {
     if (!result.frameRef) {
         SetError(error, "FrameResult has null FrameRef");
         return false;
@@ -126,7 +126,7 @@ bool RoiBatchAggregator::ReconstructFrameFromRef(const FrameResult& result, GpuF
     return true;
 }
 
-bool RoiBatchAggregator::ClipBoxToRoi(const BoundingBox& box, int frameWidth, int frameHeight, RoiRect& outRoi) {
+bool CropBatchAggregator::ClipBoxToCrop(const BoundingBox& box, int frameWidth, int frameHeight, CropRect& outCrop) {
     if (frameWidth <= 0 || frameHeight <= 0) {
         return false;
     }
@@ -152,14 +152,14 @@ bool RoiBatchAggregator::ClipBoxToRoi(const BoundingBox& box, int frameWidth, in
         return false;
     }
 
-    outRoi.x = left;
-    outRoi.y = top;
-    outRoi.width = right - left;
-    outRoi.height = bottom - top;
+    outCrop.x = left;
+    outCrop.y = top;
+    outCrop.width = right - left;
+    outCrop.height = bottom - top;
     return true;
 }
 
-bool RoiBatchAggregator::MatchesFilter(const ObjectInfo& obj) const {
+bool CropBatchAggregator::MatchesFilter(const ObjectInfo& obj) const {
     if (!m_filterClassIds.empty()) {
         if (std::find(m_filterClassIds.begin(), m_filterClassIds.end(), obj.classId) == m_filterClassIds.end()) {
             return false;
@@ -171,12 +171,12 @@ bool RoiBatchAggregator::MatchesFilter(const ObjectInfo& obj) const {
     return true;
 }
 
-void RoiBatchAggregator::ExtractRoisForBatch(PendingRoiBatch& batch,
-                                             const std::string& moduleName,
-                                             std::size_t& outExtracted,
-                                             std::size_t& outSkippedInvalid) const {
-    batch.rois.clear();
-    batch.nextRoiIndex = 0;
+void CropBatchAggregator::ExtractCropsForBatch(PendingCropBatch& batch,
+                                               const std::string& moduleName,
+                                               std::size_t& outExtracted,
+                                               std::size_t& outSkippedInvalid) const {
+    batch.crops.clear();
+    batch.nextCropIndex = 0;
 
     for (std::size_t f = 0; f < batch.frames.size(); ++f) {
         const FrameResult& frameResult = batch.frames[f];
@@ -186,12 +186,12 @@ void RoiBatchAggregator::ExtractRoisForBatch(PendingRoiBatch& batch,
             if (!MatchesFilter(obj)) {
                 continue;
             }
-            RoiRect roi;
-            roi.frameIndex = f;
-            if (!ClipBoxToRoi(obj.box, sourceFrame.width, sourceFrame.height, roi)) {
+            CropRect crop;
+            crop.frameIndex = f;
+            if (!ClipBoxToCrop(obj.box, sourceFrame.width, sourceFrame.height, crop)) {
                 ++outSkippedInvalid;
                 LOG_WARN(
-                    "GpuInferModule[{}]: skipped invalid ROI box on frameIndex={} objectIndex={} "
+                    "GpuInferModule[{}]: skipped invalid crop box on frameIndex={} objectIndex={} "
                     "box=({},{},{},{})",
                     moduleName,
                     frameResult.stamp.key.frameIndex,
@@ -202,27 +202,27 @@ void RoiBatchAggregator::ExtractRoisForBatch(PendingRoiBatch& batch,
                     obj.box.y2);
                 continue;
             }
-            RoiEntry entry;
+            CropEntry entry;
             entry.target.frameIndex = f;
             entry.target.objectIndex = objIdx;
-            entry.rect = roi;
-            batch.rois.push_back(entry);
+            entry.rect = crop;
+            batch.crops.push_back(entry);
             ++outExtracted;
         }
     }
 }
 
-RoiStageStats RoiBatchAggregator::StageBatch(const FrameResultBatch& input,
-                                             std::uint64_t bindRuntimeId,
-                                             RouteEpochTracker& routeTracker,
-                                             const std::string& moduleName) {
+CropStageStats CropBatchAggregator::StageBatch(const FrameResultBatch& input,
+                                               std::uint64_t bindRuntimeId,
+                                               RouteEpochTracker& routeTracker,
+                                               const std::string& moduleName) {
     const std::string& logModuleName = moduleName.empty() ? m_moduleName : moduleName;
-    RoiStageStats stats;
+    CropStageStats stats;
     if (input.empty()) {
         return stats;
     }
 
-    PendingRoiBatch batch;
+    PendingCropBatch batch;
     batch.batchId = m_nextBatchId++;
     batch.boundRuntimeId = bindRuntimeId;
     batch.frames.reserve(input.size());
@@ -275,15 +275,15 @@ RoiStageStats RoiBatchAggregator::StageBatch(const FrameResultBatch& input,
         return stats;
     }
 
-    ExtractRoisForBatch(batch, logModuleName, stats.roisExtracted, stats.roisSkippedInvalid);
+    ExtractCropsForBatch(batch, logModuleName, stats.cropsExtracted, stats.cropsSkippedInvalid);
 
-    if (batch.rois.empty()) {
-        // 0-ROI fast path: mark immediately complete without touching GPU,
+    if (batch.crops.empty()) {
+        // 0-crop fast path: mark immediately complete without touching GPU,
         // memory pool, or any InferRunner, and detach from runtime binding.
         batch.ready = true;
         batch.boundRuntimeId = 0;
         batch.sourceFrames.clear();
-        stats.zeroRoiFastPass = true;
+        stats.zeroCropFastPass = true;
     }
 
     m_batches.push_back(std::move(batch));
@@ -291,13 +291,13 @@ RoiStageStats RoiBatchAggregator::StageBatch(const FrameResultBatch& input,
     return stats;
 }
 
-bool RoiBatchAggregator::TakeNextChunk(std::uint64_t runtimeId, std::size_t maxBatchSize, RoiChunkWork& outChunk) {
+bool CropBatchAggregator::TakeNextChunk(std::uint64_t runtimeId, std::size_t maxBatchSize, CropChunkWork& outChunk) {
     if (runtimeId == 0 || maxBatchSize == 0) {
         return false;
     }
     for (std::size_t bi = 0; bi < m_batches.size(); ++bi) {
-        PendingRoiBatch& batch = m_batches[bi];
-        if (batch.ready || batch.nextRoiIndex >= batch.rois.size()) {
+        PendingCropBatch& batch = m_batches[bi];
+        if (batch.ready || batch.nextCropIndex >= batch.crops.size()) {
             continue;
         }
         if (batch.boundRuntimeId == 0) {
@@ -307,65 +307,65 @@ bool RoiBatchAggregator::TakeNextChunk(std::uint64_t runtimeId, std::size_t maxB
             continue;
         }
 
-        const std::size_t remaining = batch.rois.size() - batch.nextRoiIndex;
+        const std::size_t remaining = batch.crops.size() - batch.nextCropIndex;
         const std::size_t count = std::min(remaining, maxBatchSize);
         if (count == 0) {
             continue;
         }
 
-        outChunk = RoiChunkWork();
-        outChunk.roiBatchId = batch.batchId;
+        outChunk = CropChunkWork();
+        outChunk.cropBatchId = batch.batchId;
         outChunk.runtimeId = runtimeId;
         outChunk.chunkIndex = batch.submittedSlices;
         outChunk.sourceFrames = batch.sourceFrames;
-        outChunk.rois.reserve(count);
+        outChunk.crops.reserve(count);
         outChunk.targets.reserve(count);
         for (std::size_t k = 0; k < count; ++k) {
-            const RoiEntry& entry = batch.rois[batch.nextRoiIndex + k];
-            outChunk.rois.push_back(entry.rect);
+            const CropEntry& entry = batch.crops[batch.nextCropIndex + k];
+            outChunk.crops.push_back(entry.rect);
             outChunk.targets.push_back(entry.target);
         }
 
-        batch.nextRoiIndex += count;
+        batch.nextCropIndex += count;
         ++batch.submittedSlices;
-        ++batch.inFlightSlices;
+        ++batch.runningSlices;
         return true;
     }
     return false;
 }
 
-void RoiBatchAggregator::OnChunkCompleted(std::uint64_t roiBatchId,
-                                          std::size_t chunkIndex,
-                                          const std::vector<RoiTargetRef>& targets,
-                                          const PostprocessBatchResult& decoded) {
+void CropBatchAggregator::OnChunkCompleted(std::uint64_t cropBatchId,
+                                           std::size_t chunkIndex,
+                                           const std::vector<CropTargetRef>& targets,
+                                           const PostprocessBatchResult& decoded) {
     (void)chunkIndex;
-    PendingRoiBatch* batch = nullptr;
+    PendingCropBatch* batch = nullptr;
     for (std::size_t i = 0; i < m_batches.size(); ++i) {
-        if (m_batches[i].batchId == roiBatchId) {
+        if (m_batches[i].batchId == cropBatchId) {
             batch = &m_batches[i];
             break;
         }
     }
     if (batch == nullptr) {
-        throw std::runtime_error("RoiBatchAggregator: completion references unknown roiBatchId " +
-                                 std::to_string(roiBatchId));
+        throw std::runtime_error("CropBatchAggregator: completion references unknown cropBatchId " +
+                                 std::to_string(cropBatchId));
     }
-    if (batch->inFlightSlices == 0) {
-        throw std::runtime_error("RoiBatchAggregator: completion has zero in-flight slices for roiBatchId " +
-                                 std::to_string(roiBatchId));
+    if (batch->runningSlices == 0) {
+        throw std::runtime_error("CropBatchAggregator: completion has zero running slices for cropBatchId " +
+                                 std::to_string(cropBatchId));
     }
     if (targets.size() != decoded.size()) {
-        throw std::runtime_error("RoiBatchAggregator: decoded sample count does not match ROI target count");
+        throw std::runtime_error("CropBatchAggregator: decoded sample count does not match crop target count");
     }
 
     for (std::size_t k = 0; k < targets.size(); ++k) {
-        const RoiTargetRef& ref = targets[k];
+        const CropTargetRef& ref = targets[k];
         if (ref.frameIndex >= batch->frames.size()) {
-            throw std::runtime_error("RoiBatchAggregator: ROI target frameIndex out of range");
+            throw std::runtime_error("CropBatchAggregator: crop target frameIndex out of range");
         }
         FrameResult& frame = batch->frames[ref.frameIndex];
         if (ref.objectIndex >= frame.objects.size()) {
-            throw std::runtime_error("RoiBatchAggregator: ROI target objectIndex out of range");
+            throw std::runtime_error("CropBatchAggregator: crop target objectIndex out of range");
         }
 
         const PostprocessSample& sample = decoded[k];
@@ -391,18 +391,18 @@ void RoiBatchAggregator::OnChunkCompleted(std::uint64_t roiBatchId,
         }
     }
 
-    --batch->inFlightSlices;
-    if (batch->inFlightSlices == 0 && batch->nextRoiIndex >= batch->rois.size()) {
+    --batch->runningSlices;
+    if (batch->runningSlices == 0 && batch->nextCropIndex >= batch->crops.size()) {
         batch->ready = true;
         batch->sourceFrames.clear();
     }
 }
 
-bool RoiBatchAggregator::HasReadyBatch() const {
+bool CropBatchAggregator::HasReadyBatch() const {
     return !m_batches.empty() && m_batches.front().ready;
 }
 
-FrameResultBatch RoiBatchAggregator::PopReadyBatch() {
+FrameResultBatch CropBatchAggregator::PopReadyBatch() {
     if (!HasReadyBatch()) {
         return FrameResultBatch();
     }
@@ -411,11 +411,11 @@ FrameResultBatch RoiBatchAggregator::PopReadyBatch() {
     return out;
 }
 
-std::size_t RoiBatchAggregator::PurgeRoute(std::uint32_t routeId, std::uint64_t maxRouteEpoch) {
+std::size_t CropBatchAggregator::PurgeRoute(std::uint32_t routeId, std::uint64_t maxRouteEpoch) {
     std::size_t purgedFrames = 0;
 
     for (auto it = m_batches.begin(); it != m_batches.end();) {
-        PendingRoiBatch& batch = *it;
+        PendingCropBatch& batch = *it;
         if (batch.submittedSlices > 0) {
             // Already has slices in flight on GPU; downstream RouteEpochTracker
             // tombstone will discard stale frames upon delivery.
@@ -458,8 +458,8 @@ std::size_t RoiBatchAggregator::PurgeRoute(std::uint32_t routeId, std::uint64_t 
         if (!batch.ready) {
             std::size_t ignoredExtracted = 0;
             std::size_t ignoredSkipped = 0;
-            ExtractRoisForBatch(batch, m_moduleName, ignoredExtracted, ignoredSkipped);
-            if (batch.rois.empty()) {
+            ExtractCropsForBatch(batch, m_moduleName, ignoredExtracted, ignoredSkipped);
+            if (batch.crops.empty()) {
                 batch.ready = true;
                 batch.boundRuntimeId = 0;
                 batch.sourceFrames.clear();
@@ -471,13 +471,13 @@ std::size_t RoiBatchAggregator::PurgeRoute(std::uint32_t routeId, std::uint64_t 
     return purgedFrames;
 }
 
-bool RoiBatchAggregator::HasUnsubmittedChunksForRuntime(std::uint64_t runtimeId) const {
+bool CropBatchAggregator::HasUnsubmittedChunksForRuntime(std::uint64_t runtimeId) const {
     if (runtimeId == 0) {
         return false;
     }
     for (std::size_t i = 0; i < m_batches.size(); ++i) {
-        const PendingRoiBatch& batch = m_batches[i];
-        if (!batch.ready && batch.nextRoiIndex < batch.rois.size() &&
+        const PendingCropBatch& batch = m_batches[i];
+        if (!batch.ready && batch.nextCropIndex < batch.crops.size() &&
             (batch.boundRuntimeId == runtimeId || batch.boundRuntimeId == 0)) {
             return true;
         }
@@ -485,20 +485,20 @@ bool RoiBatchAggregator::HasUnsubmittedChunksForRuntime(std::uint64_t runtimeId)
     return false;
 }
 
-bool RoiBatchAggregator::HasInFlightChunksForRuntime(std::uint64_t runtimeId) const {
+bool CropBatchAggregator::HasRunningChunksForRuntime(std::uint64_t runtimeId) const {
     if (runtimeId == 0) {
         return false;
     }
     for (std::size_t i = 0; i < m_batches.size(); ++i) {
-        const PendingRoiBatch& batch = m_batches[i];
-        if (batch.boundRuntimeId == runtimeId && batch.inFlightSlices > 0) {
+        const PendingCropBatch& batch = m_batches[i];
+        if (batch.boundRuntimeId == runtimeId && batch.runningSlices > 0) {
             return true;
         }
     }
     return false;
 }
 
-std::size_t RoiBatchAggregator::Clear() {
+std::size_t CropBatchAggregator::Clear() {
     std::size_t releasedFrames = 0;
     for (std::size_t i = 0; i < m_batches.size(); ++i) {
         releasedFrames += m_batches[i].frames.size();

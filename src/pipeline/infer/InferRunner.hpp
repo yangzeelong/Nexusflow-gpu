@@ -25,26 +25,26 @@ enum class RunnerStage {
     kPostprocessing,
 };
 
-/// Identifies which (frameIndex, objectIndex) inside a PendingRoiBatch a
-/// decoded ROI sample maps back to.
-struct RoiTargetRef {
+/// Identifies which (frameIndex, objectIndex) inside a PendingCropBatch a
+/// decoded crop sample maps back to.
+struct CropTargetRef {
     std::size_t frameIndex = 0;
     std::size_t objectIndex = 0;
 };
 
-/// In-flight batch state held by one InferRunner while GPU inference or
+/// Active batch state held by one InferRunner while GPU inference or
 /// asynchronous postprocessing is running.
 struct RunningBatch {
     std::uint64_t runtimeId = 0;
     std::string modelVersion;
-    bool isRoiChunk = false;
-    std::uint64_t roiBatchId = 0;
-    std::size_t roiChunkIndex = 0;
+    bool isCropChunk = false;
+    std::uint64_t cropBatchId = 0;
+    std::size_t cropChunkIndex = 0;
 
     /// For full-frame batches: pre-built or shallow-copied upstream FrameResults.
     std::vector<FrameResult> baseFrames;
-    /// For ROI chunks: parallel target references back into RoiBatchAggregator.
-    std::vector<RoiTargetRef> roiTargets;
+    /// For crop chunks: parallel target references back into CropBatchAggregator.
+    std::vector<CropTargetRef> cropTargets;
 
     /// Input frames and preprocessed tensors retained until inference completes.
     std::vector<GpuFrame> retainedFrames;

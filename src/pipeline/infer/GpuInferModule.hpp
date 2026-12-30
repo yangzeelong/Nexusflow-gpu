@@ -23,8 +23,8 @@ class GpuInferTestProbe;
 /// logical output per Process() invocation:
 /// - cropFromObjects=false: accepts GpuFrame (full-frame inference with zero-copy
 ///   FrameRef auto-creation) and FrameResultBatch (full-frame model chaining).
-/// - cropFromObjects=true: extracts filtered RoiRects from upstream FrameResultBatch
-///   objects (0-ROI fast path skips GPU), slices across maxBatchSize, and writes
+/// - cropFromObjects=true: extracts filtered CropRects from upstream FrameResultBatch
+///   objects (0-crop fast path skips GPU), slices across maxBatchSize, and writes
 ///   child ObjectInfo (with parentIndex) and AttrInfo back onto shallow-copied
 ///   FrameResults (zero VRAM copy).
 /// - Handles GpuRouteControlSignal under Scheme B (PurgeRoute + immediate forward

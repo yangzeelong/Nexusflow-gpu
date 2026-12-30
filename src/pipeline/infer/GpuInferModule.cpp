@@ -7,11 +7,11 @@
 #include "payload/GpuPayload.hpp"
 #include "payload/ObjectInfoTypes.hpp"
 #include "pipeline/infer/BatchExecutor.hpp"
+#include "pipeline/infer/CropBatchAggregator.hpp"
 #include "pipeline/infer/GpuInferTestProbe.hpp"
 #include "pipeline/infer/InferModuleConfig.hpp"
 #include "pipeline/infer/ModelRuntime.hpp"
 #include "pipeline/infer/ReloadCoordinator.hpp"
-#include "pipeline/infer/RoiBatchAggregator.hpp"
 
 #include <nexusflow/Logging.hpp>
 #include <nexusflow/PipelineContext.hpp>
@@ -131,7 +131,7 @@ struct GpuInferModule::Impl {
     std::size_t lastRunningBatches = 0;
     std::size_t lastUnsentBatches = 0;
     std::size_t lastBufferedFrames = 0;
-    std::size_t lastWaitingRoiBatches = 0;
+    std::size_t lastWaitingCropBatches = 0;
 
     std::string MetricKey(const char* suffix) const { return owner->GetModuleName() + "." + suffix; }
 
@@ -156,7 +156,7 @@ struct GpuInferModule::Impl {
         const std::size_t runningBatches = executor.BusyRunnerCount();
         const std::size_t unsentBatches = executor.ReadyEmissionCount();
         const std::size_t bufferedFrames = pendingInputs.size() + executor.BufferedFrameCount();
-        const std::size_t waitingRoiBatches = executor.WaitingRoiBatchCount();
+        const std::size_t waitingCropBatches = executor.WaitingCropBatchCount();
 
         if (!gaugesInitialized || runningBatches != lastRunningBatches) {
             Sample("runningBatches", static_cast<double>(runningBatches));
@@ -170,9 +170,9 @@ struct GpuInferModule::Impl {
             Sample("bufferedFrames", static_cast<double>(bufferedFrames));
             lastBufferedFrames = bufferedFrames;
         }
-        if (!gaugesInitialized || waitingRoiBatches != lastWaitingRoiBatches) {
-            Sample("waitingRoiBatches", static_cast<double>(waitingRoiBatches));
-            lastWaitingRoiBatches = waitingRoiBatches;
+        if (!gaugesInitialized || waitingCropBatches != lastWaitingCropBatches) {
+            Sample("waitingCropBatches", static_cast<double>(waitingCropBatches));
+            lastWaitingCropBatches = waitingCropBatches;
         }
         gaugesInitialized = true;
     }
@@ -304,17 +304,17 @@ struct GpuInferModule::Impl {
         return true;
     }
 
-    /// Waits for RoiBatchAggregator pending count to drop below maxPendingRoiBatches.
+    /// Waits for CropBatchAggregator pending count to drop below maxPendingCropBatches.
     /// Returns false only when timeout entered terminal state after an emission
     /// already occurred during this call (deferred throw armed).
-    bool WaitForRoiCapacity() {
-        const std::size_t limit = static_cast<std::size_t>(config.maxPendingRoiBatches);
-        if (executor.WaitingRoiBatchCount() < limit) {
+    bool WaitForCropCapacity() {
+        const std::size_t limit = static_cast<std::size_t>(config.maxPendingCropBatches);
+        if (executor.WaitingCropBatchCount() < limit) {
             return true;
         }
 
         const Clock::time_point deadline = Clock::now() + std::chrono::milliseconds(config.blockWaitTimeoutMs);
-        while (executor.WaitingRoiBatchCount() >= limit) {
+        while (executor.WaitingCropBatchCount() >= limit) {
             const std::uint64_t token = executor.Signal().CurrentToken();
             ApplyPendingSwitch();
             executor.PollRunners(false);
@@ -325,14 +325,14 @@ struct GpuInferModule::Impl {
             executor.TryReleaseRetiring(&coordinator);
             PublishGauges();
 
-            if (executor.WaitingRoiBatchCount() < limit) {
+            if (executor.WaitingCropBatchCount() < limit) {
                 return true;
             }
 
             const Clock::time_point now = Clock::now();
             if (now >= deadline) {
                 const std::string msg =
-                    FormatError("ROI pending-batch wait timeout (" + std::to_string(config.blockWaitTimeoutMs) +
+                    FormatError("Crop pending-batch wait timeout (" + std::to_string(config.blockWaitTimeoutMs) +
                                 " ms): incoming batch discarded and module is terminal");
                 LOG_ERROR("{}", msg);
                 EnterTerminalAndDiscard(msg, emittedThisCall);
@@ -458,7 +458,7 @@ struct GpuInferModule::Impl {
 
             GpuFrame reconstructed;
             std::string refErr;
-            if (!RoiBatchAggregator::ReconstructFrameFromRef(upstream, reconstructed, &refErr)) {
+            if (!CropBatchAggregator::ReconstructFrameFromRef(upstream, reconstructed, &refErr)) {
                 LOG_WARN(
                     "GpuInferModule[{}]: dropping invalid chained FrameResult at index {} (routeId={}, "
                     "frameIndex={}): {}",
@@ -501,19 +501,19 @@ struct GpuInferModule::Impl {
         PublishGauges();
     }
 
-    void HandleRoiResultBatch(const FrameResultBatch& upstreamBatch) {
+    void HandleCropResultBatch(const FrameResultBatch& upstreamBatch) {
         Inc("framesInTotal", upstreamBatch.size());
 
-        if (!WaitForRoiCapacity()) {
+        if (!WaitForCropCapacity()) {
             return;
         }
 
         ModelRuntime* active = executor.ActiveRuntime();
         if (active == nullptr) {
-            throw std::runtime_error(FormatError("ROI batch received without an active runtime"));
+            throw std::runtime_error(FormatError("Crop batch received without an active runtime"));
         }
 
-        const RoiStageStats stageStats = executor.RoiAggregator().StageBatch(
+        const CropStageStats stageStats = executor.CropAggregator().StageBatch(
             upstreamBatch, active->RuntimeId(), routeTracker, owner->GetModuleName());
 
         if (stageStats.framesDroppedStale > 0) {
@@ -522,17 +522,17 @@ struct GpuInferModule::Impl {
         if (stageStats.framesDroppedInvalid > 0) {
             Inc("framesDroppedInvalidTotal", stageStats.framesDroppedInvalid);
         }
-        if (stageStats.roisExtracted > 0) {
-            Inc("roisExtractedTotal", stageStats.roisExtracted);
+        if (stageStats.cropsExtracted > 0) {
+            Inc("cropsExtractedTotal", stageStats.cropsExtracted);
         }
-        if (stageStats.roisSkippedInvalid > 0) {
-            Inc("roisSkippedInvalidTotal", stageStats.roisSkippedInvalid);
+        if (stageStats.cropsSkippedInvalid > 0) {
+            Inc("cropsSkippedInvalidTotal", stageStats.cropsSkippedInvalid);
         }
-        if (stageStats.zeroRoiFastPass) {
-            Inc("zeroRoiFastPassTotal");
+        if (stageStats.zeroCropFastPass) {
+            Inc("zeroCropFastPassTotal");
         }
 
-        executor.CollectReadyRoiBatches();
+        executor.CollectReadyCropBatches();
         executor.SubmitReadyWork(false);
         if (!emittedThisCall) {
             TryEmitOne();
@@ -602,7 +602,7 @@ struct GpuInferModule::Impl {
                 if (inputMessage.HasType<FrameResultBatch>()) {
                     const FrameResultBatch* batch = inputMessage.BorrowPtr<FrameResultBatch>();
                     if (batch != nullptr) {
-                        HandleRoiResultBatch(*batch);
+                        HandleCropResultBatch(*batch);
                     } else {
                         Inc("framesDroppedInvalidTotal");
                     }
@@ -715,9 +715,9 @@ struct GpuInferModule::Impl {
             consider(now);
         }
 
-        // Condition 3: RoiBatchAggregator ready OR submittable chunk with idle runner -> now.
+        // Condition 3: CropBatchAggregator ready OR submittable chunk with idle runner -> now.
         if (config.cropFromObjects &&
-            (executor.RoiAggregator().HasReadyBatch() || executor.HasSubmittableRoiChunkWithIdleRunner())) {
+            (executor.CropAggregator().HasReadyBatch() || executor.HasSubmittableCropChunkWithIdleRunner())) {
             consider(now);
         }
 
@@ -948,7 +948,7 @@ ModuleSchema GpuInferModule::GetSchema() {
     ModuleSchema schema;
     schema.typeName = "GpuInferModule";
     schema.description =
-        "Unified single-worker GPU inference module supporting full-frame and ROI-crop execution, "
+        "Unified single-worker GPU inference module supporting full-frame and object-crop execution, "
         "pluggable IModelBackend/IPreprocessor/IPostprocessor, N InferContext slots, live model reload, "
         "and Scheme B dynamic route hotplug.";
     schema.params = {
@@ -977,14 +977,14 @@ ModuleSchema GpuInferModule::GetSchema() {
         {"blockWaitTimeoutMs",
          ParamType::kInt,
          "5000",
-         "Bounded wait timeout for block/ROI backpressure (>= 1 ms).",
+         "Bounded wait timeout for block/crop backpressure (>= 1 ms).",
          false},
         {"reloadSwitchTimeoutMs", ParamType::kInt, "5000", "Hot-switch handoff timeout (>= 1 ms).", false},
         {"idleWakeMs", ParamType::kInt, "10", "Idle recheck interval (>= 1 ms).", false},
         {"cropFromObjects",
          ParamType::kBool,
          "false",
-         "When true, extract RoiRects from upstream FrameResultBatch objects instead of full-frame inference.",
+         "When true, extract CropRects from upstream FrameResultBatch objects instead of full-frame inference.",
          false},
         {"filterClassIds",
          ParamType::kString,
@@ -996,10 +996,10 @@ ModuleSchema GpuInferModule::GetSchema() {
          "",
          "Optional upstream modelName filter when cropFromObjects is true (empty selects all models).",
          false},
-        {"maxPendingRoiBatches",
+        {"maxPendingCropBatches",
          ParamType::kInt,
          "4",
-         "Maximum pending ROI batches in RoiBatchAggregator (>= 1).",
+         "Maximum pending crop batches in CropBatchAggregator (>= 1).",
          false},
         {"preprocessor",
          ParamType::kString,

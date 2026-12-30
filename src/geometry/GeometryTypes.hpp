@@ -21,8 +21,8 @@ struct Keypoint {
     float score = 0.0f;
 };
 
-/// Source-image region of interest belonging to a specific frame in a batch.
-struct RoiRect {
+/// Source-image crop rectangle belonging to a specific frame in a batch.
+struct CropRect {
     std::size_t frameIndex = 0;
     int x = 0;
     int y = 0;

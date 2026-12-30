@@ -58,14 +58,14 @@ void BatchExecutor::Configure(const std::string& moduleName,
     m_preprocessor = std::move(preprocessor);
     m_postprocessor = std::move(postprocessor);
     m_callbacks = std::move(callbacks);
-    m_roiAggregator.Configure(m_config.filterClassIds, m_config.filterModelName, m_moduleName);
+    m_cropAggregator.Configure(m_config.filterClassIds, m_config.filterModelName, m_moduleName);
 }
 
 void BatchExecutor::SetActiveRuntime(std::unique_ptr<ModelRuntime> runtime) {
     m_activeRuntime = std::move(runtime);
     m_retiringRuntime.reset();
     m_readyEmissions.clear();
-    m_roiAggregator.Clear();
+    m_cropAggregator.Clear();
     m_lastPollAt = Clock::now();
 }
 
@@ -110,7 +110,7 @@ void BatchExecutor::PollRuntimeNormal(ModelRuntime& runtime) {
             PostprocessRequest req;
             req.outputs = batch->inferOutputs;
             req.transforms = batch->transforms;
-            req.sampleCount = batch->isRoiChunk ? batch->roiTargets.size() : batch->baseFrames.size();
+            req.sampleCount = batch->isCropChunk ? batch->cropTargets.size() : batch->baseFrames.size();
             req.modelName = m_moduleName;
             req.modelVersion = batch->modelVersion;
 
@@ -191,15 +191,15 @@ void BatchExecutor::PollRunners(bool terminalMode) {
         if (m_activeRuntime) {
             PollRuntimeNormal(*m_activeRuntime);
         }
-        CollectReadyRoiBatches();
+        CollectReadyCropBatches();
     }
     m_lastPollAt = Clock::now();
 }
 
 void BatchExecutor::FinalizeCompletedBatch(RunningBatch& batch, PostprocessBatchResult&& decoded) {
-    if (batch.isRoiChunk) {
-        m_roiAggregator.OnChunkCompleted(batch.roiBatchId, batch.roiChunkIndex, batch.roiTargets, decoded);
-        CollectReadyRoiBatches();
+    if (batch.isCropChunk) {
+        m_cropAggregator.OnChunkCompleted(batch.cropBatchId, batch.cropChunkIndex, batch.cropTargets, decoded);
+        CollectReadyCropBatches();
         return;
     }
 
@@ -269,7 +269,7 @@ void BatchExecutor::SubmitFullFrameRuntime(ModelRuntime& runtime, bool forceFlus
         }
 
         PreprocessInput preInput;
-        preInput.useRois = false;
+        preInput.useCrops = false;
         preInput.frames.reserve(batchSize);
 
         std::vector<FrameResult> baseFrames;
@@ -340,7 +340,7 @@ void BatchExecutor::SubmitFullFrameRuntime(ModelRuntime& runtime, bool forceFlus
         running.reset(new RunningBatch());
         running->runtimeId = runtime.RuntimeId();
         running->modelVersion = runtime.ModelVersion();
-        running->isRoiChunk = false;
+        running->isCropChunk = false;
         running->baseFrames = std::move(baseFrames);
         running->retainedFrames = std::move(preInput.frames);
         running->preprocessedInputs = std::move(preOut.tensors);
@@ -357,7 +357,7 @@ void BatchExecutor::SubmitFullFrameRuntime(ModelRuntime& runtime, bool forceFlus
     }
 }
 
-void BatchExecutor::SubmitRoiRuntime(ModelRuntime& runtime) {
+void BatchExecutor::SubmitCropRuntime(ModelRuntime& runtime) {
     while (true) {
         InferRunner* runner = runtime.FindIdleRunner();
         if (runner == nullptr) {
@@ -371,21 +371,21 @@ void BatchExecutor::SubmitRoiRuntime(ModelRuntime& runtime) {
             throw std::runtime_error("BatchExecutor[" + m_moduleName + "]: refusing to reuse a failed InferContext");
         }
 
-        RoiChunkWork chunk;
-        if (!m_roiAggregator.TakeNextChunk(
+        CropChunkWork chunk;
+        if (!m_cropAggregator.TakeNextChunk(
                 runtime.RuntimeId(), static_cast<std::size_t>(runtime.MaxBatchSize()), chunk)) {
             return;
         }
 
-        const std::size_t chunkSize = chunk.rois.size();
+        const std::size_t chunkSize = chunk.crops.size();
 
         // Declare all GPU-referencing locals BEFORE StreamSyncGuard so C++ LIFO
         // unwinding executes stream.Synchronize() FIRST before any input/output
         // buffers are destroyed or returned to GpuMemoryPool.
         PreprocessInput preInput;
-        preInput.useRois = true;
+        preInput.useCrops = true;
         preInput.frames = std::move(chunk.sourceFrames);
-        preInput.rois = std::move(chunk.rois);
+        preInput.crops = std::move(chunk.crops);
         PreprocessBatchOutput preOut;
         std::vector<GpuTensor> inferOutputs;
         std::unique_ptr<RunningBatch> running;
@@ -394,17 +394,17 @@ void BatchExecutor::SubmitRoiRuntime(ModelRuntime& runtime) {
         preOut = m_preprocessor->ProcessBatchAsync(preInput, ctx->GetMemoryPool(), ctx->GetStream());
         if (preOut.tensors.empty()) {
             throw std::runtime_error("BatchExecutor[" + m_moduleName +
-                                     "]: ROI IPreprocessor::ProcessBatchAsync returned no tensors");
+                                     "]: crop IPreprocessor::ProcessBatchAsync returned no tensors");
         }
         if (preOut.transforms.size() != chunkSize) {
             throw std::runtime_error("BatchExecutor[" + m_moduleName +
-                                     "]: ROI IPreprocessor::ProcessBatchAsync transform count mismatch");
+                                     "]: crop IPreprocessor::ProcessBatchAsync transform count mismatch");
         }
 
         const std::shared_ptr<GpuEvent> preEvent = runner->PreprocessEvent();
         if (!preEvent || !preEvent->Record(ctx->GetStream())) {
             throw std::runtime_error("BatchExecutor[" + m_moduleName +
-                                     "]: failed to record ROI preprocess completion event");
+                                     "]: failed to record crop preprocess completion event");
         }
         for (std::size_t t = 0; t < preOut.tensors.size(); ++t) {
             preOut.tensors[t].readyEvent = preEvent;
@@ -412,21 +412,21 @@ void BatchExecutor::SubmitRoiRuntime(ModelRuntime& runtime) {
 
         if (ctx->InferAsync(preOut.tensors, inferOutputs) != ErrorCode::SUCCESS) {
             throw std::runtime_error("BatchExecutor[" + m_moduleName +
-                                     "]: ROI InferContext::InferAsync failed: " + ctx->GetLastError());
+                                     "]: crop InferContext::InferAsync failed: " + ctx->GetLastError());
         }
         if (inferOutputs.empty()) {
             throw std::runtime_error("BatchExecutor[" + m_moduleName +
-                                     "]: ROI InferContext::InferAsync returned empty outputs");
+                                     "]: crop InferContext::InferAsync returned empty outputs");
         }
         m_streamSignal.NotifyOnComplete(ctx->GetStream());
 
         running.reset(new RunningBatch());
         running->runtimeId = runtime.RuntimeId();
         running->modelVersion = runtime.ModelVersion();
-        running->isRoiChunk = true;
-        running->roiBatchId = chunk.roiBatchId;
-        running->roiChunkIndex = chunk.chunkIndex;
-        running->roiTargets = std::move(chunk.targets);
+        running->isCropChunk = true;
+        running->cropBatchId = chunk.cropBatchId;
+        running->cropChunkIndex = chunk.chunkIndex;
+        running->cropTargets = std::move(chunk.targets);
         running->retainedFrames = std::move(preInput.frames);
         running->preprocessedInputs = std::move(preOut.tensors);
         running->transforms = std::move(preOut.transforms);
@@ -445,12 +445,12 @@ void BatchExecutor::SubmitRoiRuntime(ModelRuntime& runtime) {
 void BatchExecutor::SubmitReadyWork(bool forceFlushActive) {
     if (m_config.cropFromObjects) {
         if (m_retiringRuntime) {
-            SubmitRoiRuntime(*m_retiringRuntime);
+            SubmitCropRuntime(*m_retiringRuntime);
         }
         if (m_activeRuntime) {
-            SubmitRoiRuntime(*m_activeRuntime);
+            SubmitCropRuntime(*m_activeRuntime);
         }
-        CollectReadyRoiBatches();
+        CollectReadyCropBatches();
         return;
     }
 
@@ -467,15 +467,15 @@ void BatchExecutor::FlushBuffered() {
         return;
     }
     if (m_config.cropFromObjects) {
-        SubmitRoiRuntime(*m_retiringRuntime);
+        SubmitCropRuntime(*m_retiringRuntime);
     } else {
         SubmitFullFrameRuntime(*m_retiringRuntime, true);
     }
 }
 
-void BatchExecutor::CollectReadyRoiBatches() {
-    while (m_roiAggregator.HasReadyBatch()) {
-        m_readyEmissions.push_back(m_roiAggregator.PopReadyBatch());
+void BatchExecutor::CollectReadyCropBatches() {
+    while (m_cropAggregator.HasReadyBatch()) {
+        m_readyEmissions.push_back(m_cropAggregator.PopReadyBatch());
     }
 }
 
@@ -483,7 +483,7 @@ bool BatchExecutor::RuntimeHasRetainedWork(const ModelRuntime& runtime) const {
     if (runtime.HasBufferedFrames() || runtime.HasBusyRunners()) {
         return true;
     }
-    if (m_config.cropFromObjects && m_roiAggregator.HasWorkForRuntime(runtime.RuntimeId())) {
+    if (m_config.cropFromObjects && m_cropAggregator.HasWorkForRuntime(runtime.RuntimeId())) {
         return true;
     }
     return false;
@@ -559,16 +559,16 @@ std::size_t BatchExecutor::BufferedFrameCount() const {
     return count;
 }
 
-bool BatchExecutor::HasSubmittableRoiChunkWithIdleRunner() const {
+bool BatchExecutor::HasSubmittableCropChunkWithIdleRunner() const {
     if (!m_config.cropFromObjects) {
         return false;
     }
     if (m_retiringRuntime && m_retiringRuntime->HasIdleRunner() &&
-        m_roiAggregator.HasUnsubmittedChunksForRuntime(m_retiringRuntime->RuntimeId())) {
+        m_cropAggregator.HasUnsubmittedChunksForRuntime(m_retiringRuntime->RuntimeId())) {
         return true;
     }
     if (m_activeRuntime && m_activeRuntime->HasIdleRunner() &&
-        m_roiAggregator.HasUnsubmittedChunksForRuntime(m_activeRuntime->RuntimeId())) {
+        m_cropAggregator.HasUnsubmittedChunksForRuntime(m_activeRuntime->RuntimeId())) {
         return true;
     }
     return false;
@@ -593,8 +593,8 @@ std::size_t BatchExecutor::PurgeRoute(std::uint32_t routeId, std::uint64_t maxRo
         purged += m_retiringRuntime->PurgeRoute(routeId, maxRouteEpoch);
     }
     if (m_config.cropFromObjects) {
-        purged += m_roiAggregator.PurgeRoute(routeId, maxRouteEpoch);
-        CollectReadyRoiBatches();
+        purged += m_cropAggregator.PurgeRoute(routeId, maxRouteEpoch);
+        CollectReadyCropBatches();
     }
     return purged;
 }
@@ -626,17 +626,17 @@ std::size_t BatchExecutor::DiscardHostStateAfterError() {
     }
     m_readyEmissions.clear();
 
-    if (m_roiAggregator.PendingBatchCount() > 0) {
-        // Wait for runner streams before releasing ROI source FrameRefs.
+    if (m_cropAggregator.PendingBatchCount() > 0) {
+        // Wait for runner streams before releasing crop source FrameRefs.
         SynchronizeRuntimeStreams(m_retiringRuntime.get());
         SynchronizeRuntimeStreams(m_activeRuntime.get());
-        dropped += m_roiAggregator.Clear();
+        dropped += m_cropAggregator.Clear();
     }
     return dropped;
 }
 
 std::size_t BatchExecutor::WaitRuntimeForDeInit(ModelRuntime& runtime, bool& outHadError) {
-    std::size_t droppedInFlight = 0;
+    std::size_t droppedRunning = 0;
     ScopedDeviceGuard guard(runtime.DeviceId());
     std::vector<InferRunner>& runners = runtime.Runners();
     for (std::size_t i = 0; i < runners.size(); ++i) {
@@ -671,8 +671,8 @@ std::size_t BatchExecutor::WaitRuntimeForDeInit(ModelRuntime& runtime, bool& out
                               e.what());
                 }
             }
-            if (!batch->isRoiChunk) {
-                droppedInFlight += batch->baseFrames.size();
+            if (!batch->isCropChunk) {
+                droppedRunning += batch->baseFrames.size();
             }
         }
         if (ctx != nullptr && ctx->GetStream().IsValid()) {
@@ -682,7 +682,7 @@ std::size_t BatchExecutor::WaitRuntimeForDeInit(ModelRuntime& runtime, bool& out
         }
         runner.ResetBatch();
     }
-    return droppedInFlight;
+    return droppedRunning;
 }
 
 std::size_t BatchExecutor::WaitRunningBatches(bool& outHadError) {
@@ -697,8 +697,8 @@ std::size_t BatchExecutor::WaitRunningBatches(bool& outHadError) {
         dropped += WaitRuntimeForDeInit(*m_activeRuntime, outHadError);
     }
 
-    // 2. Clear RoiBatchAggregator, FrameBatchers, and readyEmissions.
-    dropped += m_roiAggregator.Clear();
+    // 2. Clear CropBatchAggregator, FrameBatchers, and readyEmissions.
+    dropped += m_cropAggregator.Clear();
     if (m_retiringRuntime) {
         dropped += m_retiringRuntime->ClearBatcher();
     }

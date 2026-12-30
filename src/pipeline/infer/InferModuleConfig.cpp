@@ -90,7 +90,7 @@ bool InferModuleConfig::Parse(const Config& config, InferModuleConfig& out, std:
         !reader.ReadIntList("filterClassIds", parsed.filterClassIds, &parsed.filterClassIds, &readError) ||
         !reader.ReadString("filterModelName", parsed.filterModelName, &parsed.filterModelName, &readError) ||
         !reader.ReadInt(
-            "maxPendingRoiBatches", parsed.maxPendingRoiBatches, &parsed.maxPendingRoiBatches, &readError) ||
+            "maxPendingCropBatches", parsed.maxPendingCropBatches, &parsed.maxPendingCropBatches, &readError) ||
         !reader.ReadString("preprocessor", parsed.preprocessor, &parsed.preprocessor, &readError) ||
         !reader.ReadString("postprocessor", parsed.postprocessor, &parsed.postprocessor, &readError)) {
         SetError(error, readError);
@@ -149,8 +149,8 @@ bool InferModuleConfig::Parse(const Config& config, InferModuleConfig& out, std:
         SetError(error, "config key 'idleWakeMs' must be >= 1");
         return false;
     }
-    if (parsed.maxPendingRoiBatches < 1) {
-        SetError(error, "config key 'maxPendingRoiBatches' must be >= 1");
+    if (parsed.maxPendingCropBatches < 1) {
+        SetError(error, "config key 'maxPendingCropBatches' must be >= 1");
         return false;
     }
 

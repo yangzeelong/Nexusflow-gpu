@@ -145,12 +145,12 @@ struct InferContext::Impl {
     std::shared_ptr<GpuEvent> completionEvent;
     std::unique_ptr<GpuMemoryPool> pool;
     std::unique_ptr<IInferContextBackend> contextBackend;
-    std::vector<GpuTensor> inFlightInputs;
+    std::vector<GpuTensor> activeInputs;
     std::vector<std::shared_ptr<GpuBuffer>> failedJobBuffers;
     std::vector<GpuTensor> outputs;
     bool initialized = false;
     bool registeredWithEngine = false;
-    bool inFlight = false;
+    bool running = false;
     bool failed = false;
     bool retainFailedJobBuffers = false;
     std::uint64_t contextId = 0;
@@ -159,7 +159,7 @@ struct InferContext::Impl {
 
     void MarkFailed(const std::string& message) {
         failed = true;
-        inFlight = false;
+        running = false;
         lastError = message;
     }
 };
@@ -224,7 +224,7 @@ void InferContext::ReleaseResources() {
     // Strict destruction order:
     // ScopedDeviceGuard(deviceId) -> stream.Synchronize() -> contextBackend
     // (releases TRT IExecutionContext & profile lease before destroying
-    // buffers/event/pool/stream/engine) -> outputs/inFlightInputs ->
+    // buffers/event/pool/stream/engine) -> outputs/activeInputs ->
     // completionEvent -> memoryPool -> stream -> decrement activeContexts ->
     // ModelEngine::Impl.
     ScopedDeviceGuard guard(m_impl->deviceId);
@@ -234,7 +234,7 @@ void InferContext::ReleaseResources() {
     m_impl->contextBackend.reset();
     m_impl->failedJobBuffers.clear();
     m_impl->retainFailedJobBuffers = false;
-    m_impl->inFlightInputs.clear();
+    m_impl->activeInputs.clear();
     m_impl->outputs.clear();
     m_impl->completionEvent.reset();
     m_impl->pool.reset();
@@ -276,18 +276,18 @@ ErrorCode InferContext::InferAsync(const std::vector<GpuTensor>& inputs, std::ve
         return ErrorCode::FAILURE;
     }
 
-    if (impl.inFlight) {
+    if (impl.running) {
         const GpuEventStatus status =
             impl.completionEvent ? impl.completionEvent->QueryStatus() : GpuEventStatus::kError;
         if (status == GpuEventStatus::kPending) {
-            impl.lastError = "InferContext::InferAsync: context is busy with an in-flight job";
+            impl.lastError = "InferContext::InferAsync: context is busy with a running job";
             return ErrorCode::FAILURE;
         }
         if (status == GpuEventStatus::kError) {
             return failJob("InferContext::InferAsync: previous completion event reported an error");
         }
-        impl.inFlight = false;
-        impl.inFlightInputs.clear();
+        impl.running = false;
+        impl.activeInputs.clear();
     }
 
     impl.retainFailedJobBuffers = false;
@@ -405,20 +405,20 @@ ErrorCode InferContext::InferAsync(const std::vector<GpuTensor>& inputs, std::ve
         }
     }
 
-    impl.inFlightInputs = inputs;
+    impl.activeInputs = inputs;
     impl.outputs = newOutputs;
-    impl.inFlight = true;
+    impl.running = true;
     impl.lastError.clear();
     outputs = std::move(newOutputs);
     return ErrorCode::SUCCESS;
 }
 
-bool InferContext::IsInFlight() const {
+bool InferContext::IsRunning() const {
     if (!m_impl) {
         return false;
     }
     std::lock_guard<std::mutex> lock(m_impl->mutex);
-    return m_impl->inFlight;
+    return m_impl->running;
 }
 
 GpuEventStatus InferContext::QueryStatus() const {
@@ -430,7 +430,7 @@ GpuEventStatus InferContext::QueryStatus() const {
     if (impl.failed) {
         return GpuEventStatus::kError;
     }
-    if (!impl.inFlight) {
+    if (!impl.running) {
         return GpuEventStatus::kReady;
     }
     const GpuEventStatus status = impl.completionEvent ? impl.completionEvent->QueryStatus() : GpuEventStatus::kError;
@@ -441,8 +441,8 @@ GpuEventStatus InferContext::QueryStatus() const {
         impl.MarkFailed("InferContext::QueryStatus: completion event reported an error");
         return GpuEventStatus::kError;
     }
-    impl.inFlight = false;
-    impl.inFlightInputs.clear();
+    impl.running = false;
+    impl.activeInputs.clear();
     impl.lastError.clear();
     return GpuEventStatus::kReady;
 }
@@ -456,7 +456,7 @@ ErrorCode InferContext::Wait() {
     if (impl.failed) {
         return ErrorCode::FAILURE;
     }
-    if (!impl.inFlight) {
+    if (!impl.running) {
         return ErrorCode::SUCCESS;
     }
     if (!impl.completionEvent || !impl.completionEvent->Synchronize()) {
@@ -466,8 +466,8 @@ ErrorCode InferContext::Wait() {
         impl.MarkFailed("InferContext::Wait: completion event synchronization failed");
         return ErrorCode::FAILURE;
     }
-    impl.inFlight = false;
-    impl.inFlightInputs.clear();
+    impl.running = false;
+    impl.activeInputs.clear();
     impl.lastError.clear();
     return ErrorCode::SUCCESS;
 }

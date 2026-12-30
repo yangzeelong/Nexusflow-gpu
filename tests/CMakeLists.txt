@@ -10,7 +10,7 @@ set(NF_GPU_TEST_SOURCES
   GpuImageOsdTest.cpp
   GpuInferModuleTest.cpp
   GpuInferReloadTest.cpp
-  GpuInferRoiTest.cpp
+  GpuInferCropTest.cpp
   GpuModelEngineContextTest.cpp
   GpuModuleBaseTest.cpp
   GpuObjectInfoTest.cpp
