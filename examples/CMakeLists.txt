@@ -79,6 +79,7 @@ if(NF_GPU_ENABLE_CUDA AND NF_GPU_ENABLE_TENSORRT)
     target_link_libraries(nexusflow_gpu_nexstream_demo
       PRIVATE
         Nexusflow::gpu
+        Nexusflow::bb_core
         Nexstream::nexstream
     )
     if(WIN32)

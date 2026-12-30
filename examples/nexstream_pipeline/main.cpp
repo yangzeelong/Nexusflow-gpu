@@ -17,6 +17,8 @@
 #include <nexusflow/PipelineContext.hpp>
 #include <nexusflow/QueueFullPolicy.hpp>
 
+#include <bbcore/cli/CommandParser.hpp>
+
 #if NF_GPU_HAS_CUDA
 #include <cuda_runtime.h>
 #endif
@@ -310,24 +312,6 @@ void SignalHandler(int /*sig*/) {
     g_stopRequested = 1;
 }
 
-bool ParseStrictInt(const char* text, int& out) {
-    if (text == nullptr || *text == '\0') {
-        return false;
-    }
-    errno = 0;
-    char* endPtr = nullptr;
-    const long parsed = std::strtol(text, &endPtr, 10);
-    if (errno == ERANGE || endPtr == text || *endPtr != '\0') {
-        return false;
-    }
-    if (parsed < static_cast<long>(std::numeric_limits<int>::min()) ||
-        parsed > static_cast<long>(std::numeric_limits<int>::max())) {
-        return false;
-    }
-    out = static_cast<int>(parsed);
-    return true;
-}
-
 void ComputeTileSize(int routes, int width, int height, int& tileWidth, int& tileHeight) {
     tileWidth = width;
     tileHeight = height;
@@ -362,38 +346,43 @@ void ComputeMultiRouteSourceSize(int srcWidth, int srcHeight, int& outWidth, int
     outHeight = toPositiveEven(static_cast<int>(std::lround(srcHeight * scale)));
 }
 
-void PrintUsage(const char* argv0) {
-    std::printf(
-        "Usage: %s [options]\n"
-        "Options:\n"
-        "  --config <graph.yaml>          Build & run a standard NexusFlow `graph:` YAML pipeline\n"
-        "                                 (supports --headless and --duration overrides)\n"
-        "  --uri <path_or_url>            Video file or RTSP/RTMP URI (repeatable; CLI mode)\n"
-        "  --engine <path>                TensorRT detection engine path\n"
-        "  --pose                         Run pose estimation topology (yolov8_pose)\n"
-        "  --pose-engine <path>           TensorRT pose engine path\n"
-        "  --width <px>                   Source/display reference width (must be > 0)\n"
-        "  --height <px>                  Source/display reference height (must be > 0)\n"
-        "  --routes <N>                   Number of routes in [1, %d] (default 1)\n"
-        "  --max-batch <N>                Max inference batch size in [1, %d] (default %d)\n"
-        "  --num-contexts <N>             TensorRT execution contexts in [1, 4] (default 1)\n"
-        "  --skip-interval <N>            NexStream reader skipInterval >= 1 (1=no skip, 2=skip 1, default 1)\n"
-        "  --page-size <N>                Max visible grid cells per page in [1, %d] (default %d)\n"
-        "  --stagger-ms <ms>              Delay adding route i by ms between routes (default 0)\n"
-        "  --output-mode <osd|raw|both>   Output topology: osd (GPU OSD + display),\n"
-        "                                 raw (GpuStructuredOutputModule lossless frame+meta),\n"
-        "                                 both (dual zero-copy broadcast) (default osd)\n"
-        "  --meta-jsonl <path>            Write per-frame structured metadata as JSONL (raw/both)\n"
-        "  --meta-udp <host:port>         Stream per-frame JSON metadata via UDP (raw/both)\n"
-        "  --headless                     Run without creating an SDL3 window (log FPS to console)\n"
-        "  --duration <seconds>           Stop gracefully after N seconds and print summary (> 0)\n"
-        "  --help, -h                     Show this help message and exit\n",
-        argv0 ? argv0 : "nexusflow_gpu_nexstream_demo",
-        kMaxRoutes,
-        kMaxEngineBatch,
-        kMaxEngineBatch,
-        kMaxPageSize,
-        kMaxPageSize);
+bbcore::CommandParser BuildDemoCliParser(const char* argv0) {
+    bbcore::CommandParser parser(argv0 ? argv0 : "nexusflow_gpu_nexstream_demo",
+                                 "NexStream multi-route hardware decode + TensorRT + ByteTrack + GPU OSD demo");
+    parser.addArgument<std::string>("--config")
+        .help("Standard NexusFlow graph YAML file (supports --headless and --duration overrides)");
+    parser.addArgument<std::string>("--uri")
+        .defaultValue("third_party/test_clip_1080p.mp4")
+        .help("Video file or RTSP/RTMP URI (repeatable in CLI mode)");
+    parser.addArgument<std::string>("--engine")
+        .defaultValue("third_party/yolov8n.engine")
+        .help("TensorRT detection engine path");
+    parser.addFlag("--pose").help("Run pose estimation topology (yolov8_pose)");
+    parser.addArgument<std::string>("--pose-engine")
+        .defaultValue("third_party/yolov8n-pose.engine")
+        .help("TensorRT pose engine path");
+    parser.addArgument<int>("--width").defaultValue(1920).help("Source/display reference width (> 0)");
+    parser.addArgument<int>("--height").defaultValue(1080).help("Source/display reference height (> 0)");
+    parser.addArgument<int>("--routes")
+        .defaultValue(1)
+        .help("Number of routes in [1, " + std::to_string(kMaxRoutes) + "]");
+    parser.addArgument<int>("--max-batch")
+        .defaultValue(kMaxEngineBatch)
+        .help("Max inference batch size in [1, " + std::to_string(kMaxEngineBatch) + "]");
+    parser.addArgument<int>("--num-contexts").defaultValue(1).help("TensorRT execution contexts in [1, 4]");
+    parser.addArgument<int>("--skip-interval").defaultValue(1).help("NexStream reader skipInterval (>= 1)");
+    parser.addArgument<int>("--page-size")
+        .defaultValue(kMaxPageSize)
+        .help("Max visible grid cells per page in [1, " + std::to_string(kMaxPageSize) + "]");
+    parser.addArgument<int>("--stagger-ms").defaultValue(0).help("Delay (ms) between adding consecutive routes");
+    parser.addArgument<std::string>("--output-mode").defaultValue("osd").help("Output topology: osd | raw | both");
+    parser.addArgument<std::string>("--meta-jsonl").help("Write per-frame structured metadata as JSONL (raw/both)");
+    parser.addArgument<std::string>("--meta-udp").help("Stream per-frame JSON metadata via UDP host:port (raw/both)");
+    parser.addFlag("--headless").help("Run without SDL3 window (log FPS to console)");
+    parser.addArgument<double>("--duration")
+        .defaultValue(0.0)
+        .help("Stop gracefully after N seconds and print summary (> 0)");
+    return parser;
 }
 
 bool EndsWith(const std::string& text, const char* suffix) {
@@ -654,202 +643,111 @@ std::unique_ptr<Pipeline> BuildUnifiedPipeline(int routes,
 }  // namespace
 
 int main(int argc, char** argv) {
-    std::string configPath;
-    std::string uri = "third_party/test_clip_1080p.mp4";
-    std::string enginePath = "third_party/yolov8n.engine";
-    std::string poseEnginePath = "third_party/yolov8n-pose.engine";
-    std::string metaJsonlPath;
-    std::string metaUdpEndpoint;
-    OutputMode outputMode = OutputMode::kOsd;
-    int width = 1920;
-    int height = 1080;
-    int routes = 1;
-    int maxBatch = kMaxEngineBatch;
-    int numContexts = 1;
-    int skipInterval = 1;
-    int pageSize = kMaxPageSize;
-    int staggerMs = 0;
-    bool pose = false;
-    bool headless = false;
-    double durationSec = 0.0;
-    std::vector<std::string> uris;
-
     const char* argv0 = argc > 0 ? argv[0] : nullptr;
+    bbcore::CommandParser parser = BuildDemoCliParser(argv0);
 
+    // Preserve repeatable --uri and -h alias while delegating option parsing & validation to CommandParser.
+    std::vector<std::string> rawArgs;
+    std::vector<std::string> uris;
+    if (argc > 1) {
+        rawArgs.reserve(static_cast<std::size_t>(argc - 1));
+    }
     for (int i = 1; i < argc; ++i) {
-        const std::string arg = argv[i];
-        if (arg == "--help" || arg == "-h") {
-            PrintUsage(argv0);
-            return 0;
-        } else if (arg == "--config") {
-            if (i + 1 >= argc) {
-                LOG_ERROR("--config requires a NexusFlow graph YAML file path");
-                return 1;
-            }
-            configPath = argv[++i];
-        } else if (arg.compare(0, 9, "--config=") == 0) {
-            configPath = arg.substr(9);
-            if (configPath.empty()) {
-                LOG_ERROR("--config must not be empty");
-                return 1;
-            }
-        } else if (arg == "--uri") {
-            if (i + 1 >= argc) {
-                LOG_ERROR("--uri requires a path or URL");
-                return 1;
-            }
-            uri = argv[++i];
-            uris.push_back(uri);
-        } else if (arg == "--engine") {
-            if (i + 1 >= argc) {
-                LOG_ERROR("--engine requires a path");
-                return 1;
-            }
-            enginePath = argv[++i];
-        } else if (arg == "--pose") {
-            pose = true;
-        } else if (arg == "--pose-engine") {
-            if (i + 1 >= argc) {
-                LOG_ERROR("--pose-engine requires a path");
-                return 1;
-            }
-            poseEnginePath = argv[++i];
-        } else if (arg == "--width") {
-            if (i + 1 >= argc) {
-                LOG_ERROR("--width requires an integer value (> 0)");
-                return 1;
-            }
-            const char* valStr = argv[++i];
-            if (!ParseStrictInt(valStr, width) || width <= 0) {
-                LOG_ERROR("--width must be an integer > 0, got '{}'", valStr);
-                return 1;
-            }
-        } else if (arg == "--height") {
-            if (i + 1 >= argc) {
-                LOG_ERROR("--height requires an integer value (> 0)");
-                return 1;
-            }
-            const char* valStr = argv[++i];
-            if (!ParseStrictInt(valStr, height) || height <= 0) {
-                LOG_ERROR("--height must be an integer > 0, got '{}'", valStr);
-                return 1;
-            }
-        } else if (arg == "--routes") {
-            if (i + 1 >= argc) {
-                LOG_ERROR("--routes requires a value in [1, {}]", kMaxRoutes);
-                return 1;
-            }
-            const char* valStr = argv[++i];
-            if (!ParseStrictInt(valStr, routes) || routes < 1 || routes > kMaxRoutes) {
-                LOG_ERROR("--routes must be an integer in [1, {}], got '{}'", kMaxRoutes, valStr);
-                return 1;
-            }
-        } else if (arg == "--max-batch") {
-            if (i + 1 >= argc) {
-                LOG_ERROR("--max-batch requires a value in [1, {}]", kMaxEngineBatch);
-                return 1;
-            }
-            const char* valStr = argv[++i];
-            if (!ParseStrictInt(valStr, maxBatch) || maxBatch < 1 || maxBatch > kMaxEngineBatch) {
-                LOG_ERROR("--max-batch must be an integer in [1, {}], got '{}'", kMaxEngineBatch, valStr);
-                return 1;
-            }
-        } else if (arg == "--num-contexts") {
-            if (i + 1 >= argc) {
-                LOG_ERROR("--num-contexts requires a value in [1, 4]");
-                return 1;
-            }
-            const char* valStr = argv[++i];
-            if (!ParseStrictInt(valStr, numContexts) || numContexts < 1 || numContexts > 4) {
-                LOG_ERROR("--num-contexts must be an integer in [1, 4], got '{}'", valStr);
-                return 1;
-            }
-        } else if (arg == "--skip-interval") {
-            if (i + 1 >= argc) {
-                LOG_ERROR("--skip-interval requires an integer value (>= 1)");
-                return 1;
-            }
-            const char* valStr = argv[++i];
-            if (!ParseStrictInt(valStr, skipInterval) || skipInterval < 1) {
-                LOG_ERROR("--skip-interval must be an integer >= 1, got '{}'", valStr);
-                return 1;
-            }
-        } else if (arg == "--page-size") {
-            if (i + 1 >= argc) {
-                LOG_ERROR("--page-size requires a value in [1, {}]", kMaxPageSize);
-                return 1;
-            }
-            const char* valStr = argv[++i];
-            if (!ParseStrictInt(valStr, pageSize) || pageSize < 1 || pageSize > kMaxPageSize) {
-                LOG_ERROR("--page-size must be an integer in [1, {}], got '{}'", kMaxPageSize, valStr);
-                return 1;
-            }
-        } else if (arg == "--stagger-ms") {
-            if (i + 1 >= argc) {
-                LOG_ERROR("--stagger-ms requires an integer value (>= 0)");
-                return 1;
-            }
-            const char* valStr = argv[++i];
-            if (!ParseStrictInt(valStr, staggerMs)) {
-                LOG_ERROR("--stagger-ms must be a valid integer, got '{}'", valStr);
-                return 1;
-            }
-        } else if (arg == "--output-mode") {
-            if (i + 1 >= argc) {
-                LOG_ERROR("--output-mode requires one of: osd, raw, both");
-                return 1;
-            }
-            const std::string modeStr = argv[++i];
-            if (modeStr == "osd") {
-                outputMode = OutputMode::kOsd;
-            } else if (modeStr == "raw") {
-                outputMode = OutputMode::kRaw;
-            } else if (modeStr == "both") {
-                outputMode = OutputMode::kBoth;
-            } else {
-                LOG_ERROR("--output-mode must be one of osd|raw|both, got '{}'", modeStr);
-                return 1;
-            }
-        } else if (arg == "--meta-jsonl") {
-            if (i + 1 >= argc) {
-                LOG_ERROR("--meta-jsonl requires a file path");
-                return 1;
-            }
-            metaJsonlPath = argv[++i];
-        } else if (arg == "--meta-udp") {
-            if (i + 1 >= argc) {
-                LOG_ERROR("--meta-udp requires a host:port endpoint");
-                return 1;
-            }
-            metaUdpEndpoint = argv[++i];
-            std::string parsedHost;
-            std::uint16_t parsedPort = 0;
-            if (!GpuStructuredOutputModule::ParseHostPort(metaUdpEndpoint, parsedHost, parsedPort)) {
-                LOG_ERROR(
-                    "--meta-udp invalid endpoint '{}' (expected host:port or [ipv6]:port "
-                    "with port in 1..65535)",
-                    metaUdpEndpoint);
-                return 1;
-            }
-        } else if (arg == "--headless") {
-            headless = true;
-        } else if (arg == "--duration") {
-            if (i + 1 >= argc) {
-                LOG_ERROR("--duration requires a numeric value (> 0)");
-                return 1;
-            }
-            const char* valStr = argv[++i];
-            errno = 0;
-            char* endPtr = nullptr;
-            durationSec = std::strtod(valStr, &endPtr);
-            if (errno == ERANGE || endPtr == valStr || *endPtr != '\0' || !std::isfinite(durationSec) ||
-                durationSec <= 0.0) {
-                LOG_ERROR("--duration must be a finite number > 0, got '{}'", valStr);
-                return 1;
-            }
-        } else {
-            LOG_ERROR("Unknown argument '{}'", arg);
-            PrintUsage(argv0);
+        std::string token(argv[i]);
+        if (token == "-h") {
+            token = "--help";
+        } else if (token == "--uri" && i + 1 < argc) {
+            uris.emplace_back(argv[i + 1]);
+        } else if (token.compare(0, 6, "--uri=") == 0) {
+            uris.push_back(token.substr(6));
+        }
+        rawArgs.push_back(std::move(token));
+    }
+
+    const auto parsedRes = parser.parseArgs(rawArgs);
+    if (parsedRes.isErr()) {
+        LOG_ERROR("{}", parsedRes.error());
+        std::printf("%s", parser.help().c_str());
+        return 1;
+    }
+    const bbcore::CommandArgs& args = parsedRes.value();
+    if (args.helpRequested()) {
+        std::printf("%s", parser.help().c_str());
+        return 0;
+    }
+
+    const std::string configPath = args.get<std::string>("config");
+    if (args.isSet("config") && configPath.empty()) {
+        LOG_ERROR("--config must not be empty");
+        return 1;
+    }
+    const std::string uri = args.get<std::string>("uri");
+    const std::string enginePath = args.get<std::string>("engine");
+    const std::string poseEnginePath = args.get<std::string>("pose-engine");
+    const std::string metaJsonlPath = args.get<std::string>("meta-jsonl");
+    const std::string metaUdpEndpoint = args.get<std::string>("meta-udp");
+    const int width = args.get<int>("width");
+    const int height = args.get<int>("height");
+    int routes = args.get<int>("routes");
+    const int maxBatch = args.get<int>("max-batch");
+    const int numContexts = args.get<int>("num-contexts");
+    const int skipInterval = args.get<int>("skip-interval");
+    const int pageSize = args.get<int>("page-size");
+    int staggerMs = args.get<int>("stagger-ms");
+    const bool pose = args.get<bool>("pose");
+    const bool headless = args.get<bool>("headless");
+    const double durationSec = args.get<double>("duration");
+
+    if (width <= 0 || height <= 0) {
+        LOG_ERROR("--width and --height must be > 0 (got {}x{})", width, height);
+        return 1;
+    }
+    if (routes < 1 || routes > kMaxRoutes) {
+        LOG_ERROR("--routes must be in [1, {}], got {}", kMaxRoutes, routes);
+        return 1;
+    }
+    if (maxBatch < 1 || maxBatch > kMaxEngineBatch) {
+        LOG_ERROR("--max-batch must be in [1, {}], got {}", kMaxEngineBatch, maxBatch);
+        return 1;
+    }
+    if (numContexts < 1 || numContexts > 4) {
+        LOG_ERROR("--num-contexts must be in [1, 4], got {}", numContexts);
+        return 1;
+    }
+    if (skipInterval < 1) {
+        LOG_ERROR("--skip-interval must be >= 1, got {}", skipInterval);
+        return 1;
+    }
+    if (pageSize < 1 || pageSize > kMaxPageSize) {
+        LOG_ERROR("--page-size must be in [1, {}], got {}", kMaxPageSize, pageSize);
+        return 1;
+    }
+    if (args.isSet("duration") && (!std::isfinite(durationSec) || durationSec <= 0.0)) {
+        LOG_ERROR("--duration must be a finite number > 0");
+        return 1;
+    }
+
+    OutputMode outputMode = OutputMode::kOsd;
+    const std::string modeStr = args.get<std::string>("output-mode");
+    if (modeStr == "osd") {
+        outputMode = OutputMode::kOsd;
+    } else if (modeStr == "raw") {
+        outputMode = OutputMode::kRaw;
+    } else if (modeStr == "both") {
+        outputMode = OutputMode::kBoth;
+    } else {
+        LOG_ERROR("--output-mode must be one of osd|raw|both, got '{}'", modeStr);
+        return 1;
+    }
+
+    if (!metaUdpEndpoint.empty()) {
+        std::string parsedHost;
+        std::uint16_t parsedPort = 0;
+        if (!GpuStructuredOutputModule::ParseHostPort(metaUdpEndpoint, parsedHost, parsedPort)) {
+            LOG_ERROR(
+                "--meta-udp invalid endpoint '{}' (expected host:port or [ipv6]:port "
+                "with port in 1..65535)",
+                metaUdpEndpoint);
             return 1;
         }
     }

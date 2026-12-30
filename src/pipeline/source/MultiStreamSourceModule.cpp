@@ -10,6 +10,8 @@
 #include <nexusflow/PipelineContext.hpp>
 #include <nexusflow/QueueFullPolicy.hpp>
 
+#include <bbcore/stdx/ScopedGuard.hpp>
+
 #if NF_GPU_HAS_NEXSTREAM
 #include <nexstream/Nexstream.hpp>
 #endif
@@ -113,18 +115,15 @@ public:
             ++gate.active;
             gateLock.unlock();
 
-            struct GateRelease {
-                NexStreamOpenGate& g;
-                ~GateRelease() {
-                    {
-                        std::lock_guard<std::mutex> lk(g.mutex);
-                        if (g.active > 0) {
-                            --g.active;
-                        }
+            auto gateRelease = bbcore::OnScopeExit([&gate]() {
+                {
+                    std::lock_guard<std::mutex> lk(gate.mutex);
+                    if (gate.active > 0) {
+                        --gate.active;
                     }
-                    g.cv.notify_one();
                 }
-            } release{gate};
+                gate.cv.notify_one();
+            });
 
             status = reader->Open(cfg.uri, readerCfg);
         }
@@ -218,22 +217,17 @@ public:
             ++m_pendingFrameGate->pendingFrames;
         }
 
-        struct PendingFrameSlotGuard {
-            std::shared_ptr<PendingFrameGate> gate;
-            bool armed = true;
-            ~PendingFrameSlotGuard() {
-                if (armed && gate) {
-                    {
-                        std::lock_guard<std::mutex> lk(gate->mutex);
-                        if (gate->pendingFrames > 0) {
-                            --gate->pendingFrames;
-                        }
+        auto slotGuard = bbcore::OnScopeExit([this]() {
+            if (m_pendingFrameGate) {
+                {
+                    std::lock_guard<std::mutex> lk(m_pendingFrameGate->mutex);
+                    if (m_pendingFrameGate->pendingFrames > 0) {
+                        --m_pendingFrameGate->pendingFrames;
                     }
-                    gate->cv.notify_all();
                 }
+                m_pendingFrameGate->cv.notify_all();
             }
-            void Dismiss() { armed = false; }
-        } slotGuard{m_pendingFrameGate, true};
+        });
 
         auto frameRes = reader->ReadFrame();
         if (m_interrupted.load(std::memory_order_acquire)) {
@@ -312,7 +306,7 @@ public:
             return result;
         }
         // Ownership of the in-flight slot has been transferred to wrappedBuf's deleter.
-        slotGuard.Dismiss();
+        slotGuard.dismiss();
         if (readyEvent) {
             wrappedBuf->AttachCompletionEvent(readyEvent);
         }
