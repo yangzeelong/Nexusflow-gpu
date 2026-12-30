@@ -8,7 +8,7 @@ cmake_minimum_required(VERSION 3.15 FATAL_ERROR)
 #        cmake -S . -B build -DNEXUSFLOW_EXTENSIONS=gpu
 #      Reuses the already-defined Nexusflow::nexusflow target.
 
-set(NF_GPU_VERSION 0.4.0)
+set(NF_GPU_VERSION 0.4.1)
 
 if(TARGET nexusflow)
   set(_NF_GPU_AS_EXTENSION TRUE)
