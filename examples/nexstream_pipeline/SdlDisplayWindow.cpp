@@ -79,7 +79,9 @@ bool SdlDisplayWindow::Open(const std::string& title, int width, int height) {
 
 bool SdlDisplayWindow::Present(const DisplayFrame& frame) {
 #if NF_GPU_HAS_SDL3
-    if (m_renderer == nullptr || frame.width <= 0 || frame.height <= 0 || frame.rgb.empty()) {
+    const std::uint8_t* pixels = frame.Data();
+    const std::size_t pixelBytes = frame.SizeBytes();
+    if (m_renderer == nullptr || frame.width <= 0 || frame.height <= 0 || pixels == nullptr || pixelBytes == 0) {
         return false;
     }
     const std::size_t width = static_cast<std::size_t>(frame.width);
@@ -88,7 +90,7 @@ bool SdlDisplayWindow::Present(const DisplayFrame& frame) {
         return false;
     }
     const std::size_t dibPitch = ((width * 3u) + 3u) & ~static_cast<std::size_t>(3u);
-    if (height > std::numeric_limits<std::size_t>::max() / dibPitch || frame.rgb.size() < dibPitch * height) {
+    if (height > std::numeric_limits<std::size_t>::max() / dibPitch || pixelBytes < dibPitch * height) {
         return false;
     }
 
@@ -112,7 +114,7 @@ bool SdlDisplayWindow::Present(const DisplayFrame& frame) {
         m_texHeight = frame.height;
     }
 
-    if (!SDL_UpdateTexture(m_texture, nullptr, frame.rgb.data(), static_cast<int>(dibPitch))) {
+    if (!SDL_UpdateTexture(m_texture, nullptr, pixels, static_cast<int>(dibPitch))) {
         LOG_ERROR("SdlDisplayWindow::Present: SDL_UpdateTexture failed: {}", SDL_GetError());
         return false;
     }

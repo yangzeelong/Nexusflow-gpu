@@ -47,10 +47,18 @@ struct StreamRouteConfig {
     std::string uri;
     int outputWidth = 0;
     int outputHeight = 0;
-    /// Live hotplug mode forces liveDropOldFrames = true in NexStream backend so
-    /// cross-thread VideoReader::Close() safely unblocks ReadFrame().
+    /// For live network URIs (`rtsp://`, `rtmp://`, `srt://`, etc.), NexStream
+    /// enforces `liveDropOldFrames = true` so cross-thread `VideoReader::Close()`
+    /// safely unblocks `ReadFrame()`. For local files, setting `false` enables
+    /// lossless synchronous decoding (no 2-frame drop-oldest queue), `Seek(0)`
+    /// looping, and optional PTS wall-clock pacing.
     bool liveDropOldFrames = true;
     bool loopFile = true;
+    /// When true in offline file mode (`!liveDropOldFrames`), paces frame delivery
+    /// to wall-clock time based on frame PTS so local files play smoothly at native
+    /// FPS rather than decoding as fast as possible. Ignored when `liveDropOldFrames`
+    /// is true.
+    bool paceByPts = true;
     int skipInterval = 1;
     std::size_t maxInFlightFrames = 4;
     /// 0 means use MultiStreamSourceModule's configured perRouteStagingCapacity (default 4).
@@ -79,10 +87,12 @@ struct StreamReadResult {
 /// Abstract stream reader backend consumed by MultiStreamSourceModule.
 ///
 /// Contracts:
-/// - Live NexStream backend MUST enable `liveDropOldFrames = true` so
+/// - Live network NexStream backend MUST enable `liveDropOldFrames = true` so
 ///   `InterruptReader()` safely unblocks a blocked `ReadFrame()`.
 /// - File / offline / Mock backends MUST use bounded blocking (<= timeoutMs,
-///   recommended <= 20 ms) and check stop/interrupt state periodically.
+///   recommended <= 20 ms) and check stop/interrupt state periodically; in
+///   synchronous offline mode `InterruptReader()` must NOT call non-thread-safe
+///   `Close()` concurrently with `ReadFrame()`.
 /// - `InterruptReader()` MUST be thread-safe with `Open()` and `ReadFrame()`.
 class IStreamReader {
 public:
@@ -90,6 +100,10 @@ public:
 
     virtual bool Open(const StreamRouteConfig& cfg) = 0;
     virtual StreamReadResult ReadFrame(int timeoutMs) = 0;
+    /// Optional fast seek to stream start for `loopFile = true` playback.
+    /// Called exclusively on the reader thread (never concurrently with ReadFrame/Close).
+    /// Returns true on success; default returns false so caller falls back to reopening.
+    virtual bool SeekToStart() { return false; }
     virtual void InterruptReader() = 0;
     virtual void Close() = 0;
 };
@@ -104,8 +118,14 @@ struct MockStreamReaderConfig {
     int height = 48;
     std::uint8_t fillByte = 0x40;
     int frameIntervalMs = 5;
+    /// PTS increment (microseconds) per emitted frame (default 33333 us = 30 fps).
+    int framePtsStepUs = 33333;
     /// 0 = produce frames indefinitely until interrupted.
     std::uint64_t maxFrames = 0;
+    /// When true, SeekToStart() resets frame index to 0 and returns true.
+    bool supportSeek = false;
+    /// Optional shared atomic counter tracking successful SeekToStart() calls.
+    std::shared_ptr<std::atomic<std::uint64_t>> seekCount;
     /// If > 0, returns StreamReadStatus::kRetryableError after emitting this many frames
     /// (for deterministic disconnect/reconnect testing).
     std::uint64_t retryableErrorAfterFrames = 0;
@@ -141,6 +161,7 @@ public:
 
     bool Open(const StreamRouteConfig& cfg) override;
     StreamReadResult ReadFrame(int timeoutMs) override;
+    bool SeekToStart() override;
     void InterruptReader() override;
     void Close() override;
 

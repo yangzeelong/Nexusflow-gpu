@@ -31,6 +31,7 @@ Nexusflow-gpu/
 ├── tests/                         # 单元测试（GoogleTest，目标 nexusflow_gpu_tests）
 ├── examples/                      # 示例程序
 │   ├── hello_gpu/                 #   环境自检（打印版本与 CUDA 开关）
+│   ├── nexstream_pipeline/        #   NexStream 多路硬解 + GpuInferModule + ByteTrack + GPU OSD/SDL3 实时演示（支持 1~64 路）
 │   ├── vision_pipeline/           #   Preprocess → Batcher → Infer(demo) → Postprocess 声明式流水线
 │   └── yolov8_trt/                #   YOLOv8n+TensorRT 端到端流水线与单线程直连基线
 ├── tools/                         # 工具程序
@@ -145,6 +146,27 @@ $env:NF_GPU_TENSORRT_MULTI_ENGINE   = "C:\Code\Nexusflow-gpu\third_party\tiny_mu
 | `GpuTensorRtTest.GpuInferModulePipelineWithTensorRtBackend` | `GpuInferModule` 以 `backend=tensorrt` 在 Pipeline 中端到端流转 |
 
 参考环境实测：TensorRT 10.14.1.48 + RTX 4070 SUPER，`GpuTensorRtTest` 8/8 通过；全量回归 35 个用例通过（无 SKIP）为 **v0.2.0 时期记录**。v0.3.0 当前全量单测为 **210 tests / 24 suites（210 passed，exit 0）**，见 `docs/v0.3.0/test-report.md`。
+
+### NexStream 多路实时演示（1~64 路）
+
+启用 `NF_GPU_ENABLE_CUDA=ON`、`NF_GPU_ENABLE_TENSORRT=ON` 并检测到 NexStream（>= 0.4.1）时会自动构建 `nexusflow_gpu_nexstream_demo`（检测到 SDL3 时启用跨平台窗口显示）。演示程序自动区分本地文件（无损同步解码 + `Seek(0)` 无限循环 + PTS 平滑节流）与直播流（`rtsp://` 等强制 `liveDropOldFrames=true` 可中断热插拔模式），同时展示画布刷新率（Canvas FPS）与多路聚合帧率（Aggregate FPS）：
+
+```powershell
+# Windows 运行前将 FFmpeg / SDL3 / TensorRT bin 加入 PATH
+$env:PATH = "C:\Tools\ffmpeg\bin;C:\Library\SDL3\lib\x64;$PWD\third_party\TensorRT-10.14.1.48\bin;$env:PATH"
+
+# 32 路 1080p 实时窗口（4x4 分页；←/→ 翻页、左键放大、右键返回）
+.\build\examples\Release\nexusflow_gpu_nexstream_demo.exe `
+  --uri third_party/test_clip_1080p.mp4 --engine third_party/yolov8n_dynamic_b32.engine `
+  --width 1920 --height 1080 --routes 32 --page-size 16 --stagger-ms 30
+
+# 64 路 720p 实时窗口（搭配 --skip-interval 2 适配 12 GiB 显卡显存与吞吐）
+.\build\examples\Release\nexusflow_gpu_nexstream_demo.exe `
+  --uri third_party/bus_loop_720p.mp4 --engine third_party/yolov8n_dynamic_b32.engine `
+  --width 1280 --height 720 --routes 64 --page-size 16 --skip-interval 2 --stagger-ms 30
+```
+
+详细 16/32 路同口径性能对比见 [docs/BENCHMARK.md](docs/BENCHMARK.md)。
 
 ### CPU/GPU NMS A/B 结论
 

@@ -2166,3 +2166,64 @@ TEST(GpuSinkModulesTest, DagForkConcurrencyZeroDataRaceZeroCopyFrameRefAndTrackP
     EXPECT_GE(osd->GetTotalRenderedFrames(), static_cast<std::uint64_t>(kFramesPerRoute));
     EXPECT_EQ(0, liveRefs->load(std::memory_order_acquire));
 }
+
+TEST(GpuSinkModulesTest, StructuredOutputDynamicModeGetRouteFrameCountsMatchesActiveRoutes) {
+    if (GpuDevice::GetDeviceCount() == 0) {
+        GTEST_SKIP() << "No GPU device available on this host";
+    }
+
+    auto src = std::make_shared<SinkTestPassiveSource>("dyn_src");
+    auto sink = std::make_shared<GpuStructuredOutputModule>("dyn_struct");
+    Config cfg;
+    cfg.Add("routeCount", 0);  // dynamic route table
+    ASSERT_EQ(ErrorCode::SUCCESS, sink->Configure(cfg));
+
+    PipelineBuilder builder;
+    builder.AddModules(src, sink).Connect(src, sink);
+    auto pipeline = builder.Build(32);
+    ASSERT_NE(nullptr, pipeline);
+    ASSERT_EQ(ErrorCode::SUCCESS, pipeline->Init());
+    ASSERT_EQ(ErrorCode::SUCCESS, pipeline->Start());
+
+    ASSERT_EQ(
+        PushResult::kOk,
+        pipeline->Push("dyn_src", MakeMessage(GpuRouteControlSignal{GpuRouteControlKind::kRouteAdded, 5u, 1u, 1u})));
+    ASSERT_EQ(
+        PushResult::kOk,
+        pipeline->Push("dyn_src", MakeMessage(GpuRouteControlSignal{GpuRouteControlKind::kRouteAdded, 2u, 2u, 2u})));
+    ASSERT_EQ(
+        PushResult::kOk,
+        pipeline->Push("dyn_src", MakeMessage(GpuRouteControlSignal{GpuRouteControlKind::kRouteAdded, 10u, 3u, 3u})));
+
+    auto pushFrames = [&](std::uint32_t routeId, std::uint64_t routeEpoch, int count) {
+        for (int i = 0; i < count; ++i) {
+            FrameStamp st = MakeStamp(routeId, 1u, static_cast<std::uint64_t>(i + 1), routeEpoch);
+            FrameResult fr;
+            fr.routeId = routeId;
+            fr.stamp = st;
+            fr.frameRef = MakeDeviceFrameRef(st, 32, 24, 0x22);
+            fr.frameWidth = 32;
+            fr.frameHeight = 24;
+            ASSERT_EQ(PushResult::kOk, pipeline->Push("dyn_src", MakeMessage(FrameResultBatch{std::move(fr)})));
+        }
+    };
+
+    pushFrames(5u, 1u, 3);
+    pushFrames(2u, 2u, 1);
+    pushFrames(10u, 3u, 2);
+
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+    while (std::chrono::steady_clock::now() < deadline && sink->GetTotalEmittedFrames() < 6u) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+
+    ASSERT_EQ(ErrorCode::SUCCESS, pipeline->Stop());
+    EXPECT_EQ(3u, sink->ActiveRouteCount());
+    const std::vector<std::uint64_t> counts = sink->GetRouteFrameCounts();
+    ASSERT_EQ(3u, counts.size());
+    // Sorted by routeId: route 2 (1 frame), route 5 (3 frames), route 10 (2 frames).
+    EXPECT_EQ(1u, counts[0]);
+    EXPECT_EQ(3u, counts[1]);
+    EXPECT_EQ(2u, counts[2]);
+    ASSERT_EQ(ErrorCode::SUCCESS, pipeline->DeInit());
+}

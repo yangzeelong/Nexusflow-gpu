@@ -1329,3 +1329,363 @@ TEST(GpuRouteHotplugTest, ReconnectEpochIncrementPreventsAbaMismatch) {
     ASSERT_NE(nullptr, batches[1][0].frameRef);
     EXPECT_EQ(bufPtr1, batches[1][0].frameRef->buffer->Data());
 }
+
+// -----------------------------------------------------------------------------
+// 10. MultiStreamSourceModule loopFile = true: SeekToStart() fast path
+// -----------------------------------------------------------------------------
+TEST(GpuRouteHotplugTest, LoopFileSeekFastPathIncrementsStreamEpochWithoutRouteRemoval) {
+    if (GpuDevice::GetDeviceCount() == 0) {
+        GTEST_SKIP() << "No GPU device available on this host";
+    }
+
+    auto liveRefs = std::make_shared<std::atomic<std::int64_t>>(0);
+    auto seekCount = std::make_shared<std::atomic<std::uint64_t>>(0);
+    auto openCount = std::make_shared<std::atomic<std::uint64_t>>(0);
+
+    auto src = std::make_shared<MultiStreamSourceModule>("src_loop_seek");
+    auto sink = std::make_shared<HotplugCollector>("sink_loop_seek");
+
+    src->SetReaderFactory([liveRefs, seekCount, openCount](std::uint32_t routeId, const StreamRouteConfig&) {
+        MockStreamReaderConfig mcfg;
+        mcfg.width = 16;
+        mcfg.height = 16;
+        mcfg.frameIntervalMs = 2;
+        mcfg.maxFrames = 3;
+        mcfg.supportSeek = true;
+        mcfg.seekCount = seekCount;
+        mcfg.liveFrameRefs = liveRefs;
+        mcfg.onOpen = [openCount](std::uint32_t) { openCount->fetch_add(1, std::memory_order_relaxed); };
+        return std::unique_ptr<IStreamReader>(new MockStreamReader(routeId, mcfg));
+    });
+
+    PipelineBuilder builder;
+    builder.AddModules(src, sink).Connect(src, sink);
+    auto pipeline = builder.Build(64);
+    ASSERT_NE(nullptr, pipeline);
+    pipeline->GetContext()->WithQueueFullPolicy(QueueFullPolicy::kBlock);
+    ASSERT_EQ(ErrorCode::SUCCESS, pipeline->Init());
+    ASSERT_EQ(ErrorCode::SUCCESS, pipeline->Start());
+
+    StreamRouteConfig cfg;
+    cfg.uri = "local_clip.mp4";
+    cfg.liveDropOldFrames = false;
+    cfg.loopFile = true;
+    cfg.paceByPts = false;
+
+    std::uint64_t routeEpoch = 0;
+    ASSERT_EQ(RouteOpStatus::kOk, src->AddRoute(0u, cfg, &routeEpoch));
+    EXPECT_EQ(1u, routeEpoch);
+
+    ASSERT_TRUE(sink->WaitFrames(10u, std::chrono::seconds(3)));
+    EXPECT_EQ(RouteLifecycleState::kActive, src->GetRouteState(0u));
+    EXPECT_EQ(1u, openCount->load(std::memory_order_relaxed));
+    EXPECT_GE(seekCount->load(std::memory_order_relaxed), 2u);
+
+    {
+        const auto frames = sink->Frames();
+        ASSERT_GE(frames.size(), 10u);
+        std::unordered_set<std::uint64_t> seenStreamEpochs;
+        std::uint64_t prevStreamEpoch = 0;
+        for (std::size_t i = 0; i < frames.size(); ++i) {
+            const FrameKey key = frames[i].EffectiveStamp().key;
+            EXPECT_EQ(routeEpoch, key.routeEpoch);
+            EXPECT_GE(key.epoch, prevStreamEpoch);
+            prevStreamEpoch = key.epoch;
+            seenStreamEpochs.insert(key.epoch);
+        }
+        EXPECT_GE(seenStreamEpochs.size(), 3u);
+    }
+
+    // No kRouteRemoved should be emitted while looping.
+    const auto ctrlsBeforeRemove = sink->Controls();
+    for (std::size_t i = 0; i < ctrlsBeforeRemove.size(); ++i) {
+        EXPECT_NE(GpuRouteControlKind::kRouteRemoved, ctrlsBeforeRemove[i].kind);
+    }
+
+    ASSERT_EQ(RouteOpStatus::kOk, src->RemoveRoute(0u, 1000));
+    EXPECT_EQ(RouteLifecycleState::kClosed, src->GetRouteState(0u));
+    ASSERT_TRUE(
+        sink->WaitControlMatch(GpuRouteControlKind::kRouteRemoved, 0u, routeEpoch, std::chrono::milliseconds(1500)));
+
+    ASSERT_EQ(ErrorCode::SUCCESS, pipeline->Stop());
+    sink->ClearAll();
+    ASSERT_EQ(ErrorCode::SUCCESS, pipeline->DeInit());
+    EXPECT_EQ(0, liveRefs->load(std::memory_order_acquire));
+}
+
+// -----------------------------------------------------------------------------
+// 11. MultiStreamSourceModule loopFile: reopen fallback, loopFile=false,
+//     and 0-frame EOF anti-spin guard
+// -----------------------------------------------------------------------------
+TEST(GpuRouteHotplugTest, LoopFileReopenFallbackNonLoopingAndZeroFrameEofGuard) {
+    if (GpuDevice::GetDeviceCount() == 0) {
+        GTEST_SKIP() << "No GPU device available on this host";
+    }
+
+    class EmptyEofReader final : public IStreamReader {
+    public:
+        explicit EmptyEofReader(std::shared_ptr<std::atomic<std::uint64_t>> opens) : m_opens(std::move(opens)) {}
+        bool Open(const StreamRouteConfig&) override {
+            if (m_opens) {
+                m_opens->fetch_add(1, std::memory_order_relaxed);
+            }
+            return true;
+        }
+        StreamReadResult ReadFrame(int) override {
+            StreamReadResult r;
+            r.status = m_interrupted.load(std::memory_order_acquire) ? StreamReadStatus::kInterrupted
+                                                                     : StreamReadStatus::kEndOfStream;
+            r.errorMessage = "empty file EOF";
+            return r;
+        }
+        void InterruptReader() override { m_interrupted.store(true, std::memory_order_release); }
+        void Close() override { InterruptReader(); }
+
+    private:
+        std::shared_ptr<std::atomic<std::uint64_t>> m_opens;
+        std::atomic<bool> m_interrupted{false};
+    };
+
+    auto liveRefs = std::make_shared<std::atomic<std::int64_t>>(0);
+    auto reopenOpens = std::make_shared<std::atomic<std::uint64_t>>(0);
+    auto noLoopOpens = std::make_shared<std::atomic<std::uint64_t>>(0);
+    auto emptyOpens = std::make_shared<std::atomic<std::uint64_t>>(0);
+
+    auto src = std::make_shared<MultiStreamSourceModule>("src_loop_variants");
+    auto sink = std::make_shared<HotplugCollector>("sink_loop_variants");
+
+    src->SetReaderFactory([liveRefs, reopenOpens, noLoopOpens, emptyOpens](
+                              std::uint32_t routeId, const StreamRouteConfig&) -> std::unique_ptr<IStreamReader> {
+        if (routeId == 2u) {
+            return std::unique_ptr<IStreamReader>(new EmptyEofReader(emptyOpens));
+        }
+        MockStreamReaderConfig mcfg;
+        mcfg.width = 16;
+        mcfg.height = 16;
+        mcfg.frameIntervalMs = 2;
+        mcfg.maxFrames = 2;
+        mcfg.supportSeek = false;
+        mcfg.liveFrameRefs = liveRefs;
+        auto counter = (routeId == 0u) ? reopenOpens : noLoopOpens;
+        mcfg.onOpen = [counter](std::uint32_t) { counter->fetch_add(1, std::memory_order_relaxed); };
+        return std::unique_ptr<IStreamReader>(new MockStreamReader(routeId, mcfg));
+    });
+
+    PipelineBuilder builder;
+    builder.AddModules(src, sink).Connect(src, sink);
+    auto pipeline = builder.Build(64);
+    ASSERT_NE(nullptr, pipeline);
+    pipeline->GetContext()->WithQueueFullPolicy(QueueFullPolicy::kBlock);
+    ASSERT_EQ(ErrorCode::SUCCESS, pipeline->Init());
+    ASSERT_EQ(ErrorCode::SUCCESS, pipeline->Start());
+
+    // Route 0: loopFile=true with non-seekable reader -> reopens and advances streamEpoch.
+    StreamRouteConfig reopenCfg;
+    reopenCfg.uri = "reopen_clip.mp4";
+    reopenCfg.liveDropOldFrames = false;
+    reopenCfg.loopFile = true;
+    reopenCfg.paceByPts = false;
+    ASSERT_EQ(RouteOpStatus::kOk, src->AddRoute(0u, reopenCfg));
+
+    // Route 1: loopFile=false -> emits exactly 2 frames then stays Active at EOF.
+    StreamRouteConfig noLoopCfg;
+    noLoopCfg.uri = "once_clip.mp4";
+    noLoopCfg.liveDropOldFrames = false;
+    noLoopCfg.loopFile = false;
+    noLoopCfg.paceByPts = false;
+    ASSERT_EQ(RouteOpStatus::kOk, src->AddRoute(1u, noLoopCfg));
+
+    // Route 2: 0-frame EOF reader with loopFile=true -> bounded to 3 attempts, never spins.
+    StreamRouteConfig emptyCfg;
+    emptyCfg.uri = "empty_clip.mp4";
+    emptyCfg.liveDropOldFrames = false;
+    emptyCfg.loopFile = true;
+    emptyCfg.paceByPts = false;
+    ASSERT_EQ(RouteOpStatus::kOk, src->AddRoute(2u, emptyCfg));
+
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(4);
+    while (std::chrono::steady_clock::now() < deadline) {
+        if (reopenOpens->load(std::memory_order_relaxed) >= 3u && emptyOpens->load(std::memory_order_relaxed) >= 3u) {
+            break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(15));
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(120));
+
+    EXPECT_GE(reopenOpens->load(std::memory_order_relaxed), 3u);
+    EXPECT_EQ(1u, noLoopOpens->load(std::memory_order_relaxed));
+    EXPECT_EQ(3u, emptyOpens->load(std::memory_order_relaxed));
+    EXPECT_EQ(RouteLifecycleState::kActive, src->GetRouteState(0u));
+    EXPECT_EQ(RouteLifecycleState::kActive, src->GetRouteState(1u));
+    EXPECT_EQ(RouteLifecycleState::kActive, src->GetRouteState(2u));
+
+    {
+        const auto frames = sink->Frames();
+        std::size_t route1Frames = 0;
+        std::unordered_set<std::uint64_t> route0Epochs;
+        for (std::size_t i = 0; i < frames.size(); ++i) {
+            const FrameKey key = frames[i].EffectiveStamp().key;
+            if (key.sourceId == 0u) {
+                route0Epochs.insert(key.epoch);
+            } else if (key.sourceId == 1u) {
+                ++route1Frames;
+            }
+        }
+        EXPECT_GE(route0Epochs.size(), 3u);
+        EXPECT_EQ(2u, route1Frames);
+    }
+
+    ASSERT_EQ(RouteOpStatus::kOk, src->RemoveRoute(0u, 1000));
+    ASSERT_EQ(RouteOpStatus::kOk, src->RemoveRoute(1u, 1000));
+    ASSERT_EQ(RouteOpStatus::kOk, src->RemoveRoute(2u, 1000));
+
+    ASSERT_EQ(ErrorCode::SUCCESS, pipeline->Stop());
+    sink->ClearAll();
+    ASSERT_EQ(ErrorCode::SUCCESS, pipeline->DeInit());
+    EXPECT_EQ(0, liveRefs->load(std::memory_order_acquire));
+}
+
+// -----------------------------------------------------------------------------
+// 12. Local file mode: PTS pacing + thread-safe shutdown (no Close/ReadFrame race)
+// -----------------------------------------------------------------------------
+TEST(GpuRouteHotplugTest, LocalFilePtsPacingAndSafeShutdownNoConcurrentClose) {
+    if (GpuDevice::GetDeviceCount() == 0) {
+        GTEST_SKIP() << "No GPU device available on this host";
+    }
+
+    class SyncFileGuardReader final : public IStreamReader {
+    public:
+        SyncFileGuardReader(std::uint32_t routeId,
+                            MockStreamReaderConfig cfg,
+                            std::shared_ptr<std::atomic<int>> concurrentCloseRaces)
+            : m_inner(routeId, std::move(cfg)), m_races(std::move(concurrentCloseRaces)) {}
+
+        bool Open(const StreamRouteConfig& cfg) override { return m_inner.Open(cfg); }
+
+        StreamReadResult ReadFrame(int timeoutMs) override {
+            m_inRead.store(true, std::memory_order_release);
+            StreamReadResult res = m_inner.ReadFrame(timeoutMs);
+            m_inRead.store(false, std::memory_order_release);
+            return res;
+        }
+
+        bool SeekToStart() override { return m_inner.SeekToStart(); }
+
+        void InterruptReader() override { m_inner.InterruptReader(); }
+
+        void Close() override {
+            if (m_inRead.load(std::memory_order_acquire) && m_races) {
+                m_races->fetch_add(1, std::memory_order_relaxed);
+            }
+            m_inner.Close();
+        }
+
+    private:
+        MockStreamReader m_inner;
+        std::atomic<bool> m_inRead{false};
+        std::shared_ptr<std::atomic<int>> m_races;
+    };
+
+    auto liveRefs = std::make_shared<std::atomic<std::int64_t>>(0);
+    auto closeRaces = std::make_shared<std::atomic<int>>(0);
+
+    auto src = std::make_shared<MultiStreamSourceModule>("src_local_pace");
+    auto sink = std::make_shared<HotplugCollector>("sink_local_pace");
+
+    src->SetReaderFactory([liveRefs, closeRaces](std::uint32_t routeId, const StreamRouteConfig&) {
+        MockStreamReaderConfig mcfg;
+        mcfg.width = 16;
+        mcfg.height = 16;
+        mcfg.frameIntervalMs = 0;
+        mcfg.framePtsStepUs = 40000;  // 25 fps (40 ms/frame)
+        mcfg.maxFrames = 100;
+        mcfg.supportSeek = true;
+        mcfg.liveFrameRefs = liveRefs;
+        return std::unique_ptr<IStreamReader>(new SyncFileGuardReader(routeId, mcfg, closeRaces));
+    });
+
+    PipelineBuilder builder;
+    builder.AddModules(src, sink).Connect(src, sink);
+    auto pipeline = builder.Build(64);
+    ASSERT_NE(nullptr, pipeline);
+    pipeline->GetContext()->WithQueueFullPolicy(QueueFullPolicy::kBlock);
+    ASSERT_EQ(ErrorCode::SUCCESS, pipeline->Init());
+    ASSERT_EQ(ErrorCode::SUCCESS, pipeline->Start());
+
+    StreamRouteConfig pacedCfg;
+    pacedCfg.uri = "paced_local.mp4";
+    pacedCfg.liveDropOldFrames = false;
+    pacedCfg.loopFile = true;
+    pacedCfg.paceByPts = true;
+
+    const auto t0 = std::chrono::steady_clock::now();
+    ASSERT_EQ(RouteOpStatus::kOk, src->AddRoute(0u, pacedCfg));
+    // 6 frames at 40 ms PTS step should span ~200 ms wall clock (check >= 120 ms for scheduling slack).
+    ASSERT_TRUE(sink->WaitFrames(6u, std::chrono::seconds(3)));
+    const auto paceElapsedMs =
+        std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
+    EXPECT_GE(paceElapsedMs, 120);
+
+    // Removing while sleeping in PTS pacing must wake immediately without waiting full timeout.
+    const auto remStart = std::chrono::steady_clock::now();
+    ASSERT_EQ(RouteOpStatus::kOk, src->RemoveRoute(0u, 1000));
+    const auto remElapsedMs =
+        std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - remStart).count();
+    EXPECT_LT(remElapsedMs, 250);
+    EXPECT_EQ(RouteLifecycleState::kClosed, src->GetRouteState(0u));
+
+    // Add a long-PTS-step route (500 ms/frame) so the reader is guaranteed to be sleeping in
+    // gateCv.wait_until(), and verify RemoveRoute() wakes it immediately (< 200 ms) without lost wakeup.
+    {
+        auto longSrc = std::make_shared<MultiStreamSourceModule>("src_long_pace_wake");
+        auto longSink = std::make_shared<HotplugCollector>("sink_long_pace_wake");
+        longSrc->SetReaderFactory([liveRefs, closeRaces](std::uint32_t routeId, const StreamRouteConfig&) {
+            MockStreamReaderConfig mcfg;
+            mcfg.width = 16;
+            mcfg.height = 16;
+            mcfg.frameIntervalMs = 0;
+            mcfg.framePtsStepUs = 500000;  // 500 ms/frame -> enters long PTS wait on frame 1
+            mcfg.maxFrames = 100;
+            mcfg.supportSeek = true;
+            mcfg.liveFrameRefs = liveRefs;
+            return std::unique_ptr<IStreamReader>(new SyncFileGuardReader(routeId, mcfg, closeRaces));
+        });
+
+        PipelineBuilder longBuilder;
+        longBuilder.AddModules(longSrc, longSink).Connect(longSrc, longSink);
+        auto longPipe = longBuilder.Build(16);
+        ASSERT_NE(nullptr, longPipe);
+        longPipe->GetContext()->WithQueueFullPolicy(QueueFullPolicy::kBlock);
+        ASSERT_EQ(ErrorCode::SUCCESS, longPipe->Init());
+        ASSERT_EQ(ErrorCode::SUCCESS, longPipe->Start());
+
+        ASSERT_EQ(RouteOpStatus::kOk, longSrc->AddRoute(0u, pacedCfg));
+        ASSERT_TRUE(longSink->WaitFrames(1u, std::chrono::seconds(2)));
+        // Allow reader thread to advance to frame 1 and enter the 500 ms gateCv.wait_until().
+        std::this_thread::sleep_for(std::chrono::milliseconds(30));
+
+        const auto longRemStart = std::chrono::steady_clock::now();
+        ASSERT_EQ(RouteOpStatus::kOk, longSrc->RemoveRoute(0u, 1000));
+        const auto longRemMs =
+            std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - longRemStart)
+                .count();
+        EXPECT_LT(longRemMs, 200);
+        EXPECT_EQ(RouteLifecycleState::kClosed, longSrc->GetRouteState(0u));
+
+        ASSERT_EQ(ErrorCode::SUCCESS, longPipe->Stop());
+        longSink->ClearAll();
+        ASSERT_EQ(ErrorCode::SUCCESS, longPipe->DeInit());
+    }
+
+    // Add 8 concurrent local-file paced routes and tear down directly via Stop() + DeInit().
+    for (std::uint32_t r = 1u; r <= 8u; ++r) {
+        ASSERT_EQ(RouteOpStatus::kOk, src->AddRoute(r, pacedCfg));
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(80));
+
+    ASSERT_EQ(ErrorCode::SUCCESS, pipeline->Stop());
+    sink->ClearAll();
+    ASSERT_EQ(ErrorCode::SUCCESS, pipeline->DeInit());
+    EXPECT_EQ(0, closeRaces->load(std::memory_order_relaxed));
+    EXPECT_EQ(0, liveRefs->load(std::memory_order_acquire));
+}
