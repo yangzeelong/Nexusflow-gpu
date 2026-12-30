@@ -25,12 +25,6 @@ namespace gpu {
 
 namespace {
 
-bool IsLiveNetworkUri(const std::string& uri) {
-    return uri.rfind("rtsp://", 0) == 0 || uri.rfind("rtsps://", 0) == 0 || uri.rfind("rtmp://", 0) == 0 ||
-           uri.rfind("rtmps://", 0) == 0 || uri.rfind("srt://", 0) == 0 || uri.rfind("udp://", 0) == 0 ||
-           uri.rfind("rtp://", 0) == 0 || uri.rfind("http://", 0) == 0 || uri.rfind("https://", 0) == 0;
-}
-
 #if NF_GPU_HAS_NEXSTREAM
 constexpr std::size_t kMaxConcurrentNexStreamOpens = 4u;
 
@@ -60,7 +54,9 @@ std::int64_t NexStreamPtsToUs(const nexstream::VideoFrame& frame) {
 class NexStreamReader : public IStreamReader {
 public:
     NexStreamReader(std::uint32_t routeId, int defaultDeviceId)
-        : m_routeId(routeId), m_defaultDeviceId(defaultDeviceId), m_inFlightGate(std::make_shared<InFlightGate>()) {}
+        : m_routeId(routeId),
+          m_defaultDeviceId(defaultDeviceId),
+          m_pendingFrameGate(std::make_shared<PendingFrameGate>()) {}
 
     ~NexStreamReader() override { Close(); }
 
@@ -70,7 +66,7 @@ public:
         }
 
         m_deviceId = cfg.deviceId >= 0 ? cfg.deviceId : m_defaultDeviceId;
-        m_maxInFlightFrames = std::max<std::size_t>(cfg.maxInFlightFrames, 1u);
+        m_maxPendingFrames = std::max<std::size_t>(cfg.maxPendingFrames, 1u);
 
         const bool isLiveNetwork = IsLiveNetworkUri(cfg.uri);
         bool effectiveLiveMode = cfg.liveDropOldFrames;
@@ -201,14 +197,14 @@ public:
             return result;
         }
 
-        // Bound per-route in-flight surfaces BEFORE decoding so NVDEC pools are never
+        // Bound per-route pending GPU surfaces BEFORE decoding so NVDEC pools are never
         // exhausted and stop/remove requests are observed within <= timeoutMs.
         {
             const int boundedWaitMs = std::max(1, timeoutMs);
-            std::unique_lock<std::mutex> lock(m_inFlightGate->mutex);
+            std::unique_lock<std::mutex> lock(m_pendingFrameGate->mutex);
             const bool slotReady =
-                m_inFlightGate->cv.wait_for(lock, std::chrono::milliseconds(boundedWaitMs), [this]() {
-                    return m_inFlightGate->inFlight < m_maxInFlightFrames ||
+                m_pendingFrameGate->cv.wait_for(lock, std::chrono::milliseconds(boundedWaitMs), [this]() {
+                    return m_pendingFrameGate->pendingFrames < m_maxPendingFrames ||
                            m_interrupted.load(std::memory_order_acquire);
                 });
             if (m_interrupted.load(std::memory_order_acquire)) {
@@ -219,25 +215,25 @@ public:
                 result.status = StreamReadStatus::kTimeout;
                 return result;
             }
-            ++m_inFlightGate->inFlight;
+            ++m_pendingFrameGate->pendingFrames;
         }
 
-        struct InFlightSlotGuard {
-            std::shared_ptr<InFlightGate> gate;
+        struct PendingFrameSlotGuard {
+            std::shared_ptr<PendingFrameGate> gate;
             bool armed = true;
-            ~InFlightSlotGuard() {
+            ~PendingFrameSlotGuard() {
                 if (armed && gate) {
                     {
                         std::lock_guard<std::mutex> lk(gate->mutex);
-                        if (gate->inFlight > 0) {
-                            --gate->inFlight;
+                        if (gate->pendingFrames > 0) {
+                            --gate->pendingFrames;
                         }
                     }
                     gate->cv.notify_all();
                 }
             }
             void Dismiss() { armed = false; }
-        } slotGuard{m_inFlightGate, true};
+        } slotGuard{m_pendingFrameGate, true};
 
         auto frameRes = reader->ReadFrame();
         if (m_interrupted.load(std::memory_order_acquire)) {
@@ -296,7 +292,7 @@ public:
             }
         }
 
-        auto gate = m_inFlightGate;
+        auto gate = m_pendingFrameGate;
         auto frameHolder = std::make_shared<nexstream::VideoFrame>(std::move(vf));
         auto wrappedBuf = GpuBuffer::WrapExternal(
             frameHolder->PlaneData(0), bytes, m_deviceId, MemoryType::kDevice, [frameHolder, gate](void*) mutable {
@@ -304,8 +300,8 @@ public:
                 if (gate) {
                     {
                         std::lock_guard<std::mutex> lk(gate->mutex);
-                        if (gate->inFlight > 0) {
-                            --gate->inFlight;
+                        if (gate->pendingFrames > 0) {
+                            --gate->pendingFrames;
                         }
                     }
                     gate->cv.notify_all();
@@ -353,11 +349,11 @@ public:
 
     void InterruptReader() override {
         m_interrupted.store(true, std::memory_order_release);
-        if (m_inFlightGate) {
+        if (m_pendingFrameGate) {
             {
-                std::lock_guard<std::mutex> lk(m_inFlightGate->mutex);
+                std::lock_guard<std::mutex> lk(m_pendingFrameGate->mutex);
             }
-            m_inFlightGate->cv.notify_all();
+            m_pendingFrameGate->cv.notify_all();
         }
         // NexStream thread-safety contract: cross-thread VideoReader::Close() is ONLY
         // safe when liveDropOldFrames == true. In synchronous offline mode (local file),
@@ -391,17 +387,17 @@ public:
     }
 
 private:
-    struct InFlightGate {
+    struct PendingFrameGate {
         std::mutex mutex;
         std::condition_variable cv;
-        std::size_t inFlight = 0;
+        std::size_t pendingFrames = 0;
     };
 
     std::uint32_t m_routeId = 0;
     int m_defaultDeviceId = 0;
     int m_deviceId = 0;
-    std::size_t m_maxInFlightFrames = 4;
-    std::shared_ptr<InFlightGate> m_inFlightGate;
+    std::size_t m_maxPendingFrames = 4;
+    std::shared_ptr<PendingFrameGate> m_pendingFrameGate;
 
     std::atomic<bool> m_liveDropOldFrames{true};
     std::atomic<bool> m_interrupted{false};
@@ -669,6 +665,40 @@ ModuleSchema MultiStreamSourceModule::GetSchema() {
     schema.params = {
         {"perRouteStagingCapacity", ParamType::kInt, "4", "Bounded per-route staging queue depth (>= 1).", false},
         {"dispatchWaitMs", ParamType::kInt, "5", "Bounded worker wait (ms) when all queues are empty (>= 1).", false},
+        {"uri",
+         ParamType::kString,
+         "",
+         "Optional initial source URI string (with routeCount) or routeId->URI/config map for YAML pipelines.",
+         false},
+        {"routeCount", ParamType::kInt, "1", "Number of initial routes to expand when uri is a string (>= 1).", false},
+        {"outputWidth",
+         ParamType::kInt,
+         "0",
+         "Default decoded output width for YAML-configured routes (0=native).",
+         false},
+        {"outputHeight",
+         ParamType::kInt,
+         "0",
+         "Default decoded output height for YAML-configured routes (0=native).",
+         false},
+        {"skipInterval", ParamType::kInt, "1", "Default frame skip interval (>= 1) for YAML-configured routes.", false},
+        {"maxPendingFrames", ParamType::kInt, "4", "Default max pending GPU surfaces (>= 1) per route.", false},
+        {"staggerMs",
+         ParamType::kInt,
+         "0",
+         "Delay (ms) between adding consecutive YAML-configured initial routes.",
+         false},
+        {"liveDropOldFrames",
+         ParamType::kBool,
+         "",
+         "Optional override for YAML routes (default: auto by URI scheme).",
+         false},
+        {"loopFile", ParamType::kBool, "", "Optional override for YAML routes (default: true for local files).", false},
+        {"paceByPts",
+         ParamType::kBool,
+         "",
+         "Optional override for YAML routes (default: true for local files).",
+         false},
         {"deviceId", ParamType::kInt, "0", "GPU device index (>= 0).", false},
         {"enableGpuTiming", ParamType::kBool, "false", "Enable per-call GPU timing metrics.", false},
     };
@@ -681,18 +711,17 @@ ErrorCode MultiStreamSourceModule::Configure(const Config& config) {
         return baseCode;
     }
 
-    const int stagingCap =
-        config.GetValueOrDefault<int>("perRouteStagingCapacity", static_cast<int>(m_perRouteStagingCapacity));
-    const int waitMs = config.GetValueOrDefault<int>("dispatchWaitMs", m_dispatchWaitMs);
-    if (stagingCap < 1 || waitMs < 1) {
-        LOG_ERROR("MultiStreamSourceModule '{}': invalid config (perRouteStagingCapacity={}, dispatchWaitMs={})",
-                  GetModuleName(),
-                  stagingCap,
-                  waitMs);
+    MultiStreamSourceConfig parsed;
+    std::string parseErr;
+    if (!MultiStreamSourceConfig::Parse(config, parsed, &parseErr)) {
+        LOG_ERROR("MultiStreamSourceModule '{}': invalid config: {}", GetModuleName(), parseErr);
         return ErrorCode::FAILURE;
     }
-    m_perRouteStagingCapacity = static_cast<std::size_t>(stagingCap);
-    m_dispatchWaitMs = waitMs;
+
+    m_perRouteStagingCapacity = parsed.perRouteStagingCapacity;
+    m_dispatchWaitMs = parsed.dispatchWaitMs;
+    m_bootstrapStaggerMs = parsed.staggerMs;
+    m_initialRoutes = std::move(parsed.initialRoutes);
     return ErrorCode::SUCCESS;
 }
 
@@ -702,16 +731,7 @@ void MultiStreamSourceModule::SetReaderFactory(StreamReaderFactory factory) {
 }
 
 bool MultiStreamSourceModule::ValidateRouteConfig(const StreamRouteConfig& cfg) {
-    if (cfg.uri.empty()) {
-        return false;
-    }
-    if (cfg.outputWidth < 0 || cfg.outputHeight < 0) {
-        return false;
-    }
-    if (cfg.skipInterval < 1 || cfg.maxInFlightFrames < 1) {
-        return false;
-    }
-    return true;
+    return ValidateStreamRouteConfig(cfg);
 }
 
 void MultiStreamSourceModule::VerifyBlockPolicyOrThrow() const {
@@ -741,6 +761,8 @@ ErrorCode MultiStreamSourceModule::OnGpuInit() {
         m_deinitializing = false;
         m_deinitFlag.store(false, std::memory_order_release);
     }
+    m_pendingBootstrapIndex = 0;
+    m_nextBootstrapTime = std::chrono::steady_clock::time_point::min();
     m_firstProcessPolicyVerified.store(false, std::memory_order_release);
     EnsureReaperStarted();
     return ErrorCode::SUCCESS;
@@ -1627,6 +1649,37 @@ void MultiStreamSourceModule::ProcessGpu(Message& /*inputMessage*/, GpuStream& /
         m_firstProcessPolicyVerified.store(true, std::memory_order_release);
     }
 
+    // Lazily bootstrap YAML-configured initial routes after pipeline->Start(),
+    // honoring optional staggerMs without blocking Init() or Stop().
+    int effectiveWaitMs = m_dispatchWaitMs;
+    while (m_pendingBootstrapIndex < m_initialRoutes.size()) {
+        if (m_deinitFlag.load(std::memory_order_acquire)) {
+            return;
+        }
+        const auto now = std::chrono::steady_clock::now();
+        if (m_pendingBootstrapIndex > 0 && m_bootstrapStaggerMs > 0 && now < m_nextBootstrapTime) {
+            const auto remMs = std::chrono::duration_cast<std::chrono::milliseconds>(m_nextBootstrapTime - now).count();
+            effectiveWaitMs = std::max(1, std::min(m_dispatchWaitMs, static_cast<int>(remMs) + 1));
+            break;
+        }
+        const InitialRouteSpec& spec = m_initialRoutes[m_pendingBootstrapIndex++];
+        const RouteOpStatus addStatus = AddRoute(spec.routeId, spec.config);
+        if (addStatus == RouteOpStatus::kShuttingDown) {
+            return;
+        }
+        if (addStatus != RouteOpStatus::kOk && addStatus != RouteOpStatus::kAlreadyExists) {
+            LOG_WARN("MultiStreamSourceModule '{}': failed to add YAML initial route {} (status={})",
+                     GetModuleName(),
+                     spec.routeId,
+                     static_cast<int>(addStatus));
+        }
+        if (m_bootstrapStaggerMs > 0 && m_pendingBootstrapIndex < m_initialRoutes.size()) {
+            m_nextBootstrapTime = std::chrono::steady_clock::now() + std::chrono::milliseconds(m_bootstrapStaggerMs);
+            effectiveWaitMs = std::max(1, std::min(m_dispatchWaitMs, m_bootstrapStaggerMs));
+            break;
+        }
+    }
+
     GpuRouteControlSignal pendingCtrl;
     bool hasCtrl = false;
     GpuFrame pendingFrame;
@@ -1638,7 +1691,7 @@ void MultiStreamSourceModule::ProcessGpu(Message& /*inputMessage*/, GpuStream& /
         if (m_deinitializing) {
             return;
         }
-        const bool wokeWithWork = m_dispatchCv.wait_for(lock, std::chrono::milliseconds(m_dispatchWaitMs), [this]() {
+        const bool wokeWithWork = m_dispatchCv.wait_for(lock, std::chrono::milliseconds(effectiveWaitMs), [this]() {
             return m_deinitializing || !m_controlQueue.empty() || HasAnyQueuedDataLocked();
         });
         if (m_deinitializing) {

@@ -265,17 +265,12 @@ $env:NF_GPU_TENSORRT_MULTI_ENGINE   = "C:\Code\Nexusflow-gpu\third_party\tiny_mu
 ### 6.4 32 / 64 路复现命令
 
 ```powershell
-$env:PATH = "C:\Tools\ffmpeg\bin;C:\Library\SDL3\lib\x64;$PWD\third_party\TensorRT-10.14.1.48\bin;$env:PATH"
+# 推荐：使用跨平台启动脚本 + YAML 预设（自动注入 FFmpeg/SDL3/TensorRT 动态库路径）
+python scripts/run_nexstream_demo.py --config examples/nexstream_pipeline/configs/32ch_1080p.yaml
+python scripts/run_nexstream_demo.py --config examples/nexstream_pipeline/configs/64ch_1080p.yaml
 
-# 32 路 1080p 窗口播放（4x4 分页，错峰 30ms）
-.\build\examples\Release\nexusflow_gpu_nexstream_demo.exe `
-  --uri third_party/test_clip_1080p.mp4 --engine third_party/yolov8n_dynamic_b32.engine `
-  --width 1920 --height 1080 --routes 32 --page-size 16 --stagger-ms 30
-
-# 64 路 720p 窗口播放（12 GiB 显卡推荐搭配 --skip-interval 2）
-.\build\examples\Release\nexusflow_gpu_nexstream_demo.exe `
-  --uri third_party/bus_loop_720p.mp4 --engine third_party/yolov8n_dynamic_b32.engine `
-  --width 1280 --height 720 --routes 64 --page-size 16 --skip-interval 2 --stagger-ms 30
+# 叠加 CLI 参数覆盖 YAML（例如无窗口 15 秒压测）
+python scripts/run_nexstream_demo.py --config examples/nexstream_pipeline/configs/32ch_1080p.yaml --headless --duration 15
 ```
 
 

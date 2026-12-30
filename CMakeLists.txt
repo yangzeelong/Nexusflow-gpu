@@ -150,6 +150,7 @@ set(NF_GPU_SOURCES
   src/pipeline/infer/RoiBatchAggregator.cpp
   src/pipeline/sink/GpuStructuredOutputModule.cpp
   src/pipeline/sink/GpuTilingOsdModule.cpp
+  src/pipeline/source/MultiStreamSourceConfig.cpp
   src/pipeline/source/MultiStreamSourceModule.cpp
   src/pipeline/tracker/ByteTrackModule.cpp
   src/payload/GpuPayload.cpp
