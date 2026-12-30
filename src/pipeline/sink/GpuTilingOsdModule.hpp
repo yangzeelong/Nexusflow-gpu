@@ -52,6 +52,11 @@ public:
 
     std::size_t RouteCount() const { return m_routeCount; }
     std::size_t ActiveRouteCount() const { return m_routeToSlot.size(); }
+    int GetGridCols() const { return m_gridCols; }
+    int GetGridRows() const { return m_gridRows; }
+    int GetTileWidth() const { return m_tileWidth; }
+    int GetTileHeight() const { return m_tileHeight; }
+    std::size_t GetPageSize() const { return m_pageSize; }
     int GetCanvasWidth() const { return m_canvasWidth; }
     int GetCanvasHeight() const { return m_canvasHeight; }
     int GetCurrentPage() const { return UnpackPage(m_viewState.load(std::memory_order_acquire)); }

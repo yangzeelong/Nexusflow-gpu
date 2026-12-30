@@ -29,6 +29,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -1688,4 +1689,127 @@ TEST(GpuRouteHotplugTest, LocalFilePtsPacingAndSafeShutdownNoConcurrentClose) {
     ASSERT_EQ(ErrorCode::SUCCESS, pipeline->DeInit());
     EXPECT_EQ(0, closeRaces->load(std::memory_order_relaxed));
     EXPECT_EQ(0, liveRefs->load(std::memory_order_acquire));
+}
+
+// -----------------------------------------------------------------------------
+// 13. MultiStreamSourceModule YAML initial route map & shorthand bootstrap
+// -----------------------------------------------------------------------------
+TEST(GpuRouteHotplugTest, YamlInitialRouteMapAndShorthandBootstrap) {
+    if (GpuDevice::GetDeviceCount() == 0) {
+        GTEST_SKIP() << "No GPU device available on this host";
+    }
+
+    auto liveRefs = std::make_shared<std::atomic<std::int64_t>>(0);
+    std::mutex openedMu;
+    std::vector<std::pair<std::uint32_t, StreamRouteConfig>> openedRoutes;
+
+    auto src = std::make_shared<MultiStreamSourceModule>("src_yaml_routes");
+    auto sink = std::make_shared<HotplugCollector>("sink_yaml_routes");
+    src->SetReaderFactory([liveRefs, &openedMu, &openedRoutes](std::uint32_t routeId, const StreamRouteConfig& cfg) {
+        {
+            std::lock_guard<std::mutex> lk(openedMu);
+            openedRoutes.emplace_back(routeId, cfg);
+        }
+        MockStreamReaderConfig mcfg;
+        mcfg.width = 16;
+        mcfg.height = 16;
+        mcfg.frameIntervalMs = 2;
+        mcfg.maxFrames = 5;
+        mcfg.supportSeek = true;
+        mcfg.liveFrameRefs = liveRefs;
+        return std::unique_ptr<IStreamReader>(new MockStreamReader(routeId, mcfg));
+    });
+
+    // Reject invalid configs first (unknown route field, non-numeric map key, routeCount + map, routeCount without
+    // uri).
+    {
+        Config badKeyCfg;
+        std::map<std::string, nexusflow::Any> badMap;
+        badMap["cam0"] = std::string("local.mp4");
+        badKeyCfg.Add("uri", badMap);
+        EXPECT_NE(ErrorCode::SUCCESS, src->Configure(badKeyCfg));
+
+        Config badComboCfg;
+        std::map<std::string, nexusflow::Any> okMap;
+        okMap["0"] = std::string("local.mp4");
+        badComboCfg.Add("uri", okMap);
+        badComboCfg.Add("routeCount", 2);
+        EXPECT_NE(ErrorCode::SUCCESS, src->Configure(badComboCfg));
+
+        Config orphanCountCfg;
+        orphanCountCfg.Add("routeCount", 4);
+        EXPECT_NE(ErrorCode::SUCCESS, src->Configure(orphanCountCfg));
+
+        Config badFieldCfg;
+        std::map<std::string, nexusflow::Any> sub;
+        sub["uri"] = std::string("local.mp4");
+        sub["bogusOption"] = 123;
+        std::map<std::string, nexusflow::Any> mapWithBadSub;
+        mapWithBadSub["0"] = sub;
+        badFieldCfg.Add("uri", mapWithBadSub);
+        EXPECT_NE(ErrorCode::SUCCESS, src->Configure(badFieldCfg));
+    }
+
+    // Valid dict/map config with mixed string + per-route override map + non-contiguous numeric keys.
+    Config mapCfg;
+    mapCfg.Add("outputWidth", 320);
+    mapCfg.Add("outputHeight", 240);
+    mapCfg.Add("staggerMs", 15);
+    std::map<std::string, nexusflow::Any> uriMap;
+    uriMap["0"] = std::string("local_a.mp4");
+    std::map<std::string, nexusflow::Any> rtspEntry;
+    rtspEntry["uri"] = std::string("rtsp://127.0.0.1:8554/cam2");
+    rtspEntry["skipInterval"] = 2;
+    uriMap["2"] = rtspEntry;
+    uriMap["10"] = std::string("local_b.mp4");
+    mapCfg.Add("uri", uriMap);
+
+    ASSERT_EQ(ErrorCode::SUCCESS, src->Configure(mapCfg));
+    EXPECT_EQ(3u, src->GetConfiguredInitialRouteCount());
+
+    PipelineBuilder builder;
+    builder.AddModules(src, sink).Connect(src, sink);
+    auto pipeline = builder.Build(64);
+    ASSERT_NE(nullptr, pipeline);
+    pipeline->GetContext()->WithQueueFullPolicy(QueueFullPolicy::kBlock);
+    ASSERT_EQ(ErrorCode::SUCCESS, pipeline->Init());
+    ASSERT_EQ(ErrorCode::SUCCESS, pipeline->Start());
+
+    ASSERT_TRUE(sink->WaitControls(3u, std::chrono::seconds(3)));
+    ASSERT_TRUE(sink->WaitFrames(9u, std::chrono::seconds(3)));
+
+    ASSERT_EQ(ErrorCode::SUCCESS, pipeline->Stop());
+    {
+        std::lock_guard<std::mutex> lk(openedMu);
+        ASSERT_EQ(3u, openedRoutes.size());
+        // Sorted numerically: 0, 2, 10 (not lexicographical "0", "10", "2").
+        EXPECT_EQ(0u, openedRoutes[0].first);
+        EXPECT_EQ("local_a.mp4", openedRoutes[0].second.uri);
+        EXPECT_FALSE(openedRoutes[0].second.liveDropOldFrames);
+        EXPECT_TRUE(openedRoutes[0].second.loopFile);
+        EXPECT_TRUE(openedRoutes[0].second.paceByPts);
+        EXPECT_EQ(320, openedRoutes[0].second.outputWidth);
+
+        EXPECT_EQ(2u, openedRoutes[1].first);
+        EXPECT_EQ("rtsp://127.0.0.1:8554/cam2", openedRoutes[1].second.uri);
+        EXPECT_TRUE(openedRoutes[1].second.liveDropOldFrames);
+        EXPECT_FALSE(openedRoutes[1].second.loopFile);
+        EXPECT_FALSE(openedRoutes[1].second.paceByPts);
+        EXPECT_EQ(2, openedRoutes[1].second.skipInterval);
+
+        EXPECT_EQ(10u, openedRoutes[2].first);
+        EXPECT_EQ("local_b.mp4", openedRoutes[2].second.uri);
+        EXPECT_FALSE(openedRoutes[2].second.liveDropOldFrames);
+    }
+
+    sink->ClearAll();
+    ASSERT_EQ(ErrorCode::SUCCESS, pipeline->DeInit());
+    EXPECT_EQ(0, liveRefs->load(std::memory_order_acquire));
+
+    // Also verify uniform shorthand (uri string + routeCount).
+    Config shorthandCfg;
+    shorthandCfg.Add("uri", std::string("third_party/test_clip_1080p.mp4"));
+    shorthandCfg.Add("routeCount", 4);
+    ASSERT_EQ(ErrorCode::SUCCESS, src->Configure(shorthandCfg));
+    EXPECT_EQ(4u, src->GetConfiguredInitialRouteCount());
 }

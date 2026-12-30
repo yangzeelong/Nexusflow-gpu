@@ -5,6 +5,7 @@
 #include "payload/GpuPayload.hpp"
 #include "pipeline/framework/GpuModuleBase.hpp"
 #include "pipeline/framework/GpuModuleSchema.hpp"
+#include "pipeline/source/MultiStreamSourceConfig.hpp"
 
 #include <atomic>
 #include <chrono>
@@ -40,31 +41,6 @@ enum class RouteLifecycleState {
     kActive,
     kRetiring,
     kClosed,
-};
-
-/// Per-route configuration passed to AddRoute() / ReloadRoute().
-struct StreamRouteConfig {
-    std::string uri;
-    int outputWidth = 0;
-    int outputHeight = 0;
-    /// For live network URIs (`rtsp://`, `rtmp://`, `srt://`, etc.), NexStream
-    /// enforces `liveDropOldFrames = true` so cross-thread `VideoReader::Close()`
-    /// safely unblocks `ReadFrame()`. For local files, setting `false` enables
-    /// lossless synchronous decoding (no 2-frame drop-oldest queue), `Seek(0)`
-    /// looping, and optional PTS wall-clock pacing.
-    bool liveDropOldFrames = true;
-    bool loopFile = true;
-    /// When true in offline file mode (`!liveDropOldFrames`), paces frame delivery
-    /// to wall-clock time based on frame PTS so local files play smoothly at native
-    /// FPS rather than decoding as fast as possible. Ignored when `liveDropOldFrames`
-    /// is true.
-    bool paceByPts = true;
-    int skipInterval = 1;
-    std::size_t maxInFlightFrames = 4;
-    /// 0 means use MultiStreamSourceModule's configured perRouteStagingCapacity (default 4).
-    std::size_t perRouteStagingCapacity = 0;
-    /// -1 means inherit MultiStreamSourceModule's deviceId.
-    int deviceId = -1;
 };
 
 /// Status returned by IStreamReader::ReadFrame().
@@ -231,6 +207,7 @@ public:
     /// Thread-safe inspection helpers.
     RouteLifecycleState GetRouteState(std::uint32_t routeId) const;
     std::size_t GetActiveRouteCount() const;
+    std::size_t GetConfiguredInitialRouteCount() const { return m_initialRoutes.size(); }
     std::uint64_t PeekNextRouteEpoch() const { return m_nextRouteEpoch.load(std::memory_order_acquire); }
     std::size_t GetPerRouteStagingCapacity() const { return m_perRouteStagingCapacity; }
     static bool HasNexStreamBackend();
@@ -298,6 +275,10 @@ private:
 
     std::size_t m_perRouteStagingCapacity = 4;
     int m_dispatchWaitMs = 5;
+    int m_bootstrapStaggerMs = 0;
+    std::vector<InitialRouteSpec> m_initialRoutes;
+    std::size_t m_pendingBootstrapIndex = 0;
+    std::chrono::steady_clock::time_point m_nextBootstrapTime;
 
     mutable std::mutex m_factoryMutex;
     StreamReaderFactory m_readerFactory;

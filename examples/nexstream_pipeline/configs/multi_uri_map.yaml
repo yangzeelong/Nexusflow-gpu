@@ -1,0 +1,89 @@
+# Multi-source dict/map URI example with dual fan-out (GPU OSD window + StructuredOutput)
+# Demonstrates:
+#   - `uri` as a routeId -> URI or routeId -> per-route override map
+#   - Fan-out DAG topology (Tracker -> Display -> Window, Tracker -> StructuredOutput)
+# Run:
+#   python scripts/run_nexstream_demo.py --config examples/nexstream_pipeline/configs/multi_uri_map.yaml
+graph:
+  name: NexStreamMultiUriMapPipeline
+  messageQueueCapacity: 16
+  queueFullPolicy: block
+
+  modules:
+    - name: Source
+      class: MultiStreamSourceModule
+      config:
+        perRouteStagingCapacity: 8
+        dispatchWaitMs: 5
+        outputWidth: 640
+        outputHeight: 360
+        maxPendingFrames: 8
+        uri:
+          0: third_party/test_clip_1080p.mp4
+          1: third_party/test_clip_1080p.mp4
+          2:
+            uri: third_party/test_clip_1080p.mp4
+            skipInterval: 2
+            loopFile: true
+          3:
+            uri: third_party/test_clip_1080p.mp4
+            outputWidth: 320
+            outputHeight: 180
+            skipInterval: 1
+            loopFile: true
+
+    - name: Infer
+      class: GpuInferModule
+      config:
+        backend: tensorrt
+        modelPath: third_party/yolov8n_dynamic_b32.engine
+        deviceId: 0
+        maxBatchSize: 4
+        numContexts: 1
+        overflowPolicy: dropOldest
+        maxBatchWaitMs: 20
+        cropFromObjects: false
+        preprocessor: resize_norm
+        preprocess.targetWidth: 640
+        preprocess.targetHeight: 640
+        preprocess.swapRB: false
+        preprocess.scale: 0.0039215686
+        preprocess.outputName: images
+        postprocessor: yolov8_det
+        postprocess.nmsBackend: gpu
+        postprocess.scoreThreshold: 0.25
+        postprocess.nmsIouThreshold: 0.45
+        postprocess.maxDetections: 100
+
+    - name: Tracker
+      class: ByteTrackModule
+
+    - name: Display
+      class: GpuTilingOsdModule
+      config:
+        routeCount: 0
+        gridCols: 2
+        gridRows: 2
+        pageSize: 4
+        tileWidth: 640
+        tileHeight: 360
+
+    - name: Window
+      class: SdlWindowSink
+
+    - name: StructuredOutput
+      class: GpuStructuredOutputModule
+      config:
+        routeCount: 0
+
+  connections:
+    - from: Source
+      to: Infer
+    - from: Infer
+      to: Tracker
+    - from: Tracker
+      to: Display
+    - from: Display
+      to: Window
+    - from: Tracker
+      to: StructuredOutput

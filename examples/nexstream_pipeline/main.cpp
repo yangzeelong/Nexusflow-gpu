@@ -11,6 +11,7 @@
 
 #include <nexusflow/Logging.hpp>
 #include <nexusflow/Metrics.hpp>
+#include <nexusflow/ModuleFactory.hpp>
 #include <nexusflow/Pipeline.hpp>
 #include <nexusflow/PipelineBuilder.hpp>
 #include <nexusflow/PipelineContext.hpp>
@@ -33,6 +34,7 @@
 #include <fstream>
 #include <limits>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <thread>
 #include <utility>
@@ -89,7 +91,7 @@ GridLayout ComputeGrid(int routes) {
 /// `GpuFrame` emitted by `GpuTilingOsdModule`, DMAs directly into recycled
 /// pinned-host memory (zero per-frame heap allocation and zero CPU memcpy when
 /// canvas pitch already matches 4-byte DIB alignment), and publishes to `FrameSlot`.
-class GpuFrameToSlotSink final : public GpuModuleBase {
+class GpuFrameToSlotSink : public GpuModuleBase {
 public:
     GpuFrameToSlotSink(std::string name, std::shared_ptr<FrameSlot> slot)
         : GpuModuleBase(std::move(name)), m_slot(std::move(slot)) {}
@@ -101,8 +103,11 @@ protected:
     }
 
     void ProcessGpu(Message& inputMessage, GpuStream& stream) override {
+        if (!m_slot) {
+            return;
+        }
         const auto* frame = inputMessage.BorrowPtr<GpuFrame>();
-        if (!frame || !frame->IsValid() || !m_slot || frame->width <= 0 || frame->height <= 0) {
+        if (!frame || !frame->IsValid() || frame->width <= 0 || frame->height <= 0) {
             return;
         }
         RequireInputReady(frame->readyEvent);
@@ -169,6 +174,109 @@ private:
     std::shared_ptr<GpuBuffer> m_scratchPinned;
 };
 
+/// Process-local binding context allowing standard `Pipeline::CreateFromYaml()`
+/// graphs to wire `SdlWindowSink` to the UI thread and expose interactive
+/// `GpuTilingOsdModule` / `GpuStructuredOutputModule` handles.
+struct DemoGraphContext {
+    std::mutex mutex;
+    std::shared_ptr<FrameSlot> displaySlot;
+    bool headless = false;
+    bool hasWindowSink = false;
+    MultiStreamSourceModule* source = nullptr;
+    GpuTilingOsdModule* tilingOsd = nullptr;
+    GpuStructuredOutputModule* structuredModule = nullptr;
+
+    void Reset(bool headlessMode) {
+        std::lock_guard<std::mutex> lock(mutex);
+        displaySlot = std::make_shared<FrameSlot>();
+        headless = headlessMode;
+        hasWindowSink = false;
+        source = nullptr;
+        tilingOsd = nullptr;
+        structuredModule = nullptr;
+    }
+};
+
+DemoGraphContext& GetDemoGraphContext() {
+    static DemoGraphContext ctx;
+    return ctx;
+}
+
+class SdlWindowSink final : public GpuFrameToSlotSink {
+public:
+    explicit SdlWindowSink(std::string name) : GpuFrameToSlotSink(std::move(name), AcquireSlot()) {}
+
+private:
+    static std::shared_ptr<FrameSlot> AcquireSlot() {
+        auto& gctx = GetDemoGraphContext();
+        std::lock_guard<std::mutex> lock(gctx.mutex);
+        gctx.hasWindowSink = true;
+        return gctx.headless ? std::shared_ptr<FrameSlot>() : gctx.displaySlot;
+    }
+};
+
+class CapturedMultiStreamSource final : public MultiStreamSourceModule {
+public:
+    explicit CapturedMultiStreamSource(std::string name) : MultiStreamSourceModule(std::move(name)) {
+        auto& gctx = GetDemoGraphContext();
+        std::lock_guard<std::mutex> lock(gctx.mutex);
+        if (gctx.source == nullptr) {
+            gctx.source = this;
+        }
+    }
+    ~CapturedMultiStreamSource() override {
+        auto& gctx = GetDemoGraphContext();
+        std::lock_guard<std::mutex> lock(gctx.mutex);
+        if (gctx.source == this) {
+            gctx.source = nullptr;
+        }
+    }
+};
+
+class CapturedTilingOsd final : public GpuTilingOsdModule {
+public:
+    explicit CapturedTilingOsd(std::string name) : GpuTilingOsdModule(std::move(name)) {
+        auto& gctx = GetDemoGraphContext();
+        std::lock_guard<std::mutex> lock(gctx.mutex);
+        if (gctx.tilingOsd == nullptr) {
+            gctx.tilingOsd = this;
+        }
+    }
+    ~CapturedTilingOsd() override {
+        auto& gctx = GetDemoGraphContext();
+        std::lock_guard<std::mutex> lock(gctx.mutex);
+        if (gctx.tilingOsd == this) {
+            gctx.tilingOsd = nullptr;
+        }
+    }
+};
+
+class CapturedStructuredOutput final : public GpuStructuredOutputModule {
+public:
+    explicit CapturedStructuredOutput(std::string name) : GpuStructuredOutputModule(std::move(name)) {
+        auto& gctx = GetDemoGraphContext();
+        std::lock_guard<std::mutex> lock(gctx.mutex);
+        if (gctx.structuredModule == nullptr) {
+            gctx.structuredModule = this;
+        }
+    }
+    ~CapturedStructuredOutput() override {
+        auto& gctx = GetDemoGraphContext();
+        std::lock_guard<std::mutex> lock(gctx.mutex);
+        if (gctx.structuredModule == this) {
+            gctx.structuredModule = nullptr;
+        }
+    }
+};
+
+void RegisterDemoGraphModules() {
+    auto& factory = nexusflow::ModuleFactory::GetInstance();
+    factory.Register<SdlWindowSink>("SdlWindowSink");
+    factory.Register<CapturedMultiStreamSource>("MultiStreamSourceModule");
+    factory.Register<CapturedTilingOsd>("GpuTilingOsdModule");
+    factory.Register<CapturedStructuredOutput>("GpuStructuredOutputModule");
+}
+
 struct PipelineHandles {
     std::shared_ptr<MultiStreamSourceModule> source;
     std::shared_ptr<GpuInferModule> infer;
@@ -181,6 +289,19 @@ struct PipelineHandles {
     int tileWidth = 640;
     int tileHeight = 360;
     int pageSize = 1;
+};
+
+struct PipelineRuntimeView {
+    MultiStreamSourceModule* source = nullptr;
+    GpuTilingOsdModule* tilingOsd = nullptr;
+    GpuStructuredOutputModule* structuredModule = nullptr;
+    std::shared_ptr<FrameSlot> displaySlot;
+    int gridCols = 1;
+    int gridRows = 1;
+    int tileWidth = 640;
+    int tileHeight = 360;
+    int pageSize = 1;
+    bool graphYamlMode = false;
 };
 
 volatile std::sig_atomic_t g_stopRequested = 0;
@@ -245,7 +366,9 @@ void PrintUsage(const char* argv0) {
     std::printf(
         "Usage: %s [options]\n"
         "Options:\n"
-        "  --uri <path_or_url>            Video file or RTSP/RTMP URI (repeatable for multi-route)\n"
+        "  --config <graph.yaml>          Build & run a standard NexusFlow `graph:` YAML pipeline\n"
+        "                                 (supports --headless and --duration overrides)\n"
+        "  --uri <path_or_url>            Video file or RTSP/RTMP URI (repeatable; CLI mode)\n"
         "  --engine <path>                TensorRT detection engine path\n"
         "  --pose                         Run pose estimation topology (yolov8_pose)\n"
         "  --pose-engine <path>           TensorRT pose engine path\n"
@@ -273,6 +396,11 @@ void PrintUsage(const char* argv0) {
         kMaxPageSize);
 }
 
+bool EndsWith(const std::string& text, const char* suffix) {
+    const std::size_t suffixLen = std::strlen(suffix);
+    return text.size() >= suffixLen && text.compare(text.size() - suffixLen, suffixLen, suffix) == 0;
+}
+
 std::uint64_t QueryMetricCounter(const std::shared_ptr<PipelineContext>& ctx, const std::string& name) {
     if (!ctx) {
         return 0u;
@@ -282,34 +410,49 @@ std::uint64_t QueryMetricCounter(const std::shared_ptr<PipelineContext>& ctx, co
 }
 
 std::uint64_t QueryAggregateProcessedFrames(const std::shared_ptr<PipelineContext>& ctx,
-                                            const PipelineHandles& handles,
-                                            OutputMode /*outputMode*/) {
+                                            const PipelineRuntimeView& view,
+                                            std::string& pinnedCounterName) {
     // Pin to a single monotonic counter per topology so per-second deltas never
     // switch between upstream/downstream counters during startup warmup.
-    if (handles.structuredModule) {
-        return handles.structuredModule->GetTotalEmittedFrames();
+    if (view.structuredModule) {
+        return view.structuredModule->GetTotalEmittedFrames();
     }
-    return QueryMetricCounter(ctx, "Tracker.trackedFramesTotal");
-}
-
-bool EndsWith(const std::string& text, const char* suffix) {
-    const std::size_t suffixLen = std::strlen(suffix);
-    return text.size() >= suffixLen && text.compare(text.size() - suffixLen, suffixLen, suffix) == 0;
+    if (!ctx) {
+        return 0u;
+    }
+    if (pinnedCounterName.empty()) {
+        if (!view.graphYamlMode) {
+            pinnedCounterName = "Tracker.trackedFramesTotal";
+        } else {
+            const auto all = ctx->GetMetrics().GetAllCounters();
+            const char* kSuffixes[] = {".trackedFramesTotal", ".framesOutTotal", ".framesDispatchedTotal"};
+            for (std::size_t s = 0; s < sizeof(kSuffixes) / sizeof(kSuffixes[0]) && pinnedCounterName.empty(); ++s) {
+                for (const auto& c : all) {
+                    if (EndsWith(c.name, kSuffixes[s])) {
+                        pinnedCounterName = c.name;
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    return pinnedCounterName.empty() ? 0u : QueryMetricCounter(ctx, pinnedCounterName);
 }
 
 void PrintRunSummary(const std::shared_ptr<PipelineContext>& ctx,
-                     const PipelineHandles& handles,
-                     OutputMode outputMode,
+                     const PipelineRuntimeView& view,
+                     const char* modeLabel,
                      int routes,
-                     double elapsedSec) {
+                     double elapsedSec,
+                     std::string& pinnedCounterName) {
     std::size_t routeCount = static_cast<std::size_t>(routes);
-    const std::uint64_t canvasFrames = handles.tilingOsd ? handles.tilingOsd->GetTotalRenderedFrames() : 0u;
-    const std::uint64_t totalFrames = QueryAggregateProcessedFrames(ctx, handles, outputMode);
+    const std::uint64_t canvasFrames = view.tilingOsd ? view.tilingOsd->GetTotalRenderedFrames() : 0u;
+    const std::uint64_t totalFrames = QueryAggregateProcessedFrames(ctx, view, pinnedCounterName);
     std::uint64_t minRouteFrames = 0;
     std::uint64_t maxRouteFrames = 0;
 
-    if (handles.structuredModule) {
-        const std::vector<std::uint64_t> counts = handles.structuredModule->GetRouteFrameCounts();
+    if (view.structuredModule) {
+        const std::vector<std::uint64_t> counts = view.structuredModule->GetRouteFrameCounts();
         if (!counts.empty()) {
             routeCount = counts.size();
             minRouteFrames = std::numeric_limits<std::uint64_t>::max();
@@ -330,7 +473,7 @@ void PrintRunSummary(const std::shared_ptr<PipelineContext>& ctx,
     LOG_INFO(
         "Summary: mode={} elapsed={:.2f}s routes={} canvasFrames={} avgCanvasFps={:.2f} "
         "totalFrames={} avgAggregateFps={:.2f} avgPerRouteFps={:.2f} routeFramesMin={} routeFramesMax={}",
-        OutputModeName(outputMode),
+        modeLabel,
         elapsedSec,
         routeCount,
         canvasFrames,
@@ -341,9 +484,9 @@ void PrintRunSummary(const std::shared_ptr<PipelineContext>& ctx,
         minRouteFrames,
         maxRouteFrames);
 
-    if (outputMode == OutputMode::kBoth && handles.structuredModule) {
+    if (view.structuredModule && view.tilingOsd) {
         LOG_INFO("Summary (GpuStructuredOutputModule): emittedFrames={}",
-                 handles.structuredModule->GetTotalEmittedFrames());
+                 view.structuredModule->GetTotalEmittedFrames());
     }
 
     if (!ctx) {
@@ -353,17 +496,18 @@ void PrintRunSummary(const std::shared_ptr<PipelineContext>& ctx,
     const Metrics& metrics = ctx->GetMetrics();
     const auto counters = metrics.GetAllCounters();
     for (const auto& counter : counters) {
-        if (counter.name.find("Display.") == 0 || counter.name.find("DisplayWindowBridge.") == 0 ||
-            counter.name.find("StructuredOutput.") == 0 || counter.name.find("Infer.") == 0 ||
-            counter.name.find("Tracker.") == 0 || counter.name.find("Source.") == 0) {
+        if (view.graphYamlMode || counter.name.find("Display.") == 0 ||
+            counter.name.find("DisplayWindowBridge.") == 0 || counter.name.find("StructuredOutput.") == 0 ||
+            counter.name.find("Infer.") == 0 || counter.name.find("Tracker.") == 0 ||
+            counter.name.find("Source.") == 0) {
             LOG_INFO("Metric counter {} = {}", counter.name, counter.total);
         }
     }
     const auto summaries = metrics.GetAllSummaries();
     for (const auto& summary : summaries) {
-        if (summary.name.find("Display.") == 0 || summary.name.find("DisplayWindowBridge.") == 0 ||
-            summary.name.find("StructuredOutput.") == 0 || summary.name.find("Infer.") == 0 ||
-            summary.name.find("Tracker.") == 0) {
+        if (view.graphYamlMode || summary.name.find("Display.") == 0 ||
+            summary.name.find("DisplayWindowBridge.") == 0 || summary.name.find("StructuredOutput.") == 0 ||
+            summary.name.find("Infer.") == 0 || summary.name.find("Tracker.") == 0) {
             const char* unit = EndsWith(summary.name, "Ms") ? "ms" : "";
             LOG_INFO("Metric summary {} items={} avg={:.3f}{} p95={:.3f}{} p99={:.3f}{} max={:.3f}{}",
                      summary.name,
@@ -510,6 +654,7 @@ std::unique_ptr<Pipeline> BuildUnifiedPipeline(int routes,
 }  // namespace
 
 int main(int argc, char** argv) {
+    std::string configPath;
     std::string uri = "third_party/test_clip_1080p.mp4";
     std::string enginePath = "third_party/yolov8n.engine";
     std::string poseEnginePath = "third_party/yolov8n-pose.engine";
@@ -529,21 +674,25 @@ int main(int argc, char** argv) {
     double durationSec = 0.0;
     std::vector<std::string> uris;
 
-    {
-        std::ifstream probe(uri.c_str());
-        if (!probe.good()) {
-            uri = "examples/nexstream_pipeline/assets/bus_loop_720p.mp4";
-            width = 1280;
-            height = 720;
-        }
-    }
-
     const char* argv0 = argc > 0 ? argv[0] : nullptr;
+
     for (int i = 1; i < argc; ++i) {
         const std::string arg = argv[i];
         if (arg == "--help" || arg == "-h") {
             PrintUsage(argv0);
             return 0;
+        } else if (arg == "--config") {
+            if (i + 1 >= argc) {
+                LOG_ERROR("--config requires a NexusFlow graph YAML file path");
+                return 1;
+            }
+            configPath = argv[++i];
+        } else if (arg.compare(0, 9, "--config=") == 0) {
+            configPath = arg.substr(9);
+            if (configPath.empty()) {
+                LOG_ERROR("--config must not be empty");
+                return 1;
+            }
         } else if (arg == "--uri") {
             if (i + 1 >= argc) {
                 LOG_ERROR("--uri requires a path or URL");
@@ -705,22 +854,6 @@ int main(int argc, char** argv) {
         }
     }
 
-    if (uris.empty()) {
-        uris.push_back(uri);
-    }
-    if (staggerMs < 0) {
-        LOG_WARN("--stagger-ms must be >= 0, clamping {} to 0", staggerMs);
-        staggerMs = 0;
-    }
-
-    const bool needWindow = (!headless && outputMode != OutputMode::kRaw);
-    if (needWindow && !SdlDisplayWindow::IsSupported()) {
-        LOG_ERROR(
-            "GUI display requires SDL3, which was not found at configure time "
-            "(NF_GPU_HAS_SDL3=0). Rebuild with -DSDL3_DIR=<path> or pass --headless.");
-        return 1;
-    }
-
 #if NF_GPU_HAS_CUDA
     {
         const cudaError_t flagErr = cudaSetDeviceFlags(cudaDeviceScheduleBlockingSync);
@@ -730,91 +863,205 @@ int main(int argc, char** argv) {
     }
 #endif
 
-    const int visibleCells = std::min(routes, pageSize);
-    int tileWidth = width;
-    int tileHeight = height;
-    ComputeTileSize(visibleCells, width, height, tileWidth, tileHeight);
-
-    auto checkLocalUri = [](const std::string& path) -> bool {
-        if (path.find("://") != std::string::npos) {
-            return true;
-        }
-        std::ifstream f(path, std::ios::binary);
-        return f.good();
-    };
-    for (const auto& u : uris) {
-        if (!checkLocalUri(u)) {
-            LOG_ERROR("Input media file does not exist or cannot be opened: '{}'", u);
-            return 1;
-        }
-    }
-
     RegisterBuiltinGpuModules();
 
+    const bool graphYamlMode = !configPath.empty();
     PipelineHandles handles;
-    const std::string& selectedEngine = pose ? poseEnginePath : enginePath;
-    std::unique_ptr<Pipeline> pipeline = BuildUnifiedPipeline(routes,
-                                                              maxBatch,
-                                                              numContexts,
-                                                              pageSize,
-                                                              selectedEngine,
-                                                              pose,
-                                                              tileWidth,
-                                                              tileHeight,
-                                                              outputMode,
-                                                              needWindow,
-                                                              metaJsonlPath,
-                                                              metaUdpEndpoint,
-                                                              handles);
-    if (!pipeline) {
-        return 1;
-    }
-    if (pipeline->Init() != ErrorCode::SUCCESS) {
-        LOG_ERROR("Failed to init pipeline");
-        return 1;
-    }
-    if (pipeline->Start() != ErrorCode::SUCCESS) {
-        LOG_ERROR("Failed to start pipeline");
-        pipeline->DeInit();
-        return 1;
-    }
+    PipelineRuntimeView view;
+    view.graphYamlMode = graphYamlMode;
+    std::unique_ptr<Pipeline> pipeline;
+    bool needWindow = false;
+    int winW = width;
+    int winH = height;
+    const char* modeLabel = OutputModeName(outputMode);
 
-    auto isLiveNetworkUri = [](const std::string& u) -> bool {
-        return u.rfind("rtsp://", 0) == 0 || u.rfind("rtsps://", 0) == 0 || u.rfind("rtmp://", 0) == 0 ||
-               u.rfind("rtmps://", 0) == 0 || u.rfind("srt://", 0) == 0 || u.rfind("udp://", 0) == 0 ||
-               u.rfind("rtp://", 0) == 0 || u.rfind("http://", 0) == 0 || u.rfind("https://", 0) == 0;
-    };
-
-    int srcOutWidth = width;
-    int srcOutHeight = height;
-    if (routes > 1) {
-        ComputeMultiRouteSourceSize(width, height, srcOutWidth, srcOutHeight);
-    }
-    const std::size_t maxInFlightFrames = (routes > 16) ? 4u : 8u;
-    for (int r = 0; r < routes; ++r) {
-        StreamRouteConfig routeCfg;
-        routeCfg.uri = uris[static_cast<std::size_t>(r) < uris.size() ? static_cast<std::size_t>(r) : 0u];
-        routeCfg.outputWidth = srcOutWidth;
-        routeCfg.outputHeight = srcOutHeight;
-        const bool isLive = isLiveNetworkUri(routeCfg.uri);
-        routeCfg.liveDropOldFrames = isLive;
-        routeCfg.loopFile = !isLive;
-        routeCfg.paceByPts = !isLive;
-        routeCfg.skipInterval = skipInterval;
-        routeCfg.maxInFlightFrames = maxInFlightFrames;
-        const RouteOpStatus addStatus = handles.source->AddRoute(static_cast<std::uint32_t>(r), routeCfg);
-        if (addStatus != RouteOpStatus::kOk) {
-            LOG_ERROR("Failed to add route {} ('{}')", r, routeCfg.uri);
-            pipeline->Stop();
-            if (handles.displaySlot) {
-                handles.displaySlot->Clear();
+    if (graphYamlMode) {
+        {
+            std::ifstream cfgProbe(configPath.c_str());
+            if (!cfgProbe.good()) {
+                LOG_ERROR("Pipeline YAML config file does not exist or cannot be opened: '{}'", configPath);
+                return 1;
             }
+        }
+        auto& gctx = GetDemoGraphContext();
+        gctx.Reset(headless);
+        RegisterDemoGraphModules();
+
+        ErrorCode createCode = ErrorCode::SUCCESS;
+        pipeline = Pipeline::CreateFromYaml(configPath, &createCode);
+        if (!pipeline) {
+            LOG_ERROR("Failed to create pipeline from YAML '{}' (code={})", configPath, static_cast<int>(createCode));
+            return 1;
+        }
+
+        {
+            std::lock_guard<std::mutex> lock(gctx.mutex);
+            view.source = gctx.source;
+            view.tilingOsd = gctx.tilingOsd;
+            view.structuredModule = gctx.structuredModule;
+            view.displaySlot = gctx.headless ? std::shared_ptr<FrameSlot>() : gctx.displaySlot;
+            needWindow = (!headless && gctx.hasWindowSink);
+        }
+
+        if (needWindow && !SdlDisplayWindow::IsSupported()) {
+            LOG_ERROR(
+                "GUI display requires SDL3, which was not found at configure time "
+                "(NF_GPU_HAS_SDL3=0). Rebuild with -DSDL3_DIR=<path> or pass --headless.");
+            return 1;
+        }
+
+        if (view.tilingOsd) {
+            view.gridCols = view.tilingOsd->GetGridCols();
+            view.gridRows = view.tilingOsd->GetGridRows();
+            view.tileWidth = view.tilingOsd->GetTileWidth();
+            view.tileHeight = view.tilingOsd->GetTileHeight();
+            view.pageSize = static_cast<int>(view.tilingOsd->GetPageSize());
+            winW = view.tilingOsd->GetCanvasWidth();
+            winH = view.tilingOsd->GetCanvasHeight();
+        } else {
+            winW = 1280;
+            winH = 720;
+        }
+
+        if (view.source && view.source->GetConfiguredInitialRouteCount() > 0) {
+            routes = static_cast<int>(view.source->GetConfiguredInitialRouteCount());
+        } else if (view.tilingOsd && view.tilingOsd->RouteCount() > 0) {
+            routes = static_cast<int>(view.tilingOsd->RouteCount());
+        } else {
+            routes = 1;
+        }
+
+        if (view.tilingOsd && view.structuredModule) {
+            modeLabel = "both";
+        } else if (view.structuredModule) {
+            modeLabel = "raw";
+        } else {
+            modeLabel = "osd";
+        }
+
+        if (pipeline->Init() != ErrorCode::SUCCESS) {
+            LOG_ERROR("Failed to init pipeline from YAML '{}'", configPath);
+            return 1;
+        }
+        if (pipeline->Start() != ErrorCode::SUCCESS) {
+            LOG_ERROR("Failed to start pipeline from YAML '{}'", configPath);
             pipeline->DeInit();
             return 1;
         }
-        if (staggerMs > 0 && r + 1 < routes) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(staggerMs));
+    } else {
+        if (uris.empty()) {
+            uris.push_back(uri);
         }
+        if (staggerMs < 0) {
+            LOG_WARN("--stagger-ms must be >= 0, clamping {} to 0", staggerMs);
+            staggerMs = 0;
+        }
+
+        needWindow = (!headless && outputMode != OutputMode::kRaw);
+        if (needWindow && !SdlDisplayWindow::IsSupported()) {
+            LOG_ERROR(
+                "GUI display requires SDL3, which was not found at configure time "
+                "(NF_GPU_HAS_SDL3=0). Rebuild with -DSDL3_DIR=<path> or pass --headless.");
+            return 1;
+        }
+
+        const int visibleCells = std::min(routes, pageSize);
+        int tileWidth = width;
+        int tileHeight = height;
+        ComputeTileSize(visibleCells, width, height, tileWidth, tileHeight);
+
+        auto checkLocalUri = [](const std::string& path) -> bool {
+            if (path.find("://") != std::string::npos) {
+                return true;
+            }
+            std::ifstream f(path, std::ios::binary);
+            return f.good();
+        };
+        for (const auto& u : uris) {
+            if (!checkLocalUri(u)) {
+                LOG_ERROR("Input media file does not exist or cannot be opened: '{}'", u);
+                return 1;
+            }
+        }
+
+        const std::string& selectedEngine = pose ? poseEnginePath : enginePath;
+        pipeline = BuildUnifiedPipeline(routes,
+                                        maxBatch,
+                                        numContexts,
+                                        pageSize,
+                                        selectedEngine,
+                                        pose,
+                                        tileWidth,
+                                        tileHeight,
+                                        outputMode,
+                                        needWindow,
+                                        metaJsonlPath,
+                                        metaUdpEndpoint,
+                                        handles);
+        if (!pipeline) {
+            return 1;
+        }
+        if (pipeline->Init() != ErrorCode::SUCCESS) {
+            LOG_ERROR("Failed to init pipeline");
+            return 1;
+        }
+        if (pipeline->Start() != ErrorCode::SUCCESS) {
+            LOG_ERROR("Failed to start pipeline");
+            pipeline->DeInit();
+            return 1;
+        }
+
+        auto isLiveNetworkUri = [](const std::string& u) -> bool {
+            return u.rfind("rtsp://", 0) == 0 || u.rfind("rtsps://", 0) == 0 || u.rfind("rtmp://", 0) == 0 ||
+                   u.rfind("rtmps://", 0) == 0 || u.rfind("srt://", 0) == 0 || u.rfind("udp://", 0) == 0 ||
+                   u.rfind("rtp://", 0) == 0 || u.rfind("http://", 0) == 0 || u.rfind("https://", 0) == 0;
+        };
+
+        int srcOutWidth = width;
+        int srcOutHeight = height;
+        if (routes > 1) {
+            ComputeMultiRouteSourceSize(width, height, srcOutWidth, srcOutHeight);
+        }
+        const std::size_t maxPendingFrames = (routes > 16) ? 4u : 8u;
+        for (int r = 0; r < routes; ++r) {
+            StreamRouteConfig routeCfg;
+            routeCfg.uri = uris[static_cast<std::size_t>(r) < uris.size() ? static_cast<std::size_t>(r) : 0u];
+            routeCfg.outputWidth = srcOutWidth;
+            routeCfg.outputHeight = srcOutHeight;
+            const bool isLive = isLiveNetworkUri(routeCfg.uri);
+            routeCfg.liveDropOldFrames = isLive;
+            routeCfg.loopFile = !isLive;
+            routeCfg.paceByPts = !isLive;
+            routeCfg.skipInterval = skipInterval;
+            routeCfg.maxPendingFrames = maxPendingFrames;
+            const RouteOpStatus addStatus = handles.source->AddRoute(static_cast<std::uint32_t>(r), routeCfg);
+            if (addStatus != RouteOpStatus::kOk) {
+                LOG_ERROR("Failed to add route {} ('{}')", r, routeCfg.uri);
+                pipeline->Stop();
+                if (handles.displaySlot) {
+                    handles.displaySlot->Clear();
+                }
+                pipeline->DeInit();
+                return 1;
+            }
+            if (staggerMs > 0 && r + 1 < routes) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(staggerMs));
+            }
+        }
+
+        view.source = handles.source.get();
+        view.tilingOsd = handles.tilingOsd.get();
+        view.structuredModule = handles.structuredModule.get();
+        view.displaySlot = handles.displaySlot;
+        view.gridCols = handles.gridCols;
+        view.gridRows = handles.gridRows;
+        view.tileWidth = handles.tileWidth;
+        view.tileHeight = handles.tileHeight;
+        view.pageSize = handles.pageSize;
+
+        const GridLayout grid = ComputeGrid(visibleCells);
+        winW = routes == 1 ? width : (grid.cols * tileWidth);
+        winH = routes == 1 ? height : (grid.rows * tileHeight);
     }
 
     std::signal(SIGINT, SignalHandler);
@@ -822,25 +1069,22 @@ int main(int argc, char** argv) {
 
     SdlDisplayWindow window;
     if (needWindow) {
-        const GridLayout grid = ComputeGrid(visibleCells);
-        const int winW = routes == 1 ? width : (grid.cols * tileWidth);
-        const int winH = routes == 1 ? height : (grid.rows * tileHeight);
         char title[192];
         if (routes == 1) {
             std::snprintf(title, sizeof(title), "Nexusflow-gpu + NexStream demo (SDL3)");
-        } else if (handles.tilingOsd && handles.tilingOsd->GetTotalPages() > 1) {
+        } else if (view.tilingOsd && view.tilingOsd->GetTotalPages() > 1) {
             std::snprintf(title,
                           sizeof(title),
                           "Nexusflow-gpu + NexStream demo (SDL3)  |  %d routes  |  Page 1/%d",
                           routes,
-                          handles.tilingOsd->GetTotalPages());
+                          view.tilingOsd->GetTotalPages());
         } else {
             std::snprintf(title, sizeof(title), "Nexusflow-gpu + NexStream demo (SDL3)  |  %d routes", routes);
         }
         if (!window.Open(title, winW, winH)) {
             pipeline->Stop();
-            if (handles.displaySlot) {
-                handles.displaySlot->Clear();
+            if (view.displaySlot) {
+                view.displaySlot->Clear();
             }
             pipeline->DeInit();
             return 1;
@@ -852,6 +1096,7 @@ int main(int argc, char** argv) {
     auto lastFpsTime = runStart;
     std::uint64_t lastCanvasFrames = 0;
     std::uint64_t lastAggFrames = 0;
+    std::string pinnedAggCounterName;
     DisplayFrame uiFrame;
 
     while (g_stopRequested == 0) {
@@ -861,21 +1106,21 @@ int main(int argc, char** argv) {
             if (action.quit) {
                 break;
             }
-            if (handles.tilingOsd) {
+            if (view.tilingOsd) {
                 if (action.pageDelta < 0) {
                     for (int step = 0; step < -action.pageDelta; ++step) {
-                        handles.tilingOsd->PrevPage();
+                        view.tilingOsd->PrevPage();
                     }
                 } else if (action.pageDelta > 0) {
                     for (int step = 0; step < action.pageDelta; ++step) {
-                        handles.tilingOsd->NextPage();
+                        view.tilingOsd->NextPage();
                     }
                 }
                 if (action.rightClick) {
-                    handles.tilingOsd->ClearFocus();
+                    view.tilingOsd->ClearFocus();
                 } else if (action.leftClick && action.windowWidth > 0 && action.windowHeight > 0) {
-                    const int canvasW = handles.tilingOsd->GetCanvasWidth();
-                    const int canvasH = handles.tilingOsd->GetCanvasHeight();
+                    const int canvasW = view.tilingOsd->GetCanvasWidth();
+                    const int canvasH = view.tilingOsd->GetCanvasHeight();
                     if (canvasW > 0 && canvasH > 0) {
                         const double scale =
                             std::min(static_cast<double>(action.windowWidth) / static_cast<double>(canvasW),
@@ -889,15 +1134,15 @@ int main(int argc, char** argv) {
                         if (scale > 0.0 && relX >= 0.0 && relX < drawW && relY >= 0.0 && relY < drawH) {
                             const int cx = static_cast<int>(relX / scale);
                             const int cy = static_cast<int>(relY / scale);
-                            if (handles.tilingOsd->GetFocusedRoute() >= 0) {
-                                handles.tilingOsd->ClearFocus();
-                            } else if (handles.tileWidth > 0 && handles.tileHeight > 0) {
-                                const int col = cx / handles.tileWidth;
-                                const int row = cy / handles.tileHeight;
-                                const int slot = row * handles.gridCols + col;
-                                const int routeId = handles.tilingOsd->GetCurrentPage() * handles.pageSize + slot;
+                            if (view.tilingOsd->GetFocusedRoute() >= 0) {
+                                view.tilingOsd->ClearFocus();
+                            } else if (view.tileWidth > 0 && view.tileHeight > 0) {
+                                const int col = cx / view.tileWidth;
+                                const int row = cy / view.tileHeight;
+                                const int slot = row * view.gridCols + col;
+                                const int routeId = view.tilingOsd->GetCurrentPage() * view.pageSize + slot;
                                 if (routeId >= 0 && routeId < routes) {
-                                    handles.tilingOsd->SetFocusedRoute(routeId);
+                                    view.tilingOsd->SetFocusedRoute(routeId);
                                 }
                             }
                         }
@@ -906,8 +1151,8 @@ int main(int argc, char** argv) {
             }
         }
 
-        if (needWindow && handles.displaySlot) {
-            if (handles.displaySlot->WaitTake(uiFrame, 4)) {
+        if (needWindow && view.displaySlot) {
+            if (view.displaySlot->WaitTake(uiFrame, 4)) {
                 window.Present(uiFrame);
             }
         } else {
@@ -917,11 +1162,11 @@ int main(int argc, char** argv) {
         const auto now = std::chrono::steady_clock::now();
         const double elapsed = std::chrono::duration<double>(now - lastFpsTime).count();
         if (elapsed >= 1.0) {
-            const std::uint64_t canvasFrames = handles.tilingOsd ? handles.tilingOsd->GetTotalRenderedFrames() : 0u;
-            const std::uint64_t aggFrames = QueryAggregateProcessedFrames(ctx, handles, outputMode);
+            const std::uint64_t canvasFrames = view.tilingOsd ? view.tilingOsd->GetTotalRenderedFrames() : 0u;
+            const std::uint64_t aggFrames = QueryAggregateProcessedFrames(ctx, view, pinnedAggCounterName);
             std::size_t objects = 0;
-            if (handles.structuredModule) {
-                objects = handles.structuredModule->GetLastObjectCount();
+            if (view.structuredModule) {
+                objects = view.structuredModule->GetLastObjectCount();
             }
 
             const std::uint64_t deltaCanvas =
@@ -931,8 +1176,9 @@ int main(int argc, char** argv) {
             const double aggFps = static_cast<double>(deltaAgg) / elapsed;
             const double perRouteFps = routes > 0 ? aggFps / static_cast<double>(routes) : 0.0;
             if (!needWindow) {
-                if (outputMode == OutputMode::kRaw) {
-                    LOG_INFO("Headless [raw]: routes={} aggFrames={} aggFps={:.1f} perRouteFps={:.1f} objects={}",
+                if (!view.tilingOsd) {
+                    LOG_INFO("Headless [{}]: routes={} aggFrames={} aggFps={:.1f} perRouteFps={:.1f} objects={}",
+                             modeLabel,
                              routes,
                              aggFrames,
                              aggFps,
@@ -942,7 +1188,7 @@ int main(int argc, char** argv) {
                     LOG_INFO(
                         "Headless [{}]: routes={} canvasFrames={} canvasFps={:.1f} "
                         "aggFrames={} aggFps={:.1f} perRouteFps={:.1f} objects={}",
-                        OutputModeName(outputMode),
+                        modeLabel,
                         routes,
                         canvasFrames,
                         canvasFps,
@@ -953,9 +1199,9 @@ int main(int argc, char** argv) {
                 }
             } else {
                 char title[256];
-                const int focused = handles.tilingOsd ? handles.tilingOsd->GetFocusedRoute() : -1;
-                const int curPage = handles.tilingOsd ? handles.tilingOsd->GetCurrentPage() : 0;
-                const int totalPages = handles.tilingOsd ? handles.tilingOsd->GetTotalPages() : 1;
+                const int focused = view.tilingOsd ? view.tilingOsd->GetFocusedRoute() : -1;
+                const int curPage = view.tilingOsd ? view.tilingOsd->GetCurrentPage() : 0;
+                const int totalPages = view.tilingOsd ? view.tilingOsd->GetTotalPages() : 1;
                 if (focused >= 0) {
                     std::snprintf(title,
                                   sizeof(title),
@@ -1006,11 +1252,13 @@ int main(int argc, char** argv) {
     const double totalElapsedSec = std::chrono::duration<double>(std::chrono::steady_clock::now() - runStart).count();
     pipeline->Stop();
     uiFrame = DisplayFrame();
-    if (handles.displaySlot) {
-        handles.displaySlot->Clear();
+    if (view.displaySlot) {
+        view.displaySlot->Clear();
     }
-    PrintRunSummary(ctx, handles, outputMode, routes, totalElapsedSec);
+    PrintRunSummary(ctx, view, modeLabel, routes, totalElapsedSec, pinnedAggCounterName);
     pipeline->DeInit();
+    view = PipelineRuntimeView();
     handles = PipelineHandles();
+    pipeline.reset();
     return 0;
 }

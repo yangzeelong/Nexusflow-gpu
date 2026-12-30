@@ -1,0 +1,71 @@
+# 16-route 1080p real-time DAG pipeline (4x4 grid, YOLOv8n + ByteTrack + GPU OSD + SDL3 window)
+# Run:
+#   python scripts/run_nexstream_demo.py --config examples/nexstream_pipeline/configs/16ch_1080p.yaml
+#   python scripts/run_nexstream_demo.py --config examples/nexstream_pipeline/configs/16ch_1080p.yaml --headless --duration 15
+graph:
+  name: NexStream16Ch1080pPipeline
+  messageQueueCapacity: 16
+  queueFullPolicy: block
+
+  modules:
+    - name: Source
+      class: MultiStreamSourceModule
+      config:
+        perRouteStagingCapacity: 8
+        dispatchWaitMs: 5
+        uri: third_party/test_clip_1080p.mp4
+        routeCount: 16
+        outputWidth: 640
+        outputHeight: 360
+        skipInterval: 1
+        maxPendingFrames: 8
+        staggerMs: 20
+
+    - name: Infer
+      class: GpuInferModule
+      config:
+        backend: tensorrt
+        modelPath: third_party/yolov8n_dynamic_b32.engine
+        deviceId: 0
+        maxBatchSize: 16
+        numContexts: 1
+        overflowPolicy: dropOldest
+        maxBatchWaitMs: 20
+        cropFromObjects: false
+        preprocessor: resize_norm
+        preprocess.targetWidth: 640
+        preprocess.targetHeight: 640
+        preprocess.swapRB: false
+        preprocess.scale: 0.0039215686
+        preprocess.outputName: images
+        postprocessor: yolov8_det
+        postprocess.nmsBackend: gpu
+        postprocess.scoreThreshold: 0.25
+        postprocess.nmsIouThreshold: 0.45
+        postprocess.maxDetections: 100
+
+    - name: Tracker
+      class: ByteTrackModule
+
+    - name: Display
+      class: GpuTilingOsdModule
+      config:
+        routeCount: 0
+        gridCols: 4
+        gridRows: 4
+        pageSize: 16
+        tileWidth: 480
+        tileHeight: 270
+
+    - name: Window
+      class: SdlWindowSink
+
+  connections:
+    - from: Source
+      to: Infer
+    - from: Infer
+      to: Tracker
+    - from: Tracker
+      to: Display
+    - from: Display
+      to: Window
