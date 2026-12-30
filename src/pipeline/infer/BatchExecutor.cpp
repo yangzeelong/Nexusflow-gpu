@@ -9,33 +9,14 @@
 #include <utility>
 #include <vector>
 
+#include <bbcore/stdx/ScopedGuard.hpp>
+
 namespace nexusflow {
 namespace gpu {
 
 namespace {
 
 using Clock = std::chrono::steady_clock;
-
-/// RAII exception safety guard that synchronizes a CUDA stream before local
-/// input buffers or pooled output tensors unwind on any mid-submit failure.
-class StreamSyncGuard {
-public:
-    explicit StreamSyncGuard(GpuStream* stream) : m_stream(stream) {}
-    ~StreamSyncGuard() {
-        if (m_active && m_stream != nullptr && m_stream->IsValid()) {
-            (void)m_stream->Synchronize();
-        }
-    }
-
-    StreamSyncGuard(const StreamSyncGuard&) = delete;
-    StreamSyncGuard& operator=(const StreamSyncGuard&) = delete;
-
-    void Dismiss() { m_active = false; }
-
-private:
-    GpuStream* m_stream = nullptr;
-    bool m_active = true;
-};
 
 double DurationToMs(Clock::duration d) {
     return std::chrono::duration<double, std::milli>(d).count();
@@ -300,13 +281,17 @@ void BatchExecutor::SubmitFullFrameRuntime(ModelRuntime& runtime, bool forceFlus
             preInput.frames.push_back(std::move(batched[i].frame));
         }
 
-        // Declare all GPU-referencing locals BEFORE StreamSyncGuard so C++ LIFO
+        // Declare all GPU-referencing locals BEFORE syncGuard so C++ LIFO
         // unwinding executes stream.Synchronize() FIRST before any input/output
         // buffers are destroyed or returned to GpuMemoryPool.
         PreprocessBatchOutput preOut;
         std::vector<GpuTensor> inferOutputs;
         std::unique_ptr<RunningBatch> running;
-        StreamSyncGuard syncGuard(&ctx->GetStream());
+        auto syncGuard = bbcore::OnScopeExit([ctx]() {
+            if (ctx != nullptr && ctx->GetStream().IsValid()) {
+                (void)ctx->GetStream().Synchronize();
+            }
+        });
 
         preOut = m_preprocessor->ProcessBatchAsync(preInput, ctx->GetMemoryPool(), ctx->GetStream());
         if (preOut.tensors.empty()) {
@@ -349,7 +334,7 @@ void BatchExecutor::SubmitFullFrameRuntime(ModelRuntime& runtime, bool forceFlus
         running->submittedAt = Clock::now();
 
         runner->InstallBatch(std::move(running), RunnerStage::kInferring);
-        syncGuard.Dismiss();
+        syncGuard.dismiss();
 
         if (m_callbacks.onBatchSubmitted) {
             m_callbacks.onBatchSubmitted(batchSize);
@@ -379,7 +364,7 @@ void BatchExecutor::SubmitCropRuntime(ModelRuntime& runtime) {
 
         const std::size_t chunkSize = chunk.crops.size();
 
-        // Declare all GPU-referencing locals BEFORE StreamSyncGuard so C++ LIFO
+        // Declare all GPU-referencing locals BEFORE syncGuard so C++ LIFO
         // unwinding executes stream.Synchronize() FIRST before any input/output
         // buffers are destroyed or returned to GpuMemoryPool.
         PreprocessInput preInput;
@@ -389,7 +374,11 @@ void BatchExecutor::SubmitCropRuntime(ModelRuntime& runtime) {
         PreprocessBatchOutput preOut;
         std::vector<GpuTensor> inferOutputs;
         std::unique_ptr<RunningBatch> running;
-        StreamSyncGuard syncGuard(&ctx->GetStream());
+        auto syncGuard = bbcore::OnScopeExit([ctx]() {
+            if (ctx != nullptr && ctx->GetStream().IsValid()) {
+                (void)ctx->GetStream().Synchronize();
+            }
+        });
 
         preOut = m_preprocessor->ProcessBatchAsync(preInput, ctx->GetMemoryPool(), ctx->GetStream());
         if (preOut.tensors.empty()) {
@@ -434,7 +423,7 @@ void BatchExecutor::SubmitCropRuntime(ModelRuntime& runtime) {
         running->submittedAt = Clock::now();
 
         runner->InstallBatch(std::move(running), RunnerStage::kInferring);
-        syncGuard.Dismiss();
+        syncGuard.dismiss();
 
         if (m_callbacks.onBatchSubmitted) {
             m_callbacks.onBatchSubmitted(chunkSize);

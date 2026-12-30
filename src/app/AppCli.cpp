@@ -1,11 +1,11 @@
 #include "app/AppCli.hpp"
 
 #include <cctype>
-#include <cerrno>
 #include <cmath>
-#include <cstdlib>
-#include <sstream>
+#include <string>
 #include <vector>
+
+#include <bbcore/cli/CommandParser.hpp>
 
 namespace nexusflow {
 namespace gpu {
@@ -22,55 +22,23 @@ std::string ToLowerAscii(const std::string& input) {
     return out;
 }
 
-bool ParseNonNegativeFiniteDouble(const std::string& text, double& outValue) {
-    if (text.empty()) {
-        return false;
-    }
-    for (std::size_t i = 0; i < text.size(); ++i) {
-        if (std::isspace(static_cast<unsigned char>(text[i]))) {
-            return false;
-        }
-    }
-    errno = 0;
-    char* endPtr = nullptr;
-    const double parsed = std::strtod(text.c_str(), &endPtr);
-    if (errno == ERANGE || endPtr == text.c_str() || *endPtr != '\0') {
-        return false;
-    }
-    if (!std::isfinite(parsed) || parsed < 0.0) {
-        return false;
-    }
-    outValue = parsed;
-    return true;
-}
-
 void SetError(std::string* errorOut, const std::string& message) {
     if (errorOut != nullptr) {
         *errorOut = message;
     }
 }
 
-bool ExtractFlagValue(int argc,
-                      const char* const* argv,
-                      int& index,
-                      const std::string& arg,
-                      const std::string& flagName,
-                      std::string& valueOut,
-                      std::string* errorOut) {
-    if (arg == flagName) {
-        if (index + 1 >= argc || argv[index + 1] == nullptr) {
-            SetError(errorOut, "missing value for option: " + flagName);
-            return false;
-        }
-        valueOut = argv[++index];
-        return true;
-    }
-    const std::string prefix = flagName + "=";
-    if (arg.compare(0, prefix.size(), prefix) == 0) {
-        valueOut = arg.substr(prefix.size());
-        return true;
-    }
-    return false;
+bbcore::CommandParser BuildAppCliParser(const char* argv0) {
+    const char* program = (argv0 != nullptr && *argv0 != '\0') ? argv0 : "nexusflow_gpu_app";
+    bbcore::CommandParser parser(program, "Nexusflow-gpu declarative YAML pipeline runtime");
+    parser.addArgument<std::string>("--config").help("Path to pipeline YAML configuration file (required)");
+    parser.addArgument<std::string>("--log-level")
+        .defaultValue("info")
+        .help("Log verbosity: trace|debug|info|warn|error|critical|off");
+    parser.addArgument<double>("--duration-sec")
+        .defaultValue(0.0)
+        .help("Run duration in seconds; 0 runs until SIGINT/SIGTERM");
+    return parser;
 }
 
 }  // namespace
@@ -116,71 +84,64 @@ bool ParseAppCli(int argc, const char* const* argv, AppCliOptions& outOptions, s
         return false;
     }
 
+    std::vector<std::string> args;
+    if (argc > 1) {
+        args.reserve(static_cast<std::size_t>(argc - 1));
+    }
     for (int i = 1; i < argc; ++i) {
         if (argv[i] == nullptr) {
             SetError(errorOut, "null command-line argument");
             return false;
         }
-        const std::string arg(argv[i]);
-        if (arg == "--help" || arg == "-h") {
-            outOptions.help = true;
-            continue;
+        std::string token(argv[i]);
+        if (token == "-h") {
+            token = "--help";
         }
+        args.push_back(std::move(token));
+    }
 
-        std::string value;
-        if (arg == "--config" || arg.compare(0, 9, "--config=") == 0) {
-            if (!ExtractFlagValue(argc, argv, i, arg, "--config", value, errorOut)) {
-                return false;
-            }
-            if (value.empty()) {
-                SetError(errorOut, "option --config must not be empty");
-                return false;
-            }
-            outOptions.configPath = value;
-            continue;
-        }
-
-        if (arg == "--log-level" || arg.compare(0, 12, "--log-level=") == 0) {
-            if (!ExtractFlagValue(argc, argv, i, arg, "--log-level", value, errorOut)) {
-                return false;
-            }
-            std::string canonical;
-            if (!ParseAppLogLevel(value, nullptr, &canonical)) {
-                SetError(errorOut,
-                         "invalid --log-level '" + value +
-                             "' (expected one of: trace, debug, info, warn, error, critical, off)");
-                return false;
-            }
-            outOptions.logLevel = canonical;
-            continue;
-        }
-
-        if (arg == "--duration-sec" || arg.compare(0, 15, "--duration-sec=") == 0) {
-            if (!ExtractFlagValue(argc, argv, i, arg, "--duration-sec", value, errorOut)) {
-                return false;
-            }
-            double seconds = 0.0;
-            if (!ParseNonNegativeFiniteDouble(value, seconds)) {
-                SetError(errorOut, "invalid --duration-sec '" + value + "' (expected a finite number >= 0)");
-                return false;
-            }
-            outOptions.durationSec = seconds;
-            continue;
-        }
-
-        SetError(errorOut, "unknown option or unexpected argument: " + arg);
+    const char* argv0 = (argc > 0 && argv != nullptr) ? argv[0] : nullptr;
+    bbcore::CommandParser parser = BuildAppCliParser(argv0);
+    bbcore::Result<bbcore::CommandArgs, std::string> parsedRes = parser.parseArgs(args);
+    if (parsedRes.isErr()) {
+        SetError(errorOut, parsedRes.error());
         return false;
     }
 
-    if (outOptions.help) {
+    const bbcore::CommandArgs& parsed = parsedRes.value();
+    if (parsed.helpRequested()) {
+        outOptions.help = true;
         return true;
     }
 
-    if (outOptions.configPath.empty()) {
+    if (!parsed.isSet("config")) {
         SetError(errorOut, "missing required option: --config <path>");
         return false;
     }
+    const std::string configPath = parsed.get<std::string>("config");
+    if (configPath.empty()) {
+        SetError(errorOut, "option --config must not be empty");
+        return false;
+    }
 
+    const std::string rawLogLevel = parsed.get<std::string>("log-level");
+    std::string canonicalLevel;
+    if (!ParseAppLogLevel(rawLogLevel, nullptr, &canonicalLevel)) {
+        SetError(errorOut,
+                 "invalid --log-level '" + rawLogLevel +
+                     "' (expected one of: trace, debug, info, warn, error, critical, off)");
+        return false;
+    }
+
+    const double durationSec = parsed.get<double>("duration-sec");
+    if (!std::isfinite(durationSec) || durationSec < 0.0) {
+        SetError(errorOut, "invalid --duration-sec (expected a finite number >= 0)");
+        return false;
+    }
+
+    outOptions.configPath = configPath;
+    outOptions.logLevel = canonicalLevel;
+    outOptions.durationSec = durationSec;
     return true;
 }
 
@@ -197,16 +158,7 @@ bool ParseAppCli(int argc, char** argv, AppCliOptions& outOptions, std::string* 
 }
 
 std::string FormatAppUsage(const char* argv0) {
-    const char* program = (argv0 != nullptr && *argv0 != '\0') ? argv0 : "nexusflow_gpu_app";
-    std::ostringstream oss;
-    oss << "Usage: " << program << " --config <path> [options]\n"
-        << "\n"
-        << "Options:\n"
-        << "  --config <path>         Path to pipeline YAML configuration file (required)\n"
-        << "  --log-level <level>     Log verbosity: trace|debug|info|warn|error|critical|off (default: info)\n"
-        << "  --duration-sec <sec>    Run duration in seconds; 0 runs until SIGINT/SIGTERM (default: 0)\n"
-        << "  -h, --help              Show this help message and exit\n";
-    return oss.str();
+    return BuildAppCliParser(argv0).help();
 }
 
 }  // namespace gpu

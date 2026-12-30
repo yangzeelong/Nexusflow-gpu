@@ -178,6 +178,8 @@ endif()
 target_link_libraries(nexusflow_gpu
   PUBLIC
     ${_NF_CORE_TARGET}
+  PRIVATE
+    Nexusflow::bb_core
 )
 if(WIN32)
   target_link_libraries(nexusflow_gpu PRIVATE ws2_32)

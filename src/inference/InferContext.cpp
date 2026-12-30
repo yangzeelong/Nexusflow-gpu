@@ -15,6 +15,8 @@
 #include <utility>
 #include <vector>
 
+#include <bbcore/stdx/ScopedGuard.hpp>
+
 namespace nexusflow {
 namespace gpu {
 
@@ -108,19 +110,6 @@ bool ValidateInputTensor(const GpuTensor& input,
     batch = input.shape[0];
     return true;
 }
-
-template <typename F>
-class ScopeExit {
-public:
-    explicit ScopeExit(F callback) : callback_(std::move(callback)) {}
-    ~ScopeExit() { callback_(); }
-
-    ScopeExit(const ScopeExit&) = delete;
-    ScopeExit& operator=(const ScopeExit&) = delete;
-
-private:
-    F callback_;
-};
 
 void RetainJobBuffers(std::vector<std::shared_ptr<GpuBuffer>>& failedJobBuffers,
                       const std::vector<GpuTensor>& inputs,
@@ -358,13 +347,12 @@ ErrorCode InferContext::InferAsync(const std::vector<GpuTensor>& inputs, std::ve
     }
 
     std::vector<GpuTensor> newOutputs;
-    const auto retainOnFailure = [&impl, &inputs, &newOutputs]() {
+    auto retainGuard = bbcore::OnScopeExit([&impl, &inputs, &newOutputs]() {
         if (impl.retainFailedJobBuffers) {
             RetainJobBuffers(impl.failedJobBuffers, inputs, newOutputs);
             impl.retainFailedJobBuffers = false;
         }
-    };
-    ScopeExit<decltype(retainOnFailure)> retainGuard(retainOnFailure);
+    });
 
     std::string backendError;
     const InferStatus status = impl.contextBackend->InferAsync(

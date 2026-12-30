@@ -2,11 +2,15 @@
 
 #include "pipeline/framework/ConfigReader.hpp"
 
+#include <nexusflow/common/Optional.hpp>
+
 #include <algorithm>
 #include <limits>
 #include <map>
 #include <unordered_set>
 #include <utility>
+
+#include <bbcore/stdx/Result.hpp>
 
 namespace nexusflow {
 namespace gpu {
@@ -44,12 +48,9 @@ struct SharedRouteDefaults {
     int skipInterval = 1;
     std::size_t maxPendingFrames = 4;
     std::size_t perRouteStagingCapacity = 0;
-    bool hasLiveDropOldFrames = false;
-    bool liveDropOldFrames = true;
-    bool hasLoopFile = false;
-    bool loopFile = true;
-    bool hasPaceByPts = false;
-    bool paceByPts = true;
+    nexusflow::Optional<bool> liveDropOldFrames;
+    nexusflow::Optional<bool> loopFile;
+    nexusflow::Optional<bool> paceByPts;
 };
 
 StreamRouteConfig MakeRouteConfig(const std::string& uri, const SharedRouteDefaults& defaults) {
@@ -62,19 +63,26 @@ StreamRouteConfig MakeRouteConfig(const std::string& uri, const SharedRouteDefau
     cfg.perRouteStagingCapacity = defaults.perRouteStagingCapacity;
 
     const bool isLive = IsLiveNetworkUri(uri);
-    cfg.liveDropOldFrames = defaults.hasLiveDropOldFrames ? defaults.liveDropOldFrames : isLive;
-    cfg.loopFile = defaults.hasLoopFile ? defaults.loopFile : !isLive;
-    cfg.paceByPts = defaults.hasPaceByPts ? defaults.paceByPts : !isLive;
+    cfg.liveDropOldFrames = defaults.liveDropOldFrames.orElse(isLive);
+    cfg.loopFile = defaults.loopFile.orElse(!isLive);
+    cfg.paceByPts = defaults.paceByPts.orElse(!isLive);
     return cfg;
 }
 
-bool ReadOptionalBool(
-    const ConfigReader& reader, const std::string& key, bool& hasOut, bool& valOut, std::string* error) {
-    hasOut = reader.HasKey(key);
-    if (!hasOut) {
+bool ReadOptionalBool(const ConfigReader& reader,
+                      const std::string& key,
+                      nexusflow::Optional<bool>& out,
+                      std::string* error) {
+    out.reset();
+    if (!reader.HasKey(key)) {
         return true;
     }
-    return reader.ReadBool(key, valOut, &valOut, error);
+    bool value = false;
+    if (!reader.ReadBool(key, false, &value, error)) {
+        return false;
+    }
+    out = value;
+    return true;
 }
 
 bool IsKnownRouteField(const std::string& key) {
@@ -83,50 +91,44 @@ bool IsKnownRouteField(const std::string& key) {
            key == "liveDropOldFrames" || key == "loopFile" || key == "paceByPts";
 }
 
-bool ParseRouteEntryMap(const std::map<std::string, Any>& entryMap,
-                        const SharedRouteDefaults& defaults,
-                        StreamRouteConfig& outCfg,
-                        std::string* error) {
+bbcore::Result<StreamRouteConfig, std::string>
+ParseRouteEntryMap(const std::map<std::string, Any>& entryMap, const SharedRouteDefaults& defaults) {
+    using ParseResult = bbcore::Result<StreamRouteConfig, std::string>;
+
     Config subCfg;
     for (const auto& kv : entryMap) {
         if (!IsKnownRouteField(kv.first)) {
-            SetError(error, "unknown route field '" + kv.first + "'");
-            return false;
+            return ParseResult::Err("unknown route field '" + kv.first + "'");
         }
         subCfg.Add(kv.first, kv.second);
     }
 
     const ConfigReader sub(subCfg);
     std::string uriStr;
-    if (!sub.HasKey("uri") || !sub.ReadString("uri", std::string(), &uriStr, error) || uriStr.empty()) {
-        if (error != nullptr && error->empty()) {
-            *error = "route entry requires non-empty string field 'uri'";
-        }
-        return false;
+    std::string readErr;
+    if (!sub.HasKey("uri") || !sub.ReadString("uri", std::string(), &uriStr, &readErr) || uriStr.empty()) {
+        return ParseResult::Err(readErr.empty() ? "route entry requires non-empty string field 'uri'" : readErr);
     }
 
     StreamRouteConfig cfg = MakeRouteConfig(uriStr, defaults);
-    if (!sub.ReadInt("outputWidth", cfg.outputWidth, &cfg.outputWidth, error) ||
-        !sub.ReadInt("outputHeight", cfg.outputHeight, &cfg.outputHeight, error) ||
-        !sub.ReadInt("skipInterval", cfg.skipInterval, &cfg.skipInterval, error) ||
-        !sub.ReadSize("maxPendingFrames", cfg.maxPendingFrames, &cfg.maxPendingFrames, error) ||
-        !sub.ReadSize("perRouteStagingCapacity", cfg.perRouteStagingCapacity, &cfg.perRouteStagingCapacity, error) ||
-        !sub.ReadInt("deviceId", cfg.deviceId, &cfg.deviceId, error) ||
-        !sub.ReadBool("liveDropOldFrames", cfg.liveDropOldFrames, &cfg.liveDropOldFrames, error) ||
-        !sub.ReadBool("loopFile", cfg.loopFile, &cfg.loopFile, error) ||
-        !sub.ReadBool("paceByPts", cfg.paceByPts, &cfg.paceByPts, error)) {
-        return false;
+    if (!sub.ReadInt("outputWidth", cfg.outputWidth, &cfg.outputWidth, &readErr) ||
+        !sub.ReadInt("outputHeight", cfg.outputHeight, &cfg.outputHeight, &readErr) ||
+        !sub.ReadInt("skipInterval", cfg.skipInterval, &cfg.skipInterval, &readErr) ||
+        !sub.ReadSize("maxPendingFrames", cfg.maxPendingFrames, &cfg.maxPendingFrames, &readErr) ||
+        !sub.ReadSize("perRouteStagingCapacity", cfg.perRouteStagingCapacity, &cfg.perRouteStagingCapacity, &readErr) ||
+        !sub.ReadInt("deviceId", cfg.deviceId, &cfg.deviceId, &readErr) ||
+        !sub.ReadBool("liveDropOldFrames", cfg.liveDropOldFrames, &cfg.liveDropOldFrames, &readErr) ||
+        !sub.ReadBool("loopFile", cfg.loopFile, &cfg.loopFile, &readErr) ||
+        !sub.ReadBool("paceByPts", cfg.paceByPts, &cfg.paceByPts, &readErr)) {
+        return ParseResult::Err(readErr);
     }
     if (cfg.deviceId < -1) {
-        SetError(error, "route 'deviceId' must be >= -1");
-        return false;
+        return ParseResult::Err("route 'deviceId' must be >= -1");
     }
     if (!ValidateStreamRouteConfig(cfg)) {
-        SetError(error, "route config has out-of-range fields");
-        return false;
+        return ParseResult::Err("route config has out-of-range fields");
     }
-    outCfg = std::move(cfg);
-    return true;
+    return ParseResult::Ok(std::move(cfg));
 }
 
 }  // namespace
@@ -164,10 +166,9 @@ bool MultiStreamSourceConfig::Parse(const Config& config, MultiStreamSourceConfi
         !reader.ReadInt("outputHeight", defaults.outputHeight, &defaults.outputHeight, &readErr) ||
         !reader.ReadInt("skipInterval", defaults.skipInterval, &defaults.skipInterval, &readErr) ||
         !reader.ReadSize("maxPendingFrames", defaults.maxPendingFrames, &defaults.maxPendingFrames, &readErr) ||
-        !ReadOptionalBool(
-            reader, "liveDropOldFrames", defaults.hasLiveDropOldFrames, defaults.liveDropOldFrames, &readErr) ||
-        !ReadOptionalBool(reader, "loopFile", defaults.hasLoopFile, defaults.loopFile, &readErr) ||
-        !ReadOptionalBool(reader, "paceByPts", defaults.hasPaceByPts, defaults.paceByPts, &readErr)) {
+        !ReadOptionalBool(reader, "liveDropOldFrames", defaults.liveDropOldFrames, &readErr) ||
+        !ReadOptionalBool(reader, "loopFile", defaults.loopFile, &readErr) ||
+        !ReadOptionalBool(reader, "paceByPts", defaults.paceByPts, &readErr)) {
         SetError(error, readErr);
         return false;
     }
@@ -242,11 +243,12 @@ bool MultiStreamSourceConfig::Parse(const Config& config, MultiStreamSourceConfi
                     }
                     spec.config = MakeRouteConfig(*uriStr, defaults);
                 } else if (const auto* subMap = kv.second.get<std::map<std::string, Any>>()) {
-                    std::string subErr;
-                    if (!ParseRouteEntryMap(*subMap, defaults, spec.config, &subErr)) {
-                        SetError(error, "Config key 'uri." + kv.first + "': " + subErr);
+                    const auto entryRes = ParseRouteEntryMap(*subMap, defaults);
+                    if (entryRes.isErr()) {
+                        SetError(error, "Config key 'uri." + kv.first + "': " + entryRes.error());
                         return false;
                     }
+                    spec.config = entryRes.value();
                 } else {
                     SetError(error, "Config key 'uri." + kv.first + "': expected URI string or route override map");
                     return false;
