@@ -1,6 +1,6 @@
 # Nexusflow-gpu
 
-基于 [NexusFlow](https://github.com/yangzeelong/NexusFlow) 的 GPU 视频分析与多路实时推理扩展工程（当前版本 `0.4.0`），采用**双模式构建设计**：
+基于 [NexusFlow](https://github.com/yangzeelong/NexusFlow) 的 GPU 视频分析与多路实时推理扩展工程（当前版本 `0.4.1`），采用**双模式构建设计**：
 
 1. **独立仓库模式（默认）**：将 `NexusFlow` 作为只读 Git Submodule（`NexusFlow/`），互不污染 Git 历史，零冲突同步上游。
 2. **树内扩展模式**：可直接挂载至 `NexusFlow/extensions/gpu`，通过 `-DNEXUSFLOW_EXTENSIONS=gpu` 构建。
