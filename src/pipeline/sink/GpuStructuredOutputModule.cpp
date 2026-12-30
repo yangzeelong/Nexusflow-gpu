@@ -6,6 +6,7 @@
 #include <nexusflow/Metrics.hpp>
 #include <nexusflow/PipelineContext.hpp>
 
+#include <algorithm>
 #include <cmath>
 #include <cstdarg>
 #include <cstdio>
@@ -269,12 +270,26 @@ std::size_t GpuStructuredOutputModule::ActiveRouteCount() const {
 
 std::vector<std::uint64_t> GpuStructuredOutputModule::GetRouteFrameCounts() const {
     std::lock_guard<std::mutex> lock(m_countsMutex);
-    std::vector<std::uint64_t> counts(m_routeCount, 0u);
-    for (std::size_t i = 0; i < m_routeCount; ++i) {
-        const auto it = m_routeFrameCounts.find(static_cast<std::uint32_t>(i));
-        if (it != m_routeFrameCounts.end()) {
-            counts[i] = it->second;
+    if (m_routeCount > 0) {
+        std::vector<std::uint64_t> counts(m_routeCount, 0u);
+        for (std::size_t i = 0; i < m_routeCount; ++i) {
+            const auto it = m_routeFrameCounts.find(static_cast<std::uint32_t>(i));
+            if (it != m_routeFrameCounts.end()) {
+                counts[i] = it->second;
+            }
         }
+        return counts;
+    }
+    std::vector<std::pair<std::uint32_t, std::uint64_t>> entries(m_routeFrameCounts.begin(), m_routeFrameCounts.end());
+    std::sort(entries.begin(),
+              entries.end(),
+              [](const std::pair<std::uint32_t, std::uint64_t>& a, const std::pair<std::uint32_t, std::uint64_t>& b) {
+                  return a.first < b.first;
+              });
+    std::vector<std::uint64_t> counts;
+    counts.reserve(entries.size());
+    for (std::size_t i = 0; i < entries.size(); ++i) {
+        counts.push_back(entries[i].second);
     }
     return counts;
 }

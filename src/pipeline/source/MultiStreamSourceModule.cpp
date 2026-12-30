@@ -25,6 +25,12 @@ namespace gpu {
 
 namespace {
 
+bool IsLiveNetworkUri(const std::string& uri) {
+    return uri.rfind("rtsp://", 0) == 0 || uri.rfind("rtsps://", 0) == 0 || uri.rfind("rtmp://", 0) == 0 ||
+           uri.rfind("rtmps://", 0) == 0 || uri.rfind("srt://", 0) == 0 || uri.rfind("udp://", 0) == 0 ||
+           uri.rfind("rtp://", 0) == 0 || uri.rfind("http://", 0) == 0 || uri.rfind("https://", 0) == 0;
+}
+
 #if NF_GPU_HAS_NEXSTREAM
 constexpr std::size_t kMaxConcurrentNexStreamOpens = 4u;
 
@@ -51,12 +57,12 @@ std::int64_t NexStreamPtsToUs(const nexstream::VideoFrame& frame) {
     return static_cast<std::int64_t>(static_cast<double>(pts) * tb.num * 1000000.0 / tb.den);
 }
 
-class NexStreamLiveReader : public IStreamReader {
+class NexStreamReader : public IStreamReader {
 public:
-    NexStreamLiveReader(std::uint32_t routeId, int defaultDeviceId)
+    NexStreamReader(std::uint32_t routeId, int defaultDeviceId)
         : m_routeId(routeId), m_defaultDeviceId(defaultDeviceId), m_inFlightGate(std::make_shared<InFlightGate>()) {}
 
-    ~NexStreamLiveReader() override { Close(); }
+    ~NexStreamReader() override { Close(); }
 
     bool Open(const StreamRouteConfig& cfg) override {
         if (m_interrupted.load(std::memory_order_acquire)) {
@@ -65,6 +71,18 @@ public:
 
         m_deviceId = cfg.deviceId >= 0 ? cfg.deviceId : m_defaultDeviceId;
         m_maxInFlightFrames = std::max<std::size_t>(cfg.maxInFlightFrames, 1u);
+
+        const bool isLiveNetwork = IsLiveNetworkUri(cfg.uri);
+        bool effectiveLiveMode = cfg.liveDropOldFrames;
+        if (isLiveNetwork && !effectiveLiveMode) {
+            LOG_WARN(
+                "MultiStreamSourceModule NexStreamReader: route {} ('{}') is a live network URI; "
+                "enforcing liveDropOldFrames=true for interruptible close",
+                m_routeId,
+                cfg.uri);
+            effectiveLiveMode = true;
+        }
+        m_liveDropOldFrames.store(effectiveLiveMode, std::memory_order_release);
 
         nexstream::VideoReaderConfig readerCfg;
         readerCfg.demuxer.openTimeoutMs = 3000;
@@ -77,9 +95,10 @@ public:
         readerCfg.outputHeight = cfg.outputHeight;
         readerCfg.outputMemory = nexstream::MemoryType::DEVICE;
         readerCfg.outputBackend = nexstream::DeviceBackend::CUDA;
-        // Contract (v0.2.0 §3.3): NexStream live hotplug backend MUST enforce
-        // liveDropOldFrames = true so cross-thread Close() safely interrupts ReadFrame().
-        readerCfg.liveDropOldFrames = true;
+        // Live streams enforce liveDropOldFrames=true so cross-thread Close() safely
+        // unblocks ReadFrame(). Local files respect cfg.liveDropOldFrames (false =>
+        // lossless synchronous decode, Seek(0) looping, single-threaded Close() after join).
+        readerCfg.liveDropOldFrames = effectiveLiveMode;
         readerCfg.maxBufferedFrames = 2;
         readerCfg.monotonicPts = false;
         readerCfg.skipInterval = std::max(1, cfg.skipInterval);
@@ -143,7 +162,29 @@ public:
         return true;
     }
 
-    StreamReadResult ReadFrame(int /*timeoutMs*/) override {
+    bool SeekToStart() override {
+        if (m_interrupted.load(std::memory_order_acquire) || m_liveDropOldFrames.load(std::memory_order_acquire)) {
+            return false;
+        }
+        std::shared_ptr<nexstream::VideoReader> reader;
+        {
+            std::lock_guard<std::mutex> lock(m_readerMutex);
+            reader = m_reader;
+        }
+        if (!reader) {
+            return false;
+        }
+        const nexstream::Status seekStatus = reader->Seek(0);
+        if (seekStatus.isErr()) {
+            LOG_WARN("MultiStreamSourceModule NexStreamReader: route {} Seek(0) failed ({}); will reopen",
+                     m_routeId,
+                     seekStatus.error().ToString());
+            return false;
+        }
+        return true;
+    }
+
+    StreamReadResult ReadFrame(int timeoutMs) override {
         StreamReadResult result;
         if (m_interrupted.load(std::memory_order_acquire)) {
             result.status = StreamReadStatus::kInterrupted;
@@ -159,6 +200,44 @@ public:
             result.status = StreamReadStatus::kInterrupted;
             return result;
         }
+
+        // Bound per-route in-flight surfaces BEFORE decoding so NVDEC pools are never
+        // exhausted and stop/remove requests are observed within <= timeoutMs.
+        {
+            const int boundedWaitMs = std::max(1, timeoutMs);
+            std::unique_lock<std::mutex> lock(m_inFlightGate->mutex);
+            const bool slotReady =
+                m_inFlightGate->cv.wait_for(lock, std::chrono::milliseconds(boundedWaitMs), [this]() {
+                    return m_inFlightGate->inFlight < m_maxInFlightFrames ||
+                           m_interrupted.load(std::memory_order_acquire);
+                });
+            if (m_interrupted.load(std::memory_order_acquire)) {
+                result.status = StreamReadStatus::kInterrupted;
+                return result;
+            }
+            if (!slotReady) {
+                result.status = StreamReadStatus::kTimeout;
+                return result;
+            }
+            ++m_inFlightGate->inFlight;
+        }
+
+        struct InFlightSlotGuard {
+            std::shared_ptr<InFlightGate> gate;
+            bool armed = true;
+            ~InFlightSlotGuard() {
+                if (armed && gate) {
+                    {
+                        std::lock_guard<std::mutex> lk(gate->mutex);
+                        if (gate->inFlight > 0) {
+                            --gate->inFlight;
+                        }
+                    }
+                    gate->cv.notify_all();
+                }
+            }
+            void Dismiss() { armed = false; }
+        } slotGuard{m_inFlightGate, true};
 
         auto frameRes = reader->ReadFrame();
         if (m_interrupted.load(std::memory_order_acquire)) {
@@ -185,19 +264,6 @@ public:
             vf.PlaneLinesize(0) <= 0) {
             result.status = StreamReadStatus::kTimeout;
             return result;
-        }
-
-        // Bound per-route in-flight surfaces so NVDEC pools are never exhausted.
-        {
-            std::unique_lock<std::mutex> lock(m_inFlightGate->mutex);
-            while (m_inFlightGate->inFlight >= m_maxInFlightFrames && !m_interrupted.load(std::memory_order_acquire)) {
-                m_inFlightGate->cv.wait_for(lock, std::chrono::milliseconds(10));
-            }
-            if (m_interrupted.load(std::memory_order_acquire)) {
-                result.status = StreamReadStatus::kInterrupted;
-                return result;
-            }
-            ++m_inFlightGate->inFlight;
         }
 
         const std::uint32_t readerEpoch = vf.StreamEpoch();
@@ -246,16 +312,11 @@ public:
                 }
             });
         if (!wrappedBuf) {
-            {
-                std::lock_guard<std::mutex> lk(m_inFlightGate->mutex);
-                if (m_inFlightGate->inFlight > 0) {
-                    --m_inFlightGate->inFlight;
-                }
-            }
-            m_inFlightGate->cv.notify_all();
             result.status = StreamReadStatus::kRetryableError;
             return result;
         }
+        // Ownership of the in-flight slot has been transferred to wrappedBuf's deleter.
+        slotGuard.Dismiss();
         if (readyEvent) {
             wrappedBuf->AttachCompletionEvent(readyEvent);
         }
@@ -298,6 +359,12 @@ public:
             }
             m_inFlightGate->cv.notify_all();
         }
+        // NexStream thread-safety contract: cross-thread VideoReader::Close() is ONLY
+        // safe when liveDropOldFrames == true. In synchronous offline mode (local file),
+        // ReadFrame() is short-lived and Close() runs single-threaded after thread join.
+        if (!m_liveDropOldFrames.load(std::memory_order_acquire)) {
+            return;
+        }
         std::shared_ptr<nexstream::VideoReader> reader;
         {
             std::lock_guard<std::mutex> lock(m_readerMutex);
@@ -305,7 +372,6 @@ public:
         }
         if (reader) {
             std::lock_guard<std::mutex> closeLock(m_closeMutex);
-            // Safe because liveDropOldFrames = true is unconditionally enforced.
             reader->Close();
         }
     }
@@ -337,6 +403,7 @@ private:
     std::size_t m_maxInFlightFrames = 4;
     std::shared_ptr<InFlightGate> m_inFlightGate;
 
+    std::atomic<bool> m_liveDropOldFrames{true};
     std::atomic<bool> m_interrupted{false};
     std::mutex m_readerMutex;
     std::mutex m_closeMutex;
@@ -494,7 +561,8 @@ StreamReadResult MockStreamReader::ReadFrame(int timeoutMs) {
     stamp.key.sourceId = m_routeId;
     stamp.key.epoch = 1u;
     stamp.key.frameIndex = idx;
-    stamp.ptsUs = static_cast<std::int64_t>(idx * 33333u);
+    const std::uint64_t ptsStepUs = m_cfg.framePtsStepUs > 0 ? static_cast<std::uint64_t>(m_cfg.framePtsStepUs) : 0u;
+    stamp.ptsUs = static_cast<std::int64_t>(idx * ptsStepUs);
 
     auto record = std::make_shared<FrameRecord>();
     record->stamp = stamp;
@@ -522,6 +590,17 @@ StreamReadResult MockStreamReader::ReadFrame(int timeoutMs) {
         m_cfg.producedFrames->fetch_add(1, std::memory_order_relaxed);
     }
     return res;
+}
+
+bool MockStreamReader::SeekToStart() {
+    if (!m_cfg.supportSeek || !m_opened || m_interrupted.load(std::memory_order_acquire)) {
+        return false;
+    }
+    m_nextFrameIndex = 0;
+    if (m_cfg.seekCount) {
+        m_cfg.seekCount->fetch_add(1, std::memory_order_relaxed);
+    }
+    return true;
 }
 
 void MockStreamReader::InterruptReader() {
@@ -833,7 +912,7 @@ MultiStreamSourceModule::CreateReaderInstance(std::uint32_t routeId, const Strea
             reader = factory(routeId, cfg);
         } else {
 #if NF_GPU_HAS_NEXSTREAM
-            reader.reset(new NexStreamLiveReader(routeId, GetDeviceId()));
+            reader.reset(new NexStreamReader(routeId, GetDeviceId()));
 #else
             LOG_ERROR("MultiStreamSourceModule '{}': no reader factory installed and built without NexStream",
                       GetModuleName());
@@ -1108,7 +1187,10 @@ RouteOpStatus MultiStreamSourceModule::RemoveRouteInternal(std::uint32_t routeId
     m_dispatchCv.notify_one();
     m_stateCv.notify_all();
 
-    // Wake reader if sleeping in backoff wait.
+    // Wake reader if sleeping in PTS pacing or backoff wait (lock gateMutex to prevent lost wakeup).
+    {
+        std::lock_guard<std::mutex> gateLock(slot->gateMutex);
+    }
     slot->gateCv.notify_all();
 
     // Wait up to timeoutMs for cooperative reader exit (wakes early if DeInit starts).
@@ -1303,6 +1385,20 @@ void MultiStreamSourceModule::ReaderThreadMain(const std::shared_ptr<RouteSlot>&
         return;
     }
 
+    const bool effectiveLiveMode = slot->config.liveDropOldFrames || IsLiveNetworkUri(slot->config.uri);
+    const bool enablePtsPacing = (!effectiveLiveMode && slot->config.paceByPts);
+    const bool enableLoopFile = slot->config.loopFile;
+    const int skipInterval = std::max(1, slot->config.skipInterval);
+    const std::int64_t scaledGapMs = (skipInterval > 600) ? 60000LL : static_cast<std::int64_t>(skipInterval) * 100LL;
+    const auto maxForwardGap = std::chrono::milliseconds(scaledGapMs > 1000LL ? scaledGapMs : 1000LL);
+    constexpr auto kMaxBehindReanchor = std::chrono::milliseconds(200);
+
+    bool pacing = false;
+    std::chrono::steady_clock::time_point wallStart;
+    std::int64_t firstPtsUs = 0;
+
+    bool decodedSinceReset = false;
+    int consecutiveEmptyEofs = 0;
     bool eofOrFatalLogged = false;
     while (!slot->stopRequested.load(std::memory_order_acquire)) {
         std::shared_ptr<IStreamReader> activeReader = GetSlotReader(slot);
@@ -1310,6 +1406,8 @@ void MultiStreamSourceModule::ReaderThreadMain(const std::shared_ptr<RouteSlot>&
             if (!openOrReconnectReader(/*reuseExistingFirst=*/false)) {
                 break;
             }
+            pacing = false;
+            decodedSinceReset = false;
             continue;
         }
 
@@ -1332,6 +1430,8 @@ void MultiStreamSourceModule::ReaderThreadMain(const std::shared_ptr<RouteSlot>&
                 myRouteId,
                 myEpoch,
                 readRes.errorMessage);
+            pacing = false;
+            decodedSinceReset = false;
             CloseSlotReader(slot);
             if (!waitInterruptibleMs(20)) {
                 break;
@@ -1341,18 +1441,76 @@ void MultiStreamSourceModule::ReaderThreadMain(const std::shared_ptr<RouteSlot>&
             }
             continue;
         }
-        if (readRes.status == StreamReadStatus::kEndOfStream || readRes.status == StreamReadStatus::kFatalError) {
-            // Contract (v0.2.0 §3.3): unexpected EOF / fatal error does NOT emit kRouteRemoved;
-            // route remains Active until caller explicitly calls RemoveRoute().
+        if (readRes.status == StreamReadStatus::kEndOfStream) {
+            if (enableLoopFile && consecutiveEmptyEofs < 3) {
+                pacing = false;
+                if (decodedSinceReset) {
+                    decodedSinceReset = false;
+                    // Prefer fast in-place seek back to start when supported by the reader
+                    // (avoids tearing down NVDEC sessions on every loop iteration).
+                    if (activeReader->SeekToStart()) {
+                        ++slotStreamEpoch;
+                        hasReaderInternalEpoch = false;
+                        continue;
+                    }
+                    // Fallback: close and reopen a fresh reader (increments slotStreamEpoch).
+                    CloseSlotReader(slot);
+                    if (!openOrReconnectReader(/*reuseExistingFirst=*/false)) {
+                        break;
+                    }
+                    continue;
+                }
+
+                // 0 frames decoded since last open/seek: guard against infinite spin on
+                // corrupt/empty files by capping retries at 3 with interruptible backoff.
+                ++consecutiveEmptyEofs;
+                if (consecutiveEmptyEofs < 3) {
+                    LOG_WARN(
+                        "MultiStreamSourceModule '{}': route {} (routeEpoch={}) hit 0-frame EOF ({}/3); "
+                        "reopening after 50 ms",
+                        GetModuleName(),
+                        myRouteId,
+                        myEpoch,
+                        consecutiveEmptyEofs);
+                    if (!waitInterruptibleMs(50)) {
+                        break;
+                    }
+                    CloseSlotReader(slot);
+                    if (!openOrReconnectReader(/*reuseExistingFirst=*/false)) {
+                        break;
+                    }
+                    continue;
+                }
+            }
+
+            // Contract (v0.2.0 §3.3): non-looping EOF or exhausted empty-file retries
+            // do NOT emit kRouteRemoved; route remains Active until RemoveRoute().
             if (!eofOrFatalLogged) {
                 eofOrFatalLogged = true;
                 LOG_WARN(
-                    "MultiStreamSourceModule '{}': route {} (routeEpoch={}) hit {} ({}); "
+                    "MultiStreamSourceModule '{}': route {} (routeEpoch={}) hit EOF ({}); "
                     "keeping route Active until explicit RemoveRoute()",
                     GetModuleName(),
                     myRouteId,
                     myEpoch,
-                    readRes.status == StreamReadStatus::kEndOfStream ? "EOF" : "fatal error",
+                    readRes.errorMessage);
+            }
+            if (!waitInterruptibleMs(50)) {
+                break;
+            }
+            continue;
+        }
+        if (readRes.status == StreamReadStatus::kFatalError) {
+            // Contract (v0.2.0 §3.3): fatal error does NOT emit kRouteRemoved;
+            // route remains Active until caller explicitly calls RemoveRoute().
+            if (!eofOrFatalLogged) {
+                eofOrFatalLogged = true;
+                LOG_WARN(
+                    "MultiStreamSourceModule '{}': route {} (routeEpoch={}) hit fatal error ({}); "
+                    "keeping route Active until explicit RemoveRoute()",
+                    GetModuleName(),
+                    myRouteId,
+                    myEpoch,
                     readRes.errorMessage);
             }
             if (!waitInterruptibleMs(50)) {
@@ -1361,8 +1519,44 @@ void MultiStreamSourceModule::ReaderThreadMain(const std::shared_ptr<RouteSlot>&
             continue;
         }
 
+        decodedSinceReset = true;
+        consecutiveEmptyEofs = 0;
+
         // kOk: stamp routeId + strictly monotonic stream epoch + routeEpoch on both GpuFrame and FrameRecord.
         GpuFrame frame = std::move(readRes.frame);
+
+        // Optional wall-clock PTS pacing for local file playback (!liveDropOldFrames).
+        // Uses slot->gateCv.wait_until() so RemoveRoute()/DeInit() wakes immediately.
+        if (enablePtsPacing && frame.ptsUs >= 0) {
+            const auto now = std::chrono::steady_clock::now();
+            if (!pacing || frame.ptsUs < firstPtsUs) {
+                pacing = true;
+                wallStart = now;
+                firstPtsUs = frame.ptsUs;
+            } else {
+                const auto target = wallStart + std::chrono::microseconds(frame.ptsUs - firstPtsUs);
+                if (target > now) {
+                    if (target - now > maxForwardGap) {
+                        // Abnormal forward PTS jump; re-anchor instead of stalling.
+                        wallStart = now;
+                        firstPtsUs = frame.ptsUs;
+                    } else {
+                        std::unique_lock<std::mutex> gateLock(slot->gateMutex);
+                        slot->gateCv.wait_until(gateLock, target, [&slot]() {
+                            return slot->stopRequested.load(std::memory_order_acquire);
+                        });
+                        if (slot->stopRequested.load(std::memory_order_acquire)) {
+                            break;
+                        }
+                    }
+                } else if (now - target > kMaxBehindReanchor) {
+                    // Decode fell behind wall clock (e.g. NVDEC saturation or transient hiccup);
+                    // re-anchor so subsequent frames do not fast-forward burst.
+                    wallStart = now;
+                    firstPtsUs = frame.ptsUs;
+                }
+            }
+        }
         frame.streamId = myRouteId;
         frame.stamp = frame.EffectiveStamp();
         const std::uint64_t readerInternalEpoch = frame.stamp.key.epoch;
