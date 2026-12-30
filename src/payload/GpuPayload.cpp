@@ -1,4 +1,4 @@
-#include <nexusflow_gpu/payload/GpuPayload.hpp>
+#include "payload/GpuPayload.hpp"
 
 #include <stdexcept>
 
@@ -83,54 +83,6 @@ gpu::GpuTensor CloneAble<gpu::GpuTensor>::Clone(const gpu::GpuTensor& src) {
         if (!copy.buffer) {
             throw std::runtime_error("CloneAble<GpuTensor>::Clone: failed to clone GpuBuffer");
         }
-    }
-    return copy;
-}
-
-gpu::GpuBatch CloneAble<gpu::GpuBatch>::Clone(const gpu::GpuBatch& src) {
-    gpu::GpuBatch copy;
-    copy.batchId = src.batchId;
-    copy.hasRouteIds = src.hasRouteIds;
-
-    if (src.readyEvent && !src.readyEvent->Synchronize()) {
-        throw std::runtime_error("CloneAble<GpuBatch>::Clone: failed to synchronize readyEvent");
-    }
-
-    copy.items.reserve(src.items.size());
-    for (std::size_t i = 0; i < src.items.size(); ++i) {
-        gpu::GpuBatchItem itemCopy;
-        itemCopy.kind = src.items[i].kind;
-        itemCopy.stamp = src.items[i].stamp;
-        itemCopy.frameRef = src.items[i].frameRef;
-        itemCopy.routeId = src.items[i].routeId;
-        if (itemCopy.IsFrame()) {
-            itemCopy.frame = CloneAble<gpu::GpuFrame>::Clone(src.items[i].frame);
-        } else {
-            itemCopy.tensor = CloneAble<gpu::GpuTensor>::Clone(src.items[i].tensor);
-        }
-        copy.items.push_back(std::move(itemCopy));
-    }
-
-    copy.packedOutputs.reserve(src.packedOutputs.size());
-    for (std::size_t i = 0; i < src.packedOutputs.size(); ++i) {
-        copy.packedOutputs.push_back(CloneAble<gpu::GpuTensor>::Clone(src.packedOutputs[i]));
-    }
-
-    return copy;
-}
-
-gpu::GpuMultiOutput CloneAble<gpu::GpuMultiOutput>::Clone(const gpu::GpuMultiOutput& src) {
-    gpu::GpuMultiOutput copy;
-    copy.stamp = src.stamp;
-    copy.frameRef = src.frameRef;
-
-    if (src.readyEvent && !src.readyEvent->Synchronize()) {
-        throw std::runtime_error("CloneAble<GpuMultiOutput>::Clone: failed to synchronize readyEvent");
-    }
-
-    copy.outputs.reserve(src.outputs.size());
-    for (std::size_t i = 0; i < src.outputs.size(); ++i) {
-        copy.outputs.push_back(CloneAble<gpu::GpuTensor>::Clone(src.outputs[i]));
     }
     return copy;
 }

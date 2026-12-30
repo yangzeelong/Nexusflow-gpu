@@ -45,7 +45,7 @@ enum ExitCode {
 };
 
 struct AbOptions {
-    std::string mode;             // staged | fused
+    std::string mode = "single";  // single (default)
     std::string model;            // manifest asset name / matrix model name (recorded verbatim)
     std::string task;             // detection (only implemented task)
     std::string engine;           // path to the TensorRT engine
@@ -619,8 +619,11 @@ inline bool ParseAbOptions(int argc, char** argv, const AbEnv& env, AbOptions& o
     if (options.help) {
         return true;
     }
-    if (options.mode != "staged" && options.mode != "fused") {
-        error = "missing or invalid --mode (expected staged|fused; env NF_AB_MODE)";
+    if (options.mode.empty()) {
+        options.mode = "single";
+    }
+    if (options.mode != "single") {
+        error = "invalid --mode '" + options.mode + "' (expected single; env NF_AB_MODE)";
         return false;
     }
     if (options.model.empty()) {
@@ -674,10 +677,10 @@ inline bool ParseAbOptions(int argc, char** argv, const AbEnv& env, AbOptions& o
 }
 
 inline std::string AbUsage() {
-    return "NexusFlow-GPU pipeline benchmark driver (staged baseline vs fused GpuModelInferModule)\n"
+    return "NexusFlow-GPU pipeline benchmark driver (single-stack GpuInferModule)\n"
            "\n"
            "Usage:\n"
-           "  nexusflow_gpu_pipeline_benchmark --mode staged|fused --model <asset> --task detection \\\n"
+           "  nexusflow_gpu_pipeline_benchmark [--mode single] --model <asset> --task detection \\\n"
            "      --engine <model.engine> [--onnx <model.onnx>] --channels <1..64> --batch <1..32> \\\n"
            "      --pattern steady|burst [--warmup-sec N] [--measure-sec N] [--out-dir DIR] \\\n"
            "      [--format auto|xyxy6|yolov8] [--burst-busy-ms N] [--burst-idle-ms N] \\\n"
@@ -690,11 +693,11 @@ inline std::string AbUsage() {
            "Outputs in --out-dir: results.csv (header + one data row), pipeline_benchmark.log\n"
            "  (raw log), pipeline_benchmark.json (machine-readable metrics) and metrics.json\n"
            "  (frames/drops/GPU errors summary).\n"
-           "Defaults: warmup 1.0 s, measure 3.0 s, burst busy 100 ms / idle 100 ms, format auto.\n";
+           "Defaults: mode single, warmup 1.0 s, measure 3.0 s, burst busy 100 ms / idle 100 ms, format auto.\n";
 }
 
 }  // namespace pipelinebench
 }  // namespace gpu
 }  // namespace nexusflow
 
-#endif  // NEXUSFLOW_GPU_TOOLS_BENCHMARKS_AB_BENCHMARK_SUPPORT_HPP
+#endif  // NEXUSFLOW_GPU_TOOLS_BENCHMARKS_PIPELINE_BENCHMARK_SUPPORT_HPP

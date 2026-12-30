@@ -1,0 +1,126 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+      - "feat/**"
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  linux-cpu:
+    name: Linux CPU (Build & Test)
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Rewrite SSH submodule URLs to HTTPS
+        run: git config --global 'url.https://github.com/.insteadOf' 'git@github.com:'
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Configure CMake (CPU-only)
+        run: >
+          cmake -S . -B build
+          -DCMAKE_BUILD_TYPE=Release
+          -DNF_GPU_ENABLE_CUDA=OFF
+          -DNF_GPU_ENABLE_TENSORRT=OFF
+
+      - name: Build
+        run: cmake --build build --parallel
+
+      - name: Run unit tests
+        run: ./build/tests/nexusflow_gpu_tests --gtest_brief=1
+
+      - name: Smoke test vision demo
+        run: ./build/examples/nexusflow_gpu_vision_demo
+
+      - name: Smoke test CLI app
+        run: ./build/nexusflow_gpu_app --help
+
+      - name: Verify Python scripts
+        run: python3 -m py_compile scripts/pipeline_stats.py tools/model_export/export_trt_multiprofile.py
+
+  windows-cpu:
+    name: Windows CPU (Build & Test)
+    runs-on: windows-2022
+    steps:
+      - name: Rewrite SSH submodule URLs to HTTPS
+        shell: pwsh
+        run: git config --global 'url.https://github.com/.insteadOf' 'git@github.com:'
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Configure CMake (CPU-only)
+        shell: pwsh
+        run: >
+          cmake -S . -B build
+          -G "Visual Studio 17 2022" -A x64
+          -DCMAKE_BUILD_TYPE=Release
+          -DNF_GPU_ENABLE_CUDA=OFF
+          -DNF_GPU_ENABLE_TENSORRT=OFF
+
+      - name: Build
+        shell: pwsh
+        run: cmake --build build --config Release --parallel
+
+      - name: Run unit tests
+        shell: pwsh
+        run: .\build\tests\Release\nexusflow_gpu_tests.exe --gtest_brief=1
+
+      - name: Smoke test vision demo
+        shell: pwsh
+        run: .\build\examples\Release\nexusflow_gpu_vision_demo.exe
+
+      - name: Smoke test CLI app
+        shell: pwsh
+        run: .\build\Release\nexusflow_gpu_app.exe --help
+
+  linux-cuda:
+    name: Linux CUDA (Compile)
+    runs-on: ubuntu-22.04
+    container:
+      image: nvidia/cuda:12.4.1-devel-ubuntu22.04
+    steps:
+      - name: Install build dependencies
+        run: |
+          export DEBIAN_FRONTEND=noninteractive
+          apt-get update
+          apt-get install -y --no-install-recommends build-essential cmake git python3 ca-certificates
+          rm -rf /var/lib/apt/lists/*
+
+      - name: Configure git safe directories and HTTPS submodules
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          git config --global --add safe.directory "$GITHUB_WORKSPACE/NexusFlow"
+          git config --global 'url.https://github.com/.insteadOf' 'git@github.com:'
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Configure CMake (CUDA)
+        run: >
+          cmake -S . -B build
+          -DCMAKE_BUILD_TYPE=Release
+          -DNF_GPU_ENABLE_CUDA=ON
+          -DNF_GPU_ENABLE_TENSORRT=OFF
+          -DCMAKE_CUDA_ARCHITECTURES=75
+
+      - name: Build
+        run: cmake --build build --parallel

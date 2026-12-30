@@ -6,40 +6,31 @@ graph:
     - name: Source
       class: YoloPassiveSource
 
-    - name: Preprocess
-      class: GpuPreprocessModule
-      config:
-        targetWidth: 640
-        targetHeight: 640
-        swapRB: false
-        scale: 0.0039215686
-        outputName: images
-
     - name: Infer
       class: GpuInferModule
       config:
         backend: tensorrt
         modelPath: third_party/yolov8n.engine
-        batchSize: 1
-
-    - name: Postprocess
-      class: GpuPostprocessModule
-      config:
-        format: yolov8
-        scoreThreshold: 0.25
-        nmsIouThreshold: 0.45
-        maxDetections: 100
-        nmsBackend: gpu
+        maxBatchSize: 1
+        numContexts: 1
+        overflowPolicy: block
+        preprocessor: resize_norm
+        preprocess.targetWidth: 640
+        preprocess.targetHeight: 640
+        preprocess.swapRB: false
+        preprocess.scale: 0.0039215686
+        preprocess.outputName: images
+        postprocessor: yolov8_det
+        postprocess.scoreThreshold: 0.25
+        postprocess.nmsIouThreshold: 0.45
+        postprocess.maxDetections: 100
+        postprocess.nmsBackend: gpu
 
     - name: Sink
       class: YoloDetectionSink
 
   connections:
     - from: Source
-      to: Preprocess
-    - from: Preprocess
       to: Infer
     - from: Infer
-      to: Postprocess
-    - from: Postprocess
       to: Sink

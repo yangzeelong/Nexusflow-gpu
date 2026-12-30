@@ -1,5 +1,5 @@
-#include <nexusflow_gpu/core/GpuDevice.hpp>
-#include <nexusflow_gpu/payload/GpuPayload.hpp>
+#include "core/GpuDevice.hpp"
+#include "payload/GpuPayload.hpp"
 
 #include <nexusflow/Message.hpp>
 
@@ -60,7 +60,7 @@ TEST(GpuPayloadTest, GpuFrameZeroCopyShareAndExplicitClone) {
     EXPECT_EQ(mutated, cloneCheck);
 }
 
-TEST(GpuPayloadTest, GpuTensorShapeAndBatchClone) {
+TEST(GpuPayloadTest, GpuTensorShapeAndExplicitClone) {
     if (GpuDevice::GetDeviceCount() == 0) {
         GTEST_SKIP() << "No GPU device available on this host";
     }
@@ -69,6 +69,9 @@ TEST(GpuPayloadTest, GpuTensorShapeAndBatchClone) {
     tensor.name = "input";
     tensor.shape = {1, 3, 4, 4};
     tensor.dtype = DataType::kFloat32;
+    tensor.frameId = 10ull;
+    tensor.streamId = 2u;
+    tensor.stamp.key = {2u, 1u, 10ull, 3u};
     EXPECT_EQ(48u, tensor.ElementCount());
     EXPECT_EQ(48u * 4u, tensor.ExpectedBytes());
 
@@ -78,32 +81,32 @@ TEST(GpuPayloadTest, GpuTensorShapeAndBatchClone) {
     std::vector<float> floats(48, 1.5f);
     ASSERT_TRUE(tensor.buffer->CopyFromHost(floats.data(), tensor.ExpectedBytes()));
 
-    GpuBatch batch;
-    batch.batchId = 7;
-    batch.hasRouteIds = true;
-    GpuTensor t1 = tensor;
-    t1.frameId = 10ull;
-    t1.streamId = 0u;
-    batch.items.push_back(GpuBatchItem::FromTensor(t1, 0u));
-    GpuTensor t2 = tensor;
-    t2.frameId = 11ull;
-    t2.streamId = 1u;
-    batch.items.push_back(GpuBatchItem::FromTensor(t2, 1u));
-    EXPECT_EQ(2u, batch.Size());
-    EXPECT_FALSE(batch.Empty());
+    Message tensorMsg = MakeMessage(std::move(tensor));
+    Message alias = tensorMsg;
+    EXPECT_EQ(tensorMsg.Borrow<GpuTensor>().buffer->Id(), alias.Borrow<GpuTensor>().buffer->Id());
 
-    Message batchMsg = MakeMessage(std::move(batch));
-    Message clonedBatch = batchMsg.Clone();
-    ASSERT_TRUE(clonedBatch.HasType<GpuBatch>());
-    EXPECT_EQ(7u, clonedBatch.Borrow<GpuBatch>().batchId);
-    EXPECT_TRUE(clonedBatch.Borrow<GpuBatch>().hasRouteIds);
-    ASSERT_EQ(2u, clonedBatch.Borrow<GpuBatch>().items.size());
-    EXPECT_EQ(0u, clonedBatch.Borrow<GpuBatch>().items[0].routeId);
-    EXPECT_EQ(1u, clonedBatch.Borrow<GpuBatch>().items[1].routeId);
-    EXPECT_EQ(10ull, clonedBatch.Borrow<GpuBatch>().items[0].stamp.key.frameIndex);
-    EXPECT_EQ(11ull, clonedBatch.Borrow<GpuBatch>().items[1].stamp.key.frameIndex);
-    EXPECT_NE(batchMsg.Borrow<GpuBatch>().items[0].tensor.buffer->Id(),
-              clonedBatch.Borrow<GpuBatch>().items[0].tensor.buffer->Id());
+    Message cloned = tensorMsg.Clone();
+    ASSERT_TRUE(cloned.HasType<GpuTensor>());
+    EXPECT_EQ("input", cloned.Borrow<GpuTensor>().name);
+    EXPECT_EQ(10ull, cloned.Borrow<GpuTensor>().frameId);
+    EXPECT_EQ(2u, cloned.Borrow<GpuTensor>().streamId);
+    EXPECT_EQ(tensorMsg.Borrow<GpuTensor>().stamp, cloned.Borrow<GpuTensor>().stamp);
+    EXPECT_NE(tensorMsg.Borrow<GpuTensor>().buffer->Id(), cloned.Borrow<GpuTensor>().buffer->Id());
+
+    std::vector<float> readback(48, 0.0f);
+    ASSERT_TRUE(
+        cloned.Borrow<GpuTensor>().buffer->CopyToHost(readback.data(), cloned.Borrow<GpuTensor>().ExpectedBytes()));
+    EXPECT_FLOAT_EQ(1.5f, readback[0]);
+    EXPECT_FLOAT_EQ(1.5f, readback[47]);
+}
+
+TEST(GpuPayloadTest, RouteControlSignalEqualityAndClone) {
+    GpuRouteControlSignal sig{GpuRouteControlKind::kRouteRemoved, 7u, 5u, 42u};
+    Message orig = MakeMessage(sig, "src");
+    EXPECT_TRUE(orig.IsCloneable());
+    Message cloned = orig.Clone();
+    ASSERT_TRUE(cloned.HasType<GpuRouteControlSignal>());
+    EXPECT_EQ(sig, cloned.Borrow<GpuRouteControlSignal>());
 }
 
 }  // namespace

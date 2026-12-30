@@ -1,6 +1,7 @@
-#include <nexusflow_gpu/core/GpuDevice.hpp>
-#include <nexusflow_gpu/modules/GpuModuleBase.hpp>
-#include <nexusflow_gpu/payload/GpuPayload.hpp>
+#include "core/GpuDevice.hpp"
+#include "core/GpuEvent.hpp"
+#include "payload/GpuPayload.hpp"
+#include "pipeline/framework/GpuModuleBase.hpp"
 
 #include <nexusflow/Config.hpp>
 #include <nexusflow/Message.hpp>
@@ -14,6 +15,7 @@
 #include <cstdint>
 #include <future>
 #include <memory>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -175,6 +177,87 @@ TEST(GpuModuleBaseTest, RejectsInvalidDeviceId) {
     highCfg.Add("deviceId", 9999);
     EXPECT_EQ(ErrorCode::SUCCESS, stage->Configure(highCfg));
     EXPECT_EQ(ErrorCode::FAILURE, stage->Init());
+}
+
+class TestableGpuStage : public GpuModuleBase {
+public:
+    explicit TestableGpuStage(std::string name) : GpuModuleBase(std::move(name)) {}
+
+    void SetNextInputEvent(std::shared_ptr<GpuEvent> ev) { m_nextInputEvent = std::move(ev); }
+    void SetNextRetained(std::shared_ptr<GpuBuffer> buf, std::shared_ptr<GpuEvent> ev) {
+        m_nextRetainBuf = std::move(buf);
+        m_nextRetainEvent = std::move(ev);
+    }
+
+    std::size_t GetRetainedCount() const { return RetainedInputCount(); }
+
+protected:
+    void ProcessGpu(Message& /*inputMessage*/, GpuStream& /*stream*/) override {
+        if (m_nextInputEvent) {
+            auto ev = m_nextInputEvent;
+            m_nextInputEvent.reset();
+            RequireInputReady(ev);
+        }
+        if (m_nextRetainBuf && m_nextRetainEvent) {
+            RetainInputUntil(m_nextRetainBuf, m_nextRetainEvent);
+            m_nextRetainBuf.reset();
+            m_nextRetainEvent.reset();
+        }
+    }
+
+private:
+    std::shared_ptr<GpuEvent> m_nextInputEvent;
+    std::shared_ptr<GpuBuffer> m_nextRetainBuf;
+    std::shared_ptr<GpuEvent> m_nextRetainEvent;
+};
+
+TEST(GpuModuleBaseTest, ErrorPropagationAndNoPermanentBreakOnReap) {
+    if (GpuDevice::GetDeviceCount() == 0) {
+        GTEST_SKIP() << "No GPU device available on this host";
+    }
+
+    auto src = std::make_shared<PassiveSource>("src");
+    auto stage = std::make_shared<TestableGpuStage>("err_stage");
+    PipelineBuilder builder;
+    builder.AddModules(src, stage).Connect(src, stage);
+    auto pipeline = builder.Build(4);
+    ASSERT_NE(nullptr, pipeline);
+    ASSERT_EQ(ErrorCode::SUCCESS, pipeline->Init());
+    auto ctx = pipeline->GetContext();
+    ASSERT_NE(nullptr, ctx);
+
+    // 1. RequireInputReady throws and increments gpuSyncErrorsTotal on kError event.
+    auto badInEv = GpuEvent::Create(0, false);
+    ASSERT_NE(nullptr, badInEv);
+    badInEv->SetTestStatusOverride(true, GpuEventStatus::kError);
+    stage->SetNextInputEvent(badInEv);
+    Message dummy = MakeMessage(1);
+    EXPECT_THROW(stage->Process(dummy), std::runtime_error);
+
+    CounterSnapshot syncErrors;
+    ASSERT_TRUE(ctx->GetMetrics().GetCounter("err_stage.gpuSyncErrorsTotal", syncErrors));
+    EXPECT_EQ(1u, syncErrors.total);
+
+    // 2. RetainInputUntil with an event that flips to kError throws on next Process()
+    //    entry AND removes the failed entry (no permanent break / wedge).
+    auto buf1 = GpuBuffer::Allocate(64, 0, MemoryType::kDevice);
+    auto ev1 = GpuEvent::Create(0, false);
+    ev1->SetTestStatusOverride(true, GpuEventStatus::kPending);
+    stage->SetNextRetained(buf1, ev1);
+    EXPECT_NO_THROW(stage->Process(dummy));
+    EXPECT_EQ(1u, stage->GetRetainedCount());
+
+    ev1->SetTestStatusOverride(true, GpuEventStatus::kError);
+    EXPECT_THROW(stage->Process(dummy), std::runtime_error);
+    EXPECT_EQ(0u, stage->GetRetainedCount());
+
+    ASSERT_TRUE(ctx->GetMetrics().GetCounter("err_stage.gpuSyncErrorsTotal", syncErrors));
+    EXPECT_EQ(2u, syncErrors.total);
+
+    // Subsequent Process() succeeds because the failed entry was drained.
+    EXPECT_NO_THROW(stage->Process(dummy));
+
+    ASSERT_EQ(ErrorCode::SUCCESS, pipeline->DeInit());
 }
 
 }  // namespace

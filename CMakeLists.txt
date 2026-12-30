@@ -8,7 +8,7 @@ cmake_minimum_required(VERSION 3.15 FATAL_ERROR)
 #        cmake -S . -B build -DNEXUSFLOW_EXTENSIONS=gpu
 #      Reuses the already-defined Nexusflow::nexusflow target.
 
-set(NF_GPU_VERSION 0.3.0)
+set(NF_GPU_VERSION 0.4.0)
 
 if(TARGET nexusflow)
   set(_NF_GPU_AS_EXTENSION TRUE)
@@ -29,6 +29,7 @@ else()
   set(CMAKE_CXX_EXTENSIONS OFF)
 endif()
 
+option(NF_GPU_BUILD_APP "Build Nexusflow-gpu CLI runtime executable" ON)
 option(NF_GPU_BUILD_TESTS "Build Nexusflow-gpu unit tests" ON)
 option(NF_GPU_BUILD_EXAMPLES "Build Nexusflow-gpu examples" ON)
 option(NF_GPU_BUILD_TOOLS "Build Nexusflow-gpu tools" ON)
@@ -110,6 +111,7 @@ endif()
 # --- Library: nexusflow_gpu (Nexusflow::gpu) ---
 set(NF_GPU_SOURCES
   src/GpuExtension.cpp
+  src/geometry/BoxOps.cpp
   src/core/GpuBuffer.cpp
   src/core/GpuDevice.cpp
   src/core/GpuEvent.cpp
@@ -117,26 +119,39 @@ set(NF_GPU_SOURCES
   src/core/GpuMemoryPool.cpp
   src/core/GpuOsd.cpp
   src/core/GpuStream.cpp
-  src/inference/InferenceEngineFactory.cpp
+  src/core/StreamSignal.cpp
   src/inference/InferContext.cpp
-  src/inference/MockInferenceEngine.cpp
+  src/inference/ModelBackendFactory.cpp
   src/inference/ModelEngine.cpp
-  src/inference/TensorRtInferenceEngine.cpp
-  src/ops/PostprocessOp.cpp
-  src/ops/PreprocessOp.cpp
+  src/inference/backends/MockModelBackend.cpp
+  src/inference/backends/TensorRtModelBackend.cpp
+  src/ops/ClassificationPostprocessor.cpp
+  src/ops/IPostprocessor.cpp
+  src/ops/IPreprocessor.cpp
+  src/ops/PostprocessorFactory.cpp
+  src/ops/PreprocessorFactory.cpp
+  src/ops/ResizeNormPreprocessor.cpp
+  src/ops/Xyxy6DetPostprocessor.cpp
+  src/ops/YoloV8DetPostprocessor.cpp
+  src/ops/YoloV8PosePostprocessor.cpp
+  src/processing/ByteTracker.cpp
   src/processing/FrameBatcher.cpp
-  src/modules/ByteTrackModule.cpp
-  src/modules/GpuBatcherModule.cpp
-  src/modules/GpuInferModule.cpp
-  src/modules/GpuModelInferModule.cpp
-  src/modules/GpuModuleBase.cpp
-  src/modules/GpuModuleSchema.cpp
-  src/modules/GpuPosePostprocessModule.cpp
-  src/modules/GpuPostprocessModule.cpp
-  src/modules/GpuPreprocessModule.cpp
-  src/modules/GpuStructuredOutputModule.cpp
-  src/modules/GpuTilingOsdModule.cpp
-  src/modules/MultiStreamSourceModule.cpp
+  src/app/AppCli.cpp
+  src/app/AppRunner.cpp
+  src/pipeline/framework/ConfigReader.cpp
+  src/pipeline/framework/GpuModuleBase.cpp
+  src/pipeline/framework/GpuModuleSchema.cpp
+  src/pipeline/infer/BatchExecutor.cpp
+  src/pipeline/infer/GpuInferModule.cpp
+  src/pipeline/infer/InferModuleConfig.cpp
+  src/pipeline/infer/InferRunner.cpp
+  src/pipeline/infer/ModelRuntime.cpp
+  src/pipeline/infer/ReloadCoordinator.cpp
+  src/pipeline/infer/RoiBatchAggregator.cpp
+  src/pipeline/sink/GpuStructuredOutputModule.cpp
+  src/pipeline/sink/GpuTilingOsdModule.cpp
+  src/pipeline/source/MultiStreamSourceModule.cpp
+  src/pipeline/tracker/ByteTrackModule.cpp
   src/payload/GpuPayload.cpp
 )
 if(NF_GPU_ENABLE_CUDA)
@@ -151,7 +166,7 @@ target_compile_features(nexusflow_gpu PUBLIC cxx_std_14)
 target_include_directories(nexusflow_gpu
   PUBLIC
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
-    $<INSTALL_INTERFACE:include>
+    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src>
 )
 if(TARGET Nexusflow::nexusflow)
   set(_NF_CORE_TARGET Nexusflow::nexusflow)
@@ -210,15 +225,16 @@ else()
   target_compile_definitions(nexusflow_gpu PUBLIC NF_GPU_HAS_NEXSTREAM=0)
 endif()
 
-include(GNUInstallDirs)
-install(TARGETS nexusflow_gpu
-  ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
-  LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
-  RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
-)
-install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/include/nexusflow_gpu"
-  DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}
-)
+# --- CLI Runtime App ---
+if(NF_GPU_BUILD_APP)
+  add_executable(nexusflow_gpu_app
+    src/app/main.cpp
+  )
+  target_link_libraries(nexusflow_gpu_app
+    PRIVATE
+      Nexusflow::gpu
+  )
+endif()
 
 # --- Tests ---
 if(NF_GPU_BUILD_TESTS)

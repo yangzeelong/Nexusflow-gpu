@@ -40,7 +40,7 @@ if(NF_GPU_ENABLE_CUDA AND NF_GPU_ENABLE_TENSORRT)
 endif()
 
 # --- NexStream demo (optional) ---
-# Needs NexStream >= 0.4.0 installed with its CMake package. Point NEXSTREAM_ROOT
+# Needs NexStream >= 0.4.1 installed with its CMake package. Point NEXSTREAM_ROOT
 # at the install prefix, or let the glob below pick up the newest local C:/Tools
 # install. When NexStream is absent the target is skipped and the rest of the
 # build is unaffected.
@@ -58,7 +58,7 @@ if(NF_GPU_ENABLE_CUDA AND NF_GPU_ENABLE_TENSORRT)
     endforeach()
   endif()
 
-  find_package(Nexstream 0.4.0 CONFIG QUIET)
+  find_package(Nexstream 0.4.1 CONFIG QUIET)
   if(Nexstream_FOUND)
     # Optional SDL3 for lightweight cross-platform display window.
     # Point SDL3_ROOT (env) or -DSDL3_DIR=<path> at the SDL3 CMake package.
@@ -69,10 +69,6 @@ if(NF_GPU_ENABLE_CUDA AND NF_GPU_ENABLE_TENSORRT)
 
     add_executable(nexusflow_gpu_nexstream_demo
       nexstream_pipeline/main.cpp
-      nexstream_pipeline/NexStreamSourceModule.cpp
-      nexstream_pipeline/DisplaySink.cpp
-      nexstream_pipeline/MultiDisplaySink.cpp
-      nexstream_pipeline/StructuredOutputSink.cpp
       nexstream_pipeline/SdlDisplayWindow.cpp
     )
     target_compile_definitions(nexusflow_gpu_nexstream_demo

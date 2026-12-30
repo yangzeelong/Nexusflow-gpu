@@ -1,6 +1,7 @@
-#include <nexusflow_gpu/core/GpuDevice.hpp>
-#include <nexusflow_gpu/core/GpuEvent.hpp>
-#include <nexusflow_gpu/core/GpuStream.hpp>
+#include "core/GpuStream.hpp"
+
+#include "core/GpuDevice.hpp"
+#include "core/GpuEvent.hpp"
 
 #include <nexusflow/Logging.hpp>
 

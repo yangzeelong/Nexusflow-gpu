@@ -1,31 +1,23 @@
-// NexusFlow-GPU v0.3.0 pipeline benchmark driver.
+// NexusFlow-GPU v0.4.0 single-stack pipeline benchmark driver.
 //
-// Two real execution paths, same engine/asset and the same synthetic-but-real
-// input frames, driven through NexusFlow pipelines on real TensorRT/GPU:
+// Drives real synthetic-but-device-backed frames through NexusFlow on real
+// TensorRT/GPU using the unified single-stack topology:
 //
-//   staged : PassiveSource -> GpuPreprocessModule -> GpuBatcherModule
-//           -> GpuInferModule(TensorRT) -> GpuPostprocessModule -> sink
-//   fused: PassiveSource -> GpuModelInferModule(standalone detection) -> sink
+//   single: PassiveSource -> GpuInferModule(TensorRT, detection) -> sink
 //
 // This program never substitutes a mock engine or fake frames/results/timing.
 // Every accepted frame is a real GpuFrame backed by device memory, passes
 // through real preprocess/inference/postprocess work and is counted at the
-// output sink. The staged baseline uses the batcher's single-route FIFO mode
-// (routeCount == 0) so B can exceed the number of input routes; fused batches
-// per camera inside GpuModelInferModule. See tools/benchmarks/README.md.
+// output sink. See tools/benchmarks/README.md.
 
 #include <nexusflow_gpu/GpuExtension.hpp>
-#include <nexusflow_gpu/core/GpuBuffer.hpp>
-#include <nexusflow_gpu/core/GpuDevice.hpp>
-#include <nexusflow_gpu/inference/ModelEngine.hpp>
-#include <nexusflow_gpu/modules/GpuBatcherModule.hpp>
-#include <nexusflow_gpu/modules/GpuInferModule.hpp>
-#include <nexusflow_gpu/modules/GpuModelInferModule.hpp>
-#include <nexusflow_gpu/modules/GpuPostprocessModule.hpp>
-#include <nexusflow_gpu/modules/GpuPreprocessModule.hpp>
-#include <nexusflow_gpu/ops/PostprocessTypes.hpp>
-#include <nexusflow_gpu/payload/GpuPayload.hpp>
 
+#include "core/GpuBuffer.hpp"
+#include "core/GpuDevice.hpp"
+#include "inference/ModelEngine.hpp"
+#include "payload/GpuPayload.hpp"
+#include "payload/ObjectInfoTypes.hpp"
+#include "pipeline/infer/GpuInferModule.hpp"
 #include "pipeline_benchmark_support.hpp"
 
 #include <nexusflow/Config.hpp>
@@ -79,8 +71,7 @@ static const int kQueueCapacity = 64;
 static const int kDrainTimeoutMs = 60000;
 static const int kFrameWidth = 64;
 static const int kFrameHeight = 64;
-static const int kBatcherMaxWaitMs = 5;
-static const int kFusedBatchWaitMs = 5;
+static const int kBatchWaitMs = 5;
 static const int kBlockWaitTimeoutMs = 5000;
 static const std::size_t kProgressCheckEvery = 32;
 
@@ -417,7 +408,7 @@ static bool ProbeEngine(const AbOptions& options, RawLog& log, EngineInfo& info,
     config.maxBatchSize = options.batch;
     config.modelVersion = "ab-benchmark";
 
-    const ErrorCode loadCode = engine.Load(config);
+    const ErrorCode loadCode = engine.LoadModel(config);
     if (loadCode != ErrorCode::SUCCESS) {
         const std::string detail = engine.GetLastError();
         error = "TensorRT engine load failed for '" + options.engine + "': " + std::string(ToString(loadCode)) +
@@ -760,38 +751,19 @@ public:
     void Process(Message&) override {}
 };
 
-class FusedSink : public Module {
+class ResultSink : public Module {
 public:
-    FusedSink(const std::string& name, std::shared_ptr<SinkState> state) : Module(name), m_state(std::move(state)) {}
+    ResultSink(const std::string& name, std::shared_ptr<SinkState> state) : Module(name), m_state(std::move(state)) {}
 
     void Process(Message& inputMessage) override {
-        if (!inputMessage.HasType<DetectBatchResult>()) {
-            m_state->AddInvalidMessage("fused sink: message is not DetectBatchResult");
+        const FrameResultBatch* batch = inputMessage.BorrowPtr<FrameResultBatch>();
+        if (batch == nullptr) {
+            m_state->AddInvalidMessage("sink: message is not FrameResultBatch");
             return;
         }
-        const DetectBatchResult& batch = inputMessage.Borrow<DetectBatchResult>();
-        for (std::size_t i = 0; i < batch.size(); ++i) {
-            m_state->Add(batch[i].stamp, batch[i].frameId, batch[i].streamId, batch[i].detections.size());
-        }
-    }
-
-private:
-    std::shared_ptr<SinkState> m_state;
-};
-
-class StagedSink : public Module {
-public:
-    StagedSink(const std::string& name, std::shared_ptr<SinkState> state) : Module(name), m_state(std::move(state)) {}
-
-    void Process(Message& inputMessage) override {
-        if (!inputMessage.HasType<DetectionBatch>()) {
-            m_state->AddInvalidMessage("staged sink: message is not DetectionBatch");
-            return;
-        }
-        const DetectionBatch& batch = inputMessage.Borrow<DetectionBatch>();
-        for (std::size_t i = 0; i < batch.items.size(); ++i) {
-            const FrameDetections& item = batch.items[i];
-            m_state->Add(item.stamp, item.frameId, item.streamId, item.detections.size());
+        for (std::size_t i = 0; i < batch->size(); ++i) {
+            const FrameResult& item = (*batch)[i];
+            m_state->Add(item.stamp, item.stamp.key.frameIndex, item.routeId, item.objects.size());
         }
     }
 
@@ -827,11 +799,11 @@ struct CellOutcome {
 };
 
 static bool
-CheckRuntimeFailure(const Pipeline& pipeline, const std::shared_ptr<GpuModelInferModule>& fused, std::string& error) {
-    if (fused) {
+CheckRuntimeFailure(const Pipeline& pipeline, const std::shared_ptr<GpuInferModule>& infer, std::string& error) {
+    if (infer) {
         std::string moduleError;
-        if (fused->IsFailed(&moduleError)) {
-            error = "GpuModelInferModule terminal failure: " + moduleError;
+        if (infer->IsFailed(&moduleError)) {
+            error = "GpuInferModule terminal failure: " + moduleError;
             return true;
         }
     }
@@ -844,7 +816,7 @@ CheckRuntimeFailure(const Pipeline& pipeline, const std::shared_ptr<GpuModelInfe
 }
 
 static bool WaitForEmitted(Pipeline& pipeline,
-                           const std::shared_ptr<GpuModelInferModule>& fused,
+                           const std::shared_ptr<GpuInferModule>& infer,
                            const std::shared_ptr<SinkState>& sink,
                            std::uint64_t target,
                            const std::string& phase,
@@ -865,7 +837,7 @@ static bool WaitForEmitted(Pipeline& pipeline,
             return true;
         }
         std::string runtimeError;
-        if (CheckRuntimeFailure(pipeline, fused, runtimeError)) {
+        if (CheckRuntimeFailure(pipeline, infer, runtimeError)) {
             exitCode = kExitRuntime;
             error = phase + ": " + runtimeError;
             return false;
@@ -890,22 +862,6 @@ static bool IsDropCounterName(const std::string& name) {
 static bool IsErrorCounterName(const std::string& name) {
     return name.find("ErrorsTotal") != std::string::npos || EndsWith(name, "errorsTotal") ||
            EndsWith(name, "inferFailedTotal");
-}
-
-static void AddPreprocessConfig(Config& config, const EngineInfo& info) {
-    config.Add("targetWidth", info.targetWidth);
-    config.Add("targetHeight", info.targetHeight);
-    config.Add("swapRB", false);
-    config.Add("scale", 1.0f / 255.0f);
-    config.Add("meanR", 0.0f);
-    config.Add("meanG", 0.0f);
-    config.Add("meanB", 0.0f);
-    config.Add("stdR", 1.0f);
-    config.Add("stdG", 1.0f);
-    config.Add("stdB", 1.0f);
-    config.Add("outputName", info.inputName);
-    config.Add("deviceId", 0);
-    config.Add("enableGpuTiming", false);
 }
 
 // ---------------------------------------------------------------------------
@@ -951,141 +907,60 @@ static bool RunCell(const AbOptions& options, const EngineInfo& info, RawLog& lo
 
     const std::shared_ptr<SinkState> sinkState = std::make_shared<SinkState>(kCameraIdBase, options.channels);
     const std::shared_ptr<PassiveSource> source = std::make_shared<PassiveSource>("src");
-    std::shared_ptr<GpuModelInferModule> fused;
+    std::shared_ptr<GpuInferModule> fused = std::make_shared<GpuInferModule>("infer");
     std::shared_ptr<Module> sinkModule;
     PipelineBuilder builder;
 
-    if (options.mode == "fused") {
-        fused = std::make_shared<GpuModelInferModule>("infer");
+    {
         Config config;
         config.Add("backend", std::string("tensorrt"));
         config.Add("modelPath", std::string(options.engine));
-        config.Add("modelVersion", std::string("ab-benchmark"));
+        config.Add("modelVersion", std::string("benchmark"));
         config.Add("deviceId", 0);
         config.Add("maxBatchSize", options.batch);
         config.Add("numContexts", 1);
         const int perCameraBuffer = options.batch + 1;
-        config.Add("maxBufferedFramesPerCamera", perCameraBuffer);
+        config.Add("overflowPolicy", std::string("block"));
+        config.Add("maxBufferedFramesPerRoute", perCameraBuffer);
         config.Add("blockWaitTimeoutMs", kBlockWaitTimeoutMs);
-        config.Add("maxBatchWaitMs", kFusedBatchWaitMs);
+        config.Add("maxBatchWaitMs", kBatchWaitMs);
         config.Add("pollIntervalMs", 1);
         config.Add("idleWakeMs", 10);
         config.Add("reloadSwitchTimeoutMs", 5000);
-        config.Add("cascadeRole", std::string("standalone"));
-        config.Add("maxPendingCascadeBatches", 4);
-        config.Add("bufferPolicy", std::string("block"));
-        config.Add("targetWidth", info.targetWidth);
-        config.Add("targetHeight", info.targetHeight);
-        config.Add("swapRB", false);
-        config.Add("scale", 1.0f / 255.0f);
-        config.Add("meanR", 0.0f);
-        config.Add("meanG", 0.0f);
-        config.Add("meanB", 0.0f);
-        config.Add("stdR", 1.0f);
-        config.Add("stdG", 1.0f);
-        config.Add("stdB", 1.0f);
-        config.Add("outputName", info.inputName);
-        config.Add("postprocessKind", std::string("detection"));
-        config.Add("format", info.format);
-        config.Add("scoreThreshold", 0.25f);
-        config.Add("nmsIouThreshold", 0.45f);
-        config.Add("maxDetections", 100);
-        // GPU NMS keeps the staged and fused paths comparable at B>1; the CPU
-        // NMS path in GpuPostprocessModule is far too slow for 16-64 routes
-        // and large batches.
-        config.Add("nmsBackend", std::string("gpu"));
-        config.Add("enableGpuTiming", false);
+        config.Add("cropFromObjects", false);
+        config.Add("preprocessor", std::string("resize_norm"));
+        config.Add("preprocess.targetWidth", info.targetWidth);
+        config.Add("preprocess.targetHeight", info.targetHeight);
+        config.Add("preprocess.swapRB", false);
+        config.Add("preprocess.scale", 1.0f / 255.0f);
+        config.Add("preprocess.meanR", 0.0f);
+        config.Add("preprocess.meanG", 0.0f);
+        config.Add("preprocess.meanB", 0.0f);
+        config.Add("preprocess.stdR", 1.0f);
+        config.Add("preprocess.stdG", 1.0f);
+        config.Add("preprocess.stdB", 1.0f);
+        config.Add("preprocess.outputName", info.inputName);
+        config.Add("postprocessor", std::string(info.format == "xyxy6" ? "xyxy6_det" : "yolov8_det"));
+        config.Add("postprocess.scoreThreshold", 0.25f);
+        config.Add("postprocess.nmsIouThreshold", 0.45f);
+        config.Add("postprocess.maxDetections", 100);
+        config.Add("postprocess.nmsBackend", std::string("gpu"));
 
         const ErrorCode configured = fused->Configure(config);
-        if (configured != ErrorCode::SUCCESS) {
-            const std::string message = "GpuModelInferModule::Configure failed: " + std::string(ToString(configured));
-            Fail(kExitRuntime, message);
-            log.Line("ERROR", message);
-            return false;
-        }
-        sinkModule = std::make_shared<FusedSink>("sink", sinkState);
-        builder.AddModules(source, fused, sinkModule).Connect("src", "infer").Connect("infer", "sink");
-        log.Line("INFO", "pipeline.topology=src->infer(GpuModelInferModule standalone detection)->sink");
-        log.Line("INFO",
-                 "runtime.fused.max_batch_size=" + Integer(options.batch) +
-                     " num_contexts=1 buffer_policy=block block_wait_timeout_ms=" + Integer(kBlockWaitTimeoutMs) +
-                     " max_buffered_frames_per_camera=" + Integer(perCameraBuffer) +
-                     " max_batch_wait_ms=" + Integer(kFusedBatchWaitMs) + " output_name=" + info.outputName);
-    } else {
-        const std::shared_ptr<GpuPreprocessModule> preprocess = std::make_shared<GpuPreprocessModule>("pre", 0);
-        Config preprocessConfig;
-        AddPreprocessConfig(preprocessConfig, info);
-        ErrorCode configured = preprocess->Configure(preprocessConfig);
-        if (configured != ErrorCode::SUCCESS) {
-            const std::string message = "GpuPreprocessModule::Configure failed: " + std::string(ToString(configured));
-            Fail(kExitRuntime, message);
-            log.Line("ERROR", message);
-            return false;
-        }
-
-        const std::shared_ptr<GpuBatcherModule> batcher =
-            std::make_shared<GpuBatcherModule>("batch", static_cast<std::size_t>(options.batch), 0);
-        Config batcherConfig;
-        batcherConfig.Add("maxBatchSize", options.batch);
-        batcherConfig.Add("routeCount", 0);
-        batcherConfig.Add("dynamicRoutes", false);
-        batcherConfig.Add("maxWaitMs", kBatcherMaxWaitMs);
-        batcherConfig.Add("deviceId", 0);
-        batcherConfig.Add("enableGpuTiming", false);
-        configured = batcher->Configure(batcherConfig);
-        if (configured != ErrorCode::SUCCESS) {
-            const std::string message = "GpuBatcherModule::Configure failed: " + std::string(ToString(configured));
-            Fail(kExitRuntime, message);
-            log.Line("ERROR", message);
-            return false;
-        }
-
-        const std::shared_ptr<GpuInferModule> infer = std::make_shared<GpuInferModule>("infer", 0);
-        Config inferConfig;
-        inferConfig.Add("backend", std::string("tensorrt"));
-        inferConfig.Add("modelPath", std::string(options.engine));
-        inferConfig.Add("maxBatchSize", options.batch);
-        inferConfig.Add("deviceId", 0);
-        inferConfig.Add("enableGpuTiming", false);
-        configured = infer->Configure(inferConfig);
         if (configured != ErrorCode::SUCCESS) {
             const std::string message = "GpuInferModule::Configure failed: " + std::string(ToString(configured));
             Fail(kExitRuntime, message);
             log.Line("ERROR", message);
             return false;
         }
-
-        const std::shared_ptr<GpuPostprocessModule> postprocess = std::make_shared<GpuPostprocessModule>("post", 0);
-        Config postprocessConfig;
-        postprocessConfig.Add("format", info.format);
-        postprocessConfig.Add("scoreThreshold", 0.25f);
-        postprocessConfig.Add("nmsIouThreshold", 0.45f);
-        postprocessConfig.Add("maxDetections", 100);
-        postprocessConfig.Add("nmsBackend", std::string("gpu"));
-        postprocessConfig.Add("deviceId", 0);
-        postprocessConfig.Add("enableGpuTiming", false);
-        configured = postprocess->Configure(postprocessConfig);
-        if (configured != ErrorCode::SUCCESS) {
-            const std::string message = "GpuPostprocessModule::Configure failed: " + std::string(ToString(configured));
-            Fail(kExitRuntime, message);
-            log.Line("ERROR", message);
-            return false;
-        }
-
-        sinkModule = std::make_shared<StagedSink>("sink", sinkState);
-        builder.AddModules(source, preprocess, batcher, infer, postprocess, sinkModule)
-            .Connect("src", "pre")
-            .Connect("pre", "batch")
-            .Connect("batch", "infer")
-            .Connect("infer", "post")
-            .Connect("post", "sink");
+        sinkModule = std::make_shared<ResultSink>("sink", sinkState);
+        builder.AddModules(source, fused, sinkModule).Connect("src", "infer").Connect("infer", "sink");
+        log.Line("INFO", "pipeline.topology=src->infer(GpuInferModule detection)->sink");
         log.Line("INFO",
-                 "pipeline.topology=src->pre(GpuPreprocessModule)->batch(GpuBatcherModule)->"
-                 "infer(GpuInferModule TensorRT)->post(GpuPostprocessModule)->sink");
-        log.Line("INFO",
-                 "runtime.staged.batcher_mode=single-route-fifo route_count=0 max_batch_size=" +
-                     Integer(options.batch) + " max_wait_ms=" + Integer(kBatcherMaxWaitMs) +
-                     " postprocess_format=" + info.format + " nms_backend=gpu");
+                 "runtime.single.max_batch_size=" + Integer(options.batch) +
+                     " num_contexts=1 overflow_policy=block block_wait_timeout_ms=" + Integer(kBlockWaitTimeoutMs) +
+                     " max_buffered_frames_per_route=" + Integer(perCameraBuffer) +
+                     " max_batch_wait_ms=" + Integer(kBatchWaitMs) + " output_name=" + info.outputName);
     }
 
     ErrorCode buildCode = ErrorCode::SUCCESS;
@@ -1346,7 +1221,7 @@ static bool RunCell(const AbOptions& options, const EngineInfo& info, RawLog& lo
                  " msg=" + snapshotAfterStop.msg);
     }
     if (out.fusedFailed) {
-        Fail(kExitRuntime, "GpuModelInferModule terminal failure: " + out.fusedError);
+        Fail(kExitRuntime, "GpuInferModule terminal failure: " + out.fusedError);
     }
 
     {

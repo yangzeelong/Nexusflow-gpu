@@ -3,7 +3,7 @@
 
 By default the exported ONNX keeps the static 1x3x640x640 input and produces
 the raw YOLOv8-pose head output `[1, 56, 8400]` (4 box + 1 person score + 17x3
-keypoints), which is what GpuPosePostprocessModule decodes.  Passing --dynamic
+keypoints), which is what YoloV8PosePostprocessor (`yolov8_pose`) decodes.  Passing --dynamic
 asks Ultralytics for a dynamic ONNX model (it marks batch, height and width
 dynamic) and builds a TensorRT profile whose spatial shape is the requested
 imgsz and whose batch range is min/opt/max.
