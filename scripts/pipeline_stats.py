@@ -9,8 +9,8 @@ path/size/SHA-256 alongside the requested CLI values), and can compare two or
 more stats.json files produced by separate builds.
 
 Examples:
-  python scripts/pipeline_stats.py run --mode staged --engine model.engine --out-dir .tmp/run-staged
-  python scripts/pipeline_stats.py compare .tmp/a/stats.json .tmp/b/stats.json
+  python scripts/pipeline_stats.py run --engine model.engine --out-dir .tmp/run-a
+  python scripts/pipeline_stats.py compare .tmp/run-a/stats.json .tmp/run-b/stats.json
 
 The compare command prints the comparison table and warnings, and exits
 non-zero when any run is not passed, has a non-zero exit_code, or when the
@@ -82,11 +82,11 @@ def default_executable() -> Path:
     if platform.system() == "Windows":
         candidates = [
             REPO_ROOT / "build" / "tools" / "Release" / f"{name}.exe",
+            REPO_ROOT / "build-cpu" / "tools" / "Release" / f"{name}.exe",
         ]
     else:
         candidates = [
             REPO_ROOT / "build" / "tools" / name,
-            REPO_ROOT / "build-linux-full" / "tools" / name,
             REPO_ROOT / "build" / "tools" / "Release" / name,
             REPO_ROOT / "build-cuda" / "tools" / name,
         ]
@@ -153,7 +153,7 @@ def build_stats(
     # requested --format (often "auto") into the observed value.
     actual_format = benchmark.get("format") or ""
     stats: Dict[str, Any] = {
-        "mode": row.get("mode", args.mode),
+        "mode": row.get("mode") or args.mode or "single",
         "model": row.get("model", args.model),
         "task": row.get("task", args.task),
         "pattern": row.get("pattern", args.pattern),
@@ -280,6 +280,7 @@ def load_stats(path: Path) -> Dict[str, Any]:
 
 def compare_config_keys() -> List[str]:
     return [
+        "mode",
         "model",
         "task",
         "pattern",
@@ -361,6 +362,7 @@ def cmd_compare(args: argparse.Namespace) -> int:
     stats = [item for _, item in entries]
     rows: List[List[str]] = []
     for label, key in [
+        ("mode", "mode"),
         ("status", "status"),
         ("exit_code", "exit_code"),
         ("frames_in", "frames_in"),
@@ -430,9 +432,14 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Run and compare NexusFlow-GPU pipeline benchmark statistics")
     sub = parser.add_subparsers(dest="command", required=True)
 
-    run = sub.add_parser("run", help="run one staged or fused pipeline benchmark and write stats.json")
+    run = sub.add_parser("run", help="run one single-stack pipeline benchmark and write stats.json")
     run.add_argument("--exe", help="path to nexusflow_gpu_pipeline_benchmark executable")
-    run.add_argument("--mode", choices=["staged", "fused"], required=True)
+    run.add_argument(
+        "--mode",
+        choices=["single"],
+        default="single",
+        help="pipeline execution mode (optional; defaults to 'single')",
+    )
     run.add_argument("--model", default="yolov8n")
     run.add_argument("--task", default="detection")
     run.add_argument("--engine", required=True)

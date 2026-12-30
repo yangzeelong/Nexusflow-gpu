@@ -11,7 +11,7 @@ namespace gpu {
 namespace cuda {
 
 /// Launches the uint8 RGB/BGR/RGBA/BGRA -> normalized FP32 NCHW conversion.
-/// Resize mapping and normalization match the CPU fallback in GpuPreprocessModule.
+/// Resize mapping and normalization match the CPU fallback in ResizeNormPreprocessor.
 cudaError_t LaunchPreprocess(const std::uint8_t* src,
                              int srcWidth,
                              int srcHeight,

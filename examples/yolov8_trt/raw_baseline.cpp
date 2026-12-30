@@ -1,12 +1,13 @@
-#include <nexusflow_gpu/core/GpuBuffer.hpp>
-#include <nexusflow_gpu/core/GpuDevice.hpp>
-#include <nexusflow_gpu/core/GpuMemoryPool.hpp>
-#include <nexusflow_gpu/core/GpuStream.hpp>
-#include <nexusflow_gpu/inference/TensorRtInferenceEngine.hpp>
-#include <nexusflow_gpu/modules/GpuPostprocessModule.hpp>
-#include <nexusflow_gpu/payload/GpuPayload.hpp>
-
+#include "core/GpuBuffer.hpp"
+#include "core/GpuDevice.hpp"
+#include "core/GpuMemoryPool.hpp"
+#include "core/GpuStream.hpp"
 #include "cuda/GpuKernels.hpp"
+#include "geometry/BoxOps.hpp"
+#include "geometry/GeometryTypes.hpp"
+#include "inference/InferContext.hpp"
+#include "inference/ModelEngine.hpp"
+#include "payload/GpuPayload.hpp"
 
 #include <nexusflow/Logging.hpp>
 
@@ -19,6 +20,7 @@
 #include <fstream>
 #include <iomanip>
 #include <iostream>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -77,18 +79,26 @@ int main(int argc, char** argv) {
     }
 
     ScopedDeviceGuard devGuard(0);
-    auto stream = GpuStream::Create(0);
-    cudaStream_t rawStream = static_cast<cudaStream_t>(stream->NativeHandle());
 
-    TensorRtInferenceEngine engine;
-    InferenceEngineConfig cfg;
+    ModelEngine engine;
+    ModelEngineConfig cfg;
+    cfg.backend = "tensorrt";
     cfg.modelPath = enginePath;
     cfg.deviceId = 0;
     cfg.maxBatchSize = 1;
-    if (engine.Load(cfg) != ErrorCode::SUCCESS) {
-        LOG_ERROR("Failed to load TensorRT engine '{}'", enginePath);
+    if (engine.LoadModel(cfg) != ErrorCode::SUCCESS) {
+        LOG_ERROR("Failed to load TensorRT engine '{}': {}", enginePath, engine.GetLastError());
         return 1;
     }
+
+    std::unique_ptr<InferContext> context = engine.CreateContext();
+    if (!context) {
+        LOG_ERROR("Failed to create InferContext: {}", engine.GetLastError());
+        return 1;
+    }
+
+    GpuStream& stream = context->GetStream();
+    cudaStream_t rawStream = static_cast<cudaStream_t>(stream.NativeHandle());
 
     GpuMemoryPool pool(0);
     const int dstW = 640;
@@ -105,7 +115,7 @@ int main(int argc, char** argv) {
     auto candBuf = GpuBuffer::Allocate(kAnchors * 6u * sizeof(float), 0, MemoryType::kDevice);
     auto countBuf = GpuBuffer::Allocate(sizeof(unsigned int), 0, MemoryType::kDevice);
 
-    std::vector<Detection> lastDets;
+    std::size_t lastKeptCount = 0;
 
     auto runOneFrame = [&]() {
         // 1. Ingest H2D (same as NexusFlow Source push)
@@ -134,11 +144,15 @@ int main(int argc, char** argv) {
         inTensor.dtype = DataType::kFloat32;
         inTensor.buffer = inBuf;
 
-        // 3. TensorRT FP16 Inference
+        // 3. TensorRT FP16 Inference via ModelEngine/InferContext
         std::vector<GpuTensor> outputs;
-        engine.InferAsync({inTensor}, outputs, *stream);
+        if (context->InferAsync({inTensor}, outputs) != ErrorCode::SUCCESS || context->Wait() != ErrorCode::SUCCESS ||
+            outputs.empty()) {
+            LOG_ERROR("InferContext execution failed: {}", context->GetLastError());
+            return;
+        }
 
-        // 4. CUDA YOLOv8 Decode + Host NMS (matching GpuPostprocessModule)
+        // 4. CUDA YOLOv8 Decode + BoxOps::ApplyNms
         cudaMemsetAsync(countBuf->Data(), 0, sizeof(unsigned int), rawStream);
         nexusflow::gpu::cuda::LaunchDecodeYoloV8(static_cast<const float*>(outputs[0].buffer->Data()),
                                                  1,
@@ -151,9 +165,11 @@ int main(int argc, char** argv) {
 
         unsigned int candCount = 0;
         cudaMemcpyAsync(&candCount, countBuf->Data(), sizeof(unsigned int), cudaMemcpyDeviceToHost, rawStream);
-        stream->Synchronize();
+        stream.Synchronize();
 
-        std::vector<Detection> raw;
+        std::vector<BoundingBox> boxes;
+        std::vector<float> scores;
+        std::vector<int> classIds;
         if (candCount > 0) {
             if (candCount > kAnchors) {
                 candCount = static_cast<unsigned int>(kAnchors);
@@ -161,21 +177,19 @@ int main(int argc, char** argv) {
             std::vector<float> hostCands(static_cast<std::size_t>(candCount) * 6u);
             cudaMemcpyAsync(
                 hostCands.data(), candBuf->Data(), hostCands.size() * sizeof(float), cudaMemcpyDeviceToHost, rawStream);
-            stream->Synchronize();
-            raw.reserve(candCount);
+            stream.Synchronize();
+            boxes.reserve(candCount);
+            scores.reserve(candCount);
+            classIds.reserve(candCount);
             for (unsigned int i = 0; i < candCount; ++i) {
                 const float* row = &hostCands[static_cast<std::size_t>(i) * 6u];
-                Detection d;
-                d.box.x1 = row[0];
-                d.box.y1 = row[1];
-                d.box.x2 = row[2];
-                d.box.y2 = row[3];
-                d.score = row[4];
-                d.classId = static_cast<int>(std::lround(row[5]));
-                raw.push_back(d);
+                boxes.push_back(BoundingBox{row[0], row[1], row[2], row[3]});
+                scores.push_back(row[4]);
+                classIds.push_back(static_cast<int>(std::lround(row[5])));
             }
         }
-        lastDets = GpuPostprocessModule::ApplyNms(raw, 0.25f, 0.45f, 100);
+        const std::vector<std::size_t> kept = BoxOps::ApplyNms(boxes, scores, 0.25f, 0.45f, 100u, &classIds);
+        lastKeptCount = kept.size();
     };
 
     for (int f = 0; f < warmupFrames; ++f) {
@@ -198,13 +212,12 @@ int main(int argc, char** argv) {
     std::cout << std::fixed << std::setprecision(2);
     std::cout << "Wall Time      : " << wallMs << " ms\n";
     std::cout << "Throughput     : " << fps << " FPS (" << (wallMs / measuredFrames) << " ms/frame)\n";
-    std::cout << "Detections     : " << lastDets.size() << " objects\n";
+    std::cout << "Detections     : " << lastKeptCount << " objects\n";
     auto stats = pool.GetStats();
     std::cout << "MemoryPool     : allocations=" << stats.allocationsTotal << " hits=" << stats.hitsTotal
               << " inUse=" << stats.inUseBuffers
               << " peakMiB=" << (static_cast<double>(stats.peakInUseBytes) / (1024.0 * 1024.0)) << "\n";
     std::cout << "====================================================================\n";
 
-    engine.Unload();
     return 0;
 }

@@ -1,7 +1,7 @@
 # Tools
 
 - `benchmarks/pipeline_benchmark.cpp` / `pipeline_benchmark_support.hpp`:
-  reproducible staged vs fused pipeline benchmark driver
+  reproducible single-stack `GpuInferModule` pipeline benchmark driver
   (`nexusflow_gpu_pipeline_benchmark`). See `benchmarks/README.md` and
   `scripts/pipeline_stats.py`.
 - `model_export/`: TensorRT engine export/validation helpers and asset manifest

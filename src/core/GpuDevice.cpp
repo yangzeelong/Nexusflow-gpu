@@ -1,4 +1,4 @@
-#include <nexusflow_gpu/core/GpuDevice.hpp>
+#include "core/GpuDevice.hpp"
 
 #include <nexusflow/Logging.hpp>
 

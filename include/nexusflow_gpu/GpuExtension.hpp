@@ -15,7 +15,9 @@ bool HasCudaSupport();
 /// Returns the underlying NexusFlow release version string.
 std::string CoreReleaseVersion();
 
-/// Registers built-in GPU modules (e.g. GpuBatcherModule) with nexusflow::ModuleFactory.
+/// Registers built-in GPU modules (GpuInferModule, ByteTrackModule,
+/// GpuTilingOsdModule, GpuStructuredOutputModule, MultiStreamSourceModule)
+/// and their schemas with nexusflow::ModuleFactory and GpuModuleSchemaRegistry.
 /// Safe to call multiple times.
 void RegisterBuiltinGpuModules();
 

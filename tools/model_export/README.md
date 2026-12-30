@@ -65,7 +65,7 @@ python tools/export_yolov8_pose.py --weights yolov8n-pose.pt `
 | 环境变量 | 含义 | 未设置时的回退 |
 | --- | --- | --- |
 | `NF_GPU_TENSORRT_POSE_DYNAMIC_ENGINE` | 动态 Pose 引擎（动态 golden 与 B=1 对照测试） | `third_party/yolov8n-pose_dynamic.engine` |
-| `NF_GPU_TENSORRT_POSE_STATIC_ENGINE` | 静态 Pose 引擎，供旧 `GpuPosePostprocessModule` 对照 | `third_party/yolov8n-pose.engine` |
+| `NF_GPU_TENSORRT_POSE_STATIC_ENGINE` | 静态 Pose 引擎（B=1 静态对照） | `third_party/yolov8n-pose.engine` |
 | `NF_GPU_TENSORRT_POSE_TEST_IMAGE` | 640x640 RGB golden 图像 | `third_party/bus_640x640.rgb` |
 
 通用 `NF_GPU_TENSORRT_ENGINE` 用于检测/通用静态推理（例如 `tiny_static.engine`），**不得**指向 Pose 引擎；Pose 静态对照只读取 `NF_GPU_TENSORRT_POSE_STATIC_ENGINE` 或默认 Pose 路径。缺少 GPU、对应引擎或测试图像时，相关测试会跳过。

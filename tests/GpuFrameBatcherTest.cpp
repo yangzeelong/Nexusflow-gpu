@@ -1,4 +1,4 @@
-#include <nexusflow_gpu/processing/FrameBatcher.hpp>
+#include "processing/FrameBatcher.hpp"
 
 #include <cstdint>
 #include <memory>
@@ -699,6 +699,49 @@ TEST(GpuFrameBatcherTest, ManyCamerasAndMaxBatchSize32) {
     EXPECT_EQ(0u, stats.bufferedFrames);
     EXPECT_EQ(0u, stats.bufferedCameras);
     EXPECT_EQ(32u, stats.maxBufferedFrames);
+}
+
+TEST(GpuFrameBatcherTest, PurgeRouteSelectiveEpochAndOrderPreservation) {
+    FrameBatcher batcher(MakeConfig(4, 4, FrameBatcherOverflowPolicy::kDropOldest));
+
+    auto makeEpochFrame = [](std::uint32_t routeId, std::uint64_t routeEpoch, std::uint64_t frameIndex) {
+        GpuFrame f = MakeFrame(frameIndex);
+        f.streamId = routeId;
+        f.stamp.key = {routeId, 1u, frameIndex, routeEpoch};
+        auto rec = std::make_shared<FrameRecord>();
+        rec->stamp = f.stamp;
+        f.frameRef = rec;
+        return f;
+    };
+
+    GpuFrame r1e1 = makeEpochFrame(1u, 1u, 10u);
+    GpuFrame r1e2 = makeEpochFrame(1u, 2u, 11u);
+    GpuFrame r2e1 = makeEpochFrame(2u, 1u, 20u);
+    std::weak_ptr<const FrameRecord> weakR1E1 = r1e1.frameRef;
+    std::weak_ptr<const FrameRecord> weakR1E2 = r1e2.frameRef;
+
+    ASSERT_EQ(FrameBatchPushResult::kAccepted, batcher.Push(1u, std::move(r1e1)));
+    ASSERT_EQ(FrameBatchPushResult::kAccepted, batcher.Push(2u, std::move(r2e1)));
+    ASSERT_EQ(FrameBatchPushResult::kAccepted, batcher.Push(1u, std::move(r1e2)));
+
+    // Purge route 1 with maxRouteEpoch = 1 -> only r1e1 is removed and its FrameRef released.
+    EXPECT_EQ(1u, batcher.PurgeRoute(1u, 1u));
+    EXPECT_TRUE(weakR1E1.expired());
+    EXPECT_FALSE(weakR1E2.expired());
+    EXPECT_EQ(2u, batcher.PendingFrames());
+    EXPECT_EQ(2u, batcher.CameraCount());
+
+    // Round-robin order preserves route 1 ahead of route 2, with r1e2 intact.
+    const std::vector<BatchedFrame> batch = batcher.TakeBatch(true);
+    ASSERT_EQ(2u, batch.size());
+    EXPECT_EQ(1u, batch[0].cameraId);
+    EXPECT_EQ(11u, batch[0].frame.EffectiveStamp().key.frameIndex);
+    EXPECT_EQ(2u, batch[0].frame.EffectiveStamp().key.routeEpoch);
+    EXPECT_EQ(2u, batch[1].cameraId);
+    EXPECT_EQ(20u, batch[1].frame.EffectiveStamp().key.frameIndex);
+
+    // Purging an unknown route is a no-op.
+    EXPECT_EQ(0u, batcher.PurgeRoute(99u, 10u));
 }
 
 }  // namespace

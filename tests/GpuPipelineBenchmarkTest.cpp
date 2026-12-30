@@ -26,7 +26,7 @@ bool ParseArgs(std::vector<std::string>& storage, const pb::AbEnv& env, pb::AbOp
 
 pb::AbResult MakePassedRow() {
     pb::AbResult row;
-    row.mode = "staged";
+    row.mode = "single";
     row.model = "yolov8n";
     row.task = "detection";
     row.pattern = "steady";
@@ -43,7 +43,7 @@ pb::AbResult MakePassedRow() {
 
 pb::AbEnv FullEnv() {
     pb::AbEnv env;
-    env.set("NF_AB_MODE", "staged");
+    env.set("NF_AB_MODE", "single");
     env.set("NF_AB_MODEL", "env-model");
     env.set("NF_AB_TASK", "detection");
     env.set("NF_AB_ENGINE", "env.engine");
@@ -70,7 +70,7 @@ TEST(GpuPipelineBenchmarkTest, CsvRowHasTwelveColumnsInOrder) {
     const pb::AbResult row = MakePassedRow();
     const std::string line = pb::BuildCsvRow(row);
     EXPECT_EQ(12u, pb::CountCsvColumns(line));
-    EXPECT_EQ(std::string("staged,yolov8n,detection,steady,16,8,0,1234.568,passed,"
+    EXPECT_EQ(std::string("single,yolov8n,detection,steady,16,8,0,1234.568,passed,"
                           "pipeline_benchmark.log,100,100"),
               line);
 }
@@ -167,14 +167,14 @@ TEST(GpuPipelineBenchmarkTest, CliOverridesEnvironment) {
     pb::AbEnv env = FullEnv();
     env.set("NF_AB_OUT_DIR", "env-out");
     std::vector<std::string> args = {
-        "prog",    "--mode", "fused",      "--model", "cli-model",    "--engine", "cli.engine",        "--channels=1",
+        "prog",    "--mode", "single",     "--model", "cli-model",    "--engine", "cli.engine",        "--channels=1",
         "--batch", "32",     "--pattern",  "steady",  "--warmup-sec", "0.25",     "--measure-sec=1.5", "--out-dir",
         "out dir", "--onnx", "model.onnx", "--task",  "detection",
     };
     pb::AbOptions options;
     std::string error;
     ASSERT_TRUE(ParseArgs(args, env, options, error)) << error;
-    EXPECT_EQ("fused", options.mode);
+    EXPECT_EQ("single", options.mode);
     EXPECT_EQ("cli-model", options.model);
     EXPECT_EQ("cli.engine", options.engine);
     EXPECT_EQ("model.onnx", options.onnx);
@@ -196,7 +196,7 @@ TEST(GpuPipelineBenchmarkTest, EnvironmentFallbackAndOutDirPrecedence) {
     pb::AbOptions options;
     std::string error;
     ASSERT_TRUE(ParseArgs(args, env, options, error)) << error;
-    EXPECT_EQ("staged", options.mode);
+    EXPECT_EQ("single", options.mode);
     EXPECT_EQ("env-model", options.model);
     EXPECT_EQ("detection", options.task);
     EXPECT_EQ("env.engine", options.engine);
@@ -236,10 +236,9 @@ TEST(GpuPipelineBenchmarkTest, ThreadsEnvironmentFallbackAndCliOverride) {
 
 TEST(GpuPipelineBenchmarkTest, DefaultsWhenNothingIsProvided) {
     pb::AbEnv env;
+    // --mode is optional and defaults to "single".
     std::vector<std::string> args = {
         "prog",
-        "--mode",
-        "staged",
         "--model",
         "tiny",
         "--task",
@@ -256,6 +255,7 @@ TEST(GpuPipelineBenchmarkTest, DefaultsWhenNothingIsProvided) {
     pb::AbOptions options;
     std::string error;
     ASSERT_TRUE(ParseArgs(args, env, options, error)) << error;
+    EXPECT_EQ("single", options.mode);
     EXPECT_EQ(".", options.outDir);
     EXPECT_DOUBLE_EQ(1.0, options.warmupSec);
     EXPECT_DOUBLE_EQ(3.0, options.measureSec);
@@ -268,7 +268,7 @@ TEST(GpuPipelineBenchmarkTest, RejectsInvalidValues) {
     const std::vector<std::string> base = {
         "prog",
         "--mode",
-        "staged",
+        "single",
         "--model",
         "m",
         "--task",
@@ -287,6 +287,8 @@ TEST(GpuPipelineBenchmarkTest, RejectsInvalidValues) {
         std::string value;
     };
     const std::vector<Mutation> mutations = {
+        {"--mode", "staged"},
+        {"--mode", "fused"},
         {"--mode", "other"},
         {"--task", "pose"},
         {"--channels", "0"},
@@ -352,7 +354,7 @@ TEST(GpuPipelineBenchmarkTest, RejectsInvalidValues) {
         {"prog"},
         {"prog",
          "--mode",
-         "staged",
+         "single",
          "--task",
          "detection",
          "--engine",
@@ -365,7 +367,7 @@ TEST(GpuPipelineBenchmarkTest, RejectsInvalidValues) {
          "steady"},
         {"prog",
          "--mode",
-         "staged",
+         "single",
          "--model",
          "m",
          "--task",
@@ -378,7 +380,7 @@ TEST(GpuPipelineBenchmarkTest, RejectsInvalidValues) {
          "1"},
         {"prog",
          "--mode",
-         "staged",
+         "single",
          "--model",
          "m",
          "--task",
@@ -405,7 +407,7 @@ TEST(GpuPipelineBenchmarkTest, HelpNeedsNoMeasurementOptions) {
     std::string error;
     ASSERT_TRUE(ParseArgs(args, env, options, error)) << error;
     EXPECT_TRUE(options.help);
-    EXPECT_NE(std::string::npos, pb::AbUsage().find("--mode staged|fused"));
+    EXPECT_NE(std::string::npos, pb::AbUsage().find("[--mode single]"));
 }
 
 TEST(GpuPipelineBenchmarkTest, JsonEscapeHandlesQuotesSlashesAndControls) {

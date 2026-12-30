@@ -1,4 +1,4 @@
-#include <nexusflow_gpu/processing/FrameBatcher.hpp>
+#include "processing/FrameBatcher.hpp"
 
 #include <algorithm>
 #include <utility>
@@ -131,6 +131,32 @@ std::size_t FrameBatcher::Clear() {
     m_cameraOrder.clear();
     m_pendingFrames = 0;
     return discarded;
+}
+
+std::size_t FrameBatcher::PurgeRoute(std::uint32_t routeId, std::uint64_t maxRouteEpoch) {
+    auto it = m_cameraQueues.find(routeId);
+    if (it == m_cameraQueues.end()) {
+        return 0;
+    }
+
+    std::deque<GpuFrame>& queue = it->second;
+    const std::size_t before = queue.size();
+    auto newEnd = std::remove_if(queue.begin(), queue.end(), [maxRouteEpoch](const GpuFrame& frame) {
+        return frame.EffectiveStamp().key.routeEpoch <= maxRouteEpoch;
+    });
+    queue.erase(newEnd, queue.end());
+
+    const std::size_t purged = before - queue.size();
+    if (purged == 0) {
+        return 0;
+    }
+
+    m_pendingFrames -= purged;
+    if (queue.empty()) {
+        m_cameraQueues.erase(it);
+        m_cameraOrder.erase(std::remove(m_cameraOrder.begin(), m_cameraOrder.end(), routeId), m_cameraOrder.end());
+    }
+    return purged;
 }
 
 std::size_t FrameBatcher::PendingFramesForCamera(std::uint32_t cameraId) const {

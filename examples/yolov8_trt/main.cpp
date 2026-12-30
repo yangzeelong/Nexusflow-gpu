@@ -1,8 +1,10 @@
 #include <nexusflow_gpu/GpuExtension.hpp>
-#include <nexusflow_gpu/core/GpuDevice.hpp>
-#include <nexusflow_gpu/core/GpuMemoryPool.hpp>
-#include <nexusflow_gpu/inference/IInferenceEngine.hpp>
-#include <nexusflow_gpu/payload/GpuPayload.hpp>
+
+#include "core/GpuDevice.hpp"
+#include "core/GpuMemoryPool.hpp"
+#include "inference/ModelBackendFactory.hpp"
+#include "payload/GpuPayload.hpp"
+#include "payload/ObjectInfoTypes.hpp"
 
 #include <nexusflow/Logging.hpp>
 #include <nexusflow/Message.hpp>
@@ -12,7 +14,6 @@
 #include <nexusflow/Pipeline.hpp>
 #include <nexusflow/PipelineContext.hpp>
 
-#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdint>
@@ -23,7 +24,6 @@
 #include <iostream>
 #include <memory>
 #include <mutex>
-#include <numeric>
 #include <string>
 #include <vector>
 
@@ -80,9 +80,8 @@ struct BenchmarkState {
     std::promise<void> warmupDone;
     std::promise<void> allDone;
     std::mutex mutex;
-    std::vector<double> e2eLatenciesMs;
-    FrameDetections sampleDetections;
-    bool hasSampleDetections = false;
+    FrameResult sampleResult;
+    bool hasSampleResult = false;
     std::int64_t measureStartUs = 0;
     std::int64_t measureEndUs = 0;
 };
@@ -101,30 +100,31 @@ public:
     explicit YoloDetectionSink(std::string name) : Module(std::move(name)) {}
 
     void Process(Message& inputMessage) override {
-        if (!inputMessage.HasType<FrameDetections>() || g_bench == nullptr) {
+        const auto* batch = inputMessage.BorrowPtr<FrameResultBatch>();
+        if (batch == nullptr || g_bench == nullptr) {
             return;
         }
-        const auto& fd = inputMessage.Borrow<FrameDetections>();
         const std::int64_t nowUs = NowUs();
-        const int idx = g_bench->received.fetch_add(1) + 1;
+        for (std::size_t i = 0; i < batch->size(); ++i) {
+            const FrameResult& fr = (*batch)[i];
+            const int idx = g_bench->received.fetch_add(1) + 1;
 
-        if (idx == g_bench->warmupFrames) {
-            g_bench->warmupDone.set_value();
-            return;
-        }
+            if (idx == g_bench->warmupFrames) {
+                g_bench->warmupDone.set_value();
+                continue;
+            }
 
-        if (idx > g_bench->warmupFrames) {
-            std::lock_guard<std::mutex> lock(g_bench->mutex);
-            if (!g_bench->hasSampleDetections) {
-                g_bench->sampleDetections = fd;
-                g_bench->hasSampleDetections = true;
-            }
-            if (fd.streamId != 0) {
-                // Frame push timestamp (low 32 bits in streamId not used; we use e2e wall time below).
-            }
-            g_bench->measureEndUs = nowUs;
-            if (idx == g_bench->warmupFrames + g_bench->measuredFrames) {
-                g_bench->allDone.set_value();
+            if (idx > g_bench->warmupFrames) {
+                std::lock_guard<std::mutex> lock(g_bench->mutex);
+                if (!g_bench->hasSampleResult) {
+                    g_bench->sampleResult = fr;
+                    g_bench->sampleResult.ReleaseImageRef();
+                    g_bench->hasSampleResult = true;
+                }
+                g_bench->measureEndUs = nowUs;
+                if (idx == g_bench->warmupFrames + g_bench->measuredFrames) {
+                    g_bench->allDone.set_value();
+                }
             }
         }
     }
@@ -170,7 +170,7 @@ int main(int argc, char** argv) {
     }
 
     RegisterBuiltinGpuModules();
-    if (!InferenceEngineFactory::GetInstance().HasBackend("tensorrt")) {
+    if (!ModelBackendFactory::GetInstance().HasBackend("tensorrt")) {
         LOG_ERROR("TensorRT backend is not enabled. Rebuild with -DNF_GPU_ENABLE_CUDA=ON -DNF_GPU_ENABLE_TENSORRT=ON");
         return 1;
     }
@@ -209,8 +209,6 @@ int main(int argc, char** argv) {
 
     GpuMemoryPool pool(0);
 
-    // Pre-upload one GPU frame buffer to avoid counting disk/host init; each Push
-    // still copies from host to pooled device buffer just like a live CPU->GPU ingest.
     LOG_INFO("Running {} warmup frames + {} measured frames...", warmupFrames, measuredFrames);
     for (int f = 1; f <= warmupFrames; ++f) {
         GpuFrame frame;
@@ -224,7 +222,6 @@ int main(int argc, char** argv) {
     }
     warmupFuture.wait_for(std::chrono::seconds(30));
 
-    // Reset metrics right after warmup so summary reflects steady-state measured window only.
     pipeline->GetContext()->GetMetrics().Reset();
     bench.measureStartUs = NowUs();
 
@@ -261,32 +258,22 @@ int main(int argc, char** argv) {
     std::cout << "Wall Time      : " << wallMs << " ms\n";
     std::cout << "Throughput     : " << fps << " FPS (" << (wallMs / measuredFrames) << " ms/frame)\n";
 
-    std::cout << "\nSample Detections (Frame #" << bench.sampleDetections.frameId << ", "
-              << bench.sampleDetections.detections.size() << " objects):\n";
-    for (std::size_t i = 0; i < bench.sampleDetections.detections.size(); ++i) {
-        const auto& d = bench.sampleDetections.detections[i];
-        std::cout << "  [" << i << "] " << CocoClassName(d.classId) << " (id=" << d.classId
-                  << ") score=" << std::setprecision(3) << d.score << std::setprecision(1) << " box=(" << d.box.x1
-                  << ", " << d.box.y1 << ", " << d.box.x2 << ", " << d.box.y2 << ")\n";
+    std::cout << "\nSample Detections (Frame #" << bench.sampleResult.stamp.key.frameIndex << ", "
+              << bench.sampleResult.objects.size() << " objects):\n";
+    for (std::size_t i = 0; i < bench.sampleResult.objects.size(); ++i) {
+        const ObjectInfo& obj = bench.sampleResult.objects[i];
+        std::cout << "  [" << i << "] " << CocoClassName(obj.classId) << " (id=" << obj.classId
+                  << ") score=" << std::setprecision(3) << obj.score << std::setprecision(1) << " box=(" << obj.box.x1
+                  << ", " << obj.box.y1 << ", " << obj.box.x2 << ", " << obj.box.y2 << ")\n";
     }
 
-    std::cout << "\nPer-Stage Metrics (Steady-State Window):\n";
+    std::cout << "\nModule Metrics (Steady-State Window):\n";
     auto& metrics = pipeline->GetContext()->GetMetrics();
-    const char* kSummaries[] = {
-        "Preprocess.preprocessMs",
-        "Infer.inferMs",
-        "Postprocess.postprocessMs",
-        "Preprocess.gpuProcessMs",
-        "Infer.gpuProcessMs",
-        "Postprocess.gpuProcessMs",
-    };
-    for (std::size_t i = 0; i < sizeof(kSummaries) / sizeof(kSummaries[0]); ++i) {
-        Summary s;
-        if (metrics.GetSummary(kSummaries[i], s)) {
-            std::cout << "  " << std::left << std::setw(28) << s.name << std::right << std::setprecision(3)
-                      << "avg=" << s.average << " ms  p95=" << s.p95 << " ms  p99=" << s.p99
-                      << " ms  (items=" << s.itemsTotal << ")\n";
-        }
+    Summary batchLatency;
+    if (metrics.GetSummary("Infer.batchLatencyMs", batchLatency)) {
+        std::cout << "  " << std::left << std::setw(28) << batchLatency.name << std::right << std::setprecision(3)
+                  << "avg=" << batchLatency.average << " ms  p95=" << batchLatency.p95
+                  << " ms  p99=" << batchLatency.p99 << " ms  (items=" << batchLatency.itemsTotal << ")\n";
     }
 
     auto poolStats = pool.GetStats();

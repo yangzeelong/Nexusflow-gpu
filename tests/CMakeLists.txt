@@ -5,28 +5,21 @@ endif()
 
 set(NF_GPU_TEST_SOURCES
   GpuCoreTest.cpp
+  GpuExtensionTest.cpp
   GpuFrameBatcherTest.cpp
-  GpuModuleBaseTest.cpp
-  GpuPayloadTest.cpp
-  GpuPostprocessOpTest.cpp
-  GpuPhase2Test.cpp
-  GpuPhase3Test.cpp
-  GpuPosePostprocessTest.cpp
-  GpuRouteHotplugTest.cpp
-  GpuScaffoldTest.cpp
-  GpuVisionModulesTest.cpp
-  GpuVisionPipelineTest.cpp
-  GpuWave1ContractTest.cpp
-  GpuWave2IntegrationTest.cpp
-  GpuWave3M1ModulesTest.cpp
-  GpuModelInferModuleTest.cpp
+  GpuImageOsdTest.cpp
+  GpuInferModuleTest.cpp
+  GpuInferReloadTest.cpp
+  GpuInferRoiTest.cpp
   GpuModelEngineContextTest.cpp
-  GpuModelInferHotSwitchTest.cpp
-  GpuModelInferCascadeTest.cpp
-  GpuCascadeTypesTest.cpp
-  GpuRoiPreprocessTest.cpp
-  GpuCascadeSinkTest.cpp
+  GpuModuleBaseTest.cpp
+  GpuObjectInfoTest.cpp
+  GpuPayloadTest.cpp
   GpuPipelineBenchmarkTest.cpp
+  GpuPostprocessorTest.cpp
+  GpuPreprocessorTest.cpp
+  GpuRouteHotplugTest.cpp
+  GpuSinkModulesTest.cpp
 )
 if(NF_GPU_ENABLE_TENSORRT)
   list(APPEND NF_GPU_TEST_SOURCES GpuTensorRtTest.cpp)
