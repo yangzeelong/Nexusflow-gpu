@@ -35,16 +35,16 @@ namespace {
 using namespace nexusflow;
 using namespace nexusflow::gpu;
 
-class RoiSource : public Module {
+class CropSource : public Module {
 public:
-    explicit RoiSource(std::string name) : Module(std::move(name)) {}
+    explicit CropSource(std::string name) : Module(std::move(name)) {}
     bool IsPassiveSource() const override { return true; }
     void Process(Message& /*inputMessage*/) override {}
 };
 
-class RoiCaptureSink : public Module {
+class CropCaptureSink : public Module {
 public:
-    explicit RoiCaptureSink(std::string name) : Module(std::move(name)) {}
+    explicit CropCaptureSink(std::string name) : Module(std::move(name)) {}
 
     void Process(Message& inputMessage) override {
         if (!inputMessage.HasType<FrameResultBatch>()) {
@@ -77,11 +77,11 @@ private:
     std::vector<FrameResultBatch> m_batches;
 };
 
-Config MakeRoiConfig(const std::string& postprocessor,
-                     const std::string& modelVersion,
-                     int maxBatchSize = 2,
-                     const std::vector<int>& filterClassIds = std::vector<int>(),
-                     const std::string& filterModelName = std::string()) {
+Config MakeCropConfig(const std::string& postprocessor,
+                      const std::string& modelVersion,
+                      int maxBatchSize = 2,
+                      const std::vector<int>& filterClassIds = std::vector<int>(),
+                      const std::string& filterModelName = std::string()) {
     Config cfg;
     cfg.Add("backend", std::string("mock"));
     cfg.Add("modelVersion", modelVersion);
@@ -101,7 +101,7 @@ Config MakeRoiConfig(const std::string& postprocessor,
     if (!filterModelName.empty()) {
         cfg.Add("filterModelName", filterModelName);
     }
-    cfg.Add("maxPendingRoiBatches", 4);
+    cfg.Add("maxPendingCropBatches", 4);
     cfg.Add("preprocessor", std::string("resize_norm"));
     cfg.Add("preprocess.targetWidth", 32);
     cfg.Add("preprocess.targetHeight", 32);
@@ -170,13 +170,13 @@ std::uint64_t ReadCounter(const Pipeline& pipeline, const std::string& name) {
     return pipeline.GetContext()->GetMetrics().GetCounter(name, snap) ? snap.total : 0u;
 }
 
-TEST(GpuInferRoiTest, ExtractsFilteredRoisSlicesAcrossMaxBatchAndWritesAttrs) {
+TEST(GpuInferCropTest, ExtractsFilteredCropsSlicesAcrossMaxBatchAndWritesAttrs) {
     // Only crop classId == 0 produced by "PersonDet", slicing 3 ROIs across maxBatchSize=2 (2 chunks).
-    Config cfg = MakeRoiConfig("classification", "helmet-v1", 2, {0}, "PersonDet");
+    Config cfg = MakeCropConfig("classification", "helmet-v1", 2, {0}, "PersonDet");
 
-    auto src = std::make_shared<RoiSource>("src");
+    auto src = std::make_shared<CropSource>("src");
     auto module = std::make_shared<GpuInferModule>("HelmetCls");
-    auto sink = std::make_shared<RoiCaptureSink>("sink");
+    auto sink = std::make_shared<CropCaptureSink>("sink");
     ASSERT_EQ(ErrorCode::SUCCESS, module->Configure(cfg));
 
     PipelineBuilder builder;
@@ -214,20 +214,20 @@ TEST(GpuInferRoiTest, ExtractsFilteredRoisSlicesAcrossMaxBatchAndWritesAttrs) {
     ASSERT_EQ(1u, out.objects[4].attrs.size());
 
     // 3 ROIs sliced across maxBatchSize=2 -> 2 GPU chunks submitted.
-    EXPECT_EQ(3u, ReadCounter(*pipeline, "HelmetCls.roisExtractedTotal"));
+    EXPECT_EQ(3u, ReadCounter(*pipeline, "HelmetCls.cropsExtractedTotal"));
     EXPECT_EQ(2u, ReadCounter(*pipeline, "HelmetCls.batchesSubmittedTotal"));
-    EXPECT_EQ(0u, ReadCounter(*pipeline, "HelmetCls.zeroRoiFastPassTotal"));
+    EXPECT_EQ(0u, ReadCounter(*pipeline, "HelmetCls.zeroCropFastPassTotal"));
 
     ASSERT_EQ(ErrorCode::SUCCESS, pipeline->Stop());
     ASSERT_EQ(ErrorCode::SUCCESS, pipeline->DeInit());
 }
 
-TEST(GpuInferRoiTest, WritesChildObjectsWithStableParentIndex) {
-    Config cfg = MakeRoiConfig("xyxy6_det", "plate-v1", 2, {2}, "CarDet");
+TEST(GpuInferCropTest, WritesChildObjectsWithStableParentIndex) {
+    Config cfg = MakeCropConfig("xyxy6_det", "plate-v1", 2, {2}, "CarDet");
 
-    auto src = std::make_shared<RoiSource>("src");
+    auto src = std::make_shared<CropSource>("src");
     auto module = std::make_shared<GpuInferModule>("PlateDet");
-    auto sink = std::make_shared<RoiCaptureSink>("sink");
+    auto sink = std::make_shared<CropCaptureSink>("sink");
     ASSERT_EQ(ErrorCode::SUCCESS, module->Configure(cfg));
 
     PipelineBuilder builder;
@@ -267,12 +267,12 @@ TEST(GpuInferRoiTest, WritesChildObjectsWithStableParentIndex) {
     ASSERT_EQ(ErrorCode::SUCCESS, pipeline->DeInit());
 }
 
-TEST(GpuInferRoiTest, ZeroDetectionFastPathSkipsGpuAndPreservesUpstreamBatch) {
-    Config cfg = MakeRoiConfig("classification", "attr-v1", 2, {5});
+TEST(GpuInferCropTest, ZeroDetectionFastPathSkipsGpuAndPreservesUpstreamBatch) {
+    Config cfg = MakeCropConfig("classification", "attr-v1", 2, {5});
 
-    auto src = std::make_shared<RoiSource>("src");
+    auto src = std::make_shared<CropSource>("src");
     auto module = std::make_shared<GpuInferModule>("ZeroFast");
-    auto sink = std::make_shared<RoiCaptureSink>("sink");
+    auto sink = std::make_shared<CropCaptureSink>("sink");
     ASSERT_EQ(ErrorCode::SUCCESS, module->Configure(cfg));
 
     PipelineBuilder builder;
@@ -309,13 +309,13 @@ TEST(GpuInferRoiTest, ZeroDetectionFastPathSkipsGpuAndPreservesUpstreamBatch) {
 
     // Zero GPU batches submitted; both batches took the 0-ROI fast path!
     EXPECT_EQ(0u, ReadCounter(*pipeline, "ZeroFast.batchesSubmittedTotal"));
-    EXPECT_EQ(2u, ReadCounter(*pipeline, "ZeroFast.zeroRoiFastPassTotal"));
+    EXPECT_EQ(2u, ReadCounter(*pipeline, "ZeroFast.zeroCropFastPassTotal"));
 
     ASSERT_EQ(ErrorCode::SUCCESS, pipeline->Stop());
     ASSERT_EQ(ErrorCode::SUCCESS, pipeline->DeInit());
 }
 
-TEST(GpuInferRoiTest, MultiLevelThreeStageRoiChainingCarToPlateToOcr) {
+TEST(GpuInferCropTest, MultiLevelThreeStageCropChainingCarToPlateToOcr) {
     // Lightweight deterministic backend that outputs one fixed xyxy6 box per sample.
     class FixedBoxBackend : public IModelBackend {
     public:
@@ -463,13 +463,13 @@ TEST(GpuInferRoiTest, MultiLevelThreeStageRoiChainingCarToPlateToOcr) {
     plateCfg.Add("backendOption.classId", std::string("3"));
 
     // Stage 3: ROI PlateOcr cropping PlateDet -> writes AttrInfo onto objects[1].attrs
-    Config ocrCfg = MakeRoiConfig("classification", "ocr-v3", 2, {3}, "PlateDet");
+    Config ocrCfg = MakeCropConfig("classification", "ocr-v3", 2, {3}, "PlateDet");
 
-    auto src = std::make_shared<RoiSource>("src");
+    auto src = std::make_shared<CropSource>("src");
     auto carDet = std::make_shared<GpuInferModule>("CarDet");
     auto plateDet = std::make_shared<GpuInferModule>("PlateDet");
     auto plateOcr = std::make_shared<GpuInferModule>("PlateOcr");
-    auto sink = std::make_shared<RoiCaptureSink>("sink");
+    auto sink = std::make_shared<CropCaptureSink>("sink");
     ASSERT_EQ(ErrorCode::SUCCESS, carDet->Configure(carCfg));
     ASSERT_EQ(ErrorCode::SUCCESS, plateDet->Configure(plateCfg));
     ASSERT_EQ(ErrorCode::SUCCESS, plateOcr->Configure(ocrCfg));
@@ -524,12 +524,12 @@ TEST(GpuInferRoiTest, MultiLevelThreeStageRoiChainingCarToPlateToOcr) {
     ASSERT_EQ(ErrorCode::SUCCESS, pipeline->DeInit());
 }
 
-TEST(GpuInferRoiTest, InvalidFrameRefAndInvalidBoxesHandledSafely) {
-    Config cfg = MakeRoiConfig("classification", "safe-v1", 2);
+TEST(GpuInferCropTest, InvalidFrameRefAndInvalidBoxesHandledSafely) {
+    Config cfg = MakeCropConfig("classification", "safe-v1", 2);
 
-    auto src = std::make_shared<RoiSource>("src");
+    auto src = std::make_shared<CropSource>("src");
     auto module = std::make_shared<GpuInferModule>("SafeRoi");
-    auto sink = std::make_shared<RoiCaptureSink>("sink");
+    auto sink = std::make_shared<CropCaptureSink>("sink");
     ASSERT_EQ(ErrorCode::SUCCESS, module->Configure(cfg));
 
     PipelineBuilder builder;
@@ -574,24 +574,24 @@ TEST(GpuInferRoiTest, InvalidFrameRefAndInvalidBoxesHandledSafely) {
     ASSERT_EQ(1u, out.objects[3].attrs.size());
 
     EXPECT_EQ(2u, ReadCounter(*pipeline, "SafeRoi.framesDroppedInvalidTotal"));
-    EXPECT_EQ(3u, ReadCounter(*pipeline, "SafeRoi.roisSkippedInvalidTotal"));
-    EXPECT_EQ(1u, ReadCounter(*pipeline, "SafeRoi.roisExtractedTotal"));
+    EXPECT_EQ(3u, ReadCounter(*pipeline, "SafeRoi.cropsSkippedInvalidTotal"));
+    EXPECT_EQ(1u, ReadCounter(*pipeline, "SafeRoi.cropsExtractedTotal"));
     EXPECT_FALSE(module->IsFailed());
 
     ASSERT_EQ(ErrorCode::SUCCESS, pipeline->Stop());
     ASSERT_EQ(ErrorCode::SUCCESS, pipeline->DeInit());
 }
 
-TEST(GpuInferRoiTest, PendingRoiBatchCapacityWaitsAndTimesOutExplicitly) {
-    // 1. Wait-and-accept when maxPendingRoiBatches=1 and GPU completes before timeout.
+TEST(GpuInferCropTest, PendingCropBatchCapacityWaitsAndTimesOutExplicitly) {
+    // 1. Wait-and-accept when maxPendingCropBatches=1 and GPU completes before timeout.
     {
-        Config cfg = MakeRoiConfig("classification", "cap-v1", 1);
-        cfg.Add("maxPendingRoiBatches", 1);
+        Config cfg = MakeCropConfig("classification", "cap-v1", 1);
+        cfg.Add("maxPendingCropBatches", 1);
         cfg.Add("blockWaitTimeoutMs", 2000);
 
-        auto src = std::make_shared<RoiSource>("src");
+        auto src = std::make_shared<CropSource>("src");
         auto module = std::make_shared<GpuInferModule>("RoiCapOk");
-        auto sink = std::make_shared<RoiCaptureSink>("sink");
+        auto sink = std::make_shared<CropCaptureSink>("sink");
         ASSERT_EQ(ErrorCode::SUCCESS, module->Configure(cfg));
 
         PipelineBuilder builder;
@@ -623,7 +623,7 @@ TEST(GpuInferRoiTest, PendingRoiBatchCapacityWaitsAndTimesOutExplicitly) {
         bool sawWaiting = false;
         while (std::chrono::steady_clock::now() < gaugeDeadline) {
             Summary waitSummary;
-            if (pipeline->GetContext()->GetMetrics().GetSummary("RoiCapOk.waitingRoiBatches", waitSummary) &&
+            if (pipeline->GetContext()->GetMetrics().GetSummary("RoiCapOk.waitingCropBatches", waitSummary) &&
                 waitSummary.max >= 1.0) {
                 sawWaiting = true;
                 break;
@@ -648,15 +648,15 @@ TEST(GpuInferRoiTest, PendingRoiBatchCapacityWaitsAndTimesOutExplicitly) {
         ASSERT_EQ(ErrorCode::SUCCESS, pipeline->DeInit());
 
         Summary waitSummary;
-        ASSERT_TRUE(ctx->GetMetrics().GetSummary("RoiCapOk.waitingRoiBatches", waitSummary));
+        ASSERT_TRUE(ctx->GetMetrics().GetSummary("RoiCapOk.waitingCropBatches", waitSummary));
         EXPECT_GE(waitSummary.max, 1.0);
         EXPECT_DOUBLE_EQ(0.0, waitSummary.last);
     }
 
-    // 2. Explicit timeout enters terminal state when maxPendingRoiBatches stays saturated.
+    // 2. Explicit timeout enters terminal state when maxPendingCropBatches stays saturated.
     {
-        Config cfg = MakeRoiConfig("classification", "cap-timeout", 1);
-        cfg.Add("maxPendingRoiBatches", 1);
+        Config cfg = MakeCropConfig("classification", "cap-timeout", 1);
+        cfg.Add("maxPendingCropBatches", 1);
         cfg.Add("blockWaitTimeoutMs", 30);
 
         auto module = std::make_shared<GpuInferModule>("RoiCapTimeout");
@@ -683,7 +683,7 @@ TEST(GpuInferRoiTest, PendingRoiBatchCapacityWaitsAndTimesOutExplicitly) {
 
         std::string err;
         EXPECT_TRUE(module->IsFailed(&err));
-        EXPECT_NE(std::string::npos, err.find("ROI pending-batch wait timeout"));
+        EXPECT_NE(std::string::npos, err.find("Crop pending-batch wait timeout"));
 
         ev->SetTestStatusOverride(false);
         ASSERT_EQ(ErrorCode::SUCCESS, module->DeInit());
@@ -691,13 +691,13 @@ TEST(GpuInferRoiTest, PendingRoiBatchCapacityWaitsAndTimesOutExplicitly) {
     }
 }
 
-TEST(GpuInferRoiTest, MultiContextRoiChunksAggregateIntoSingleFrameResultBatch) {
-    Config cfg = MakeRoiConfig("classification", "mc-roi-v1", 1);
+TEST(GpuInferCropTest, MultiContextCropChunksAggregateIntoSingleFrameResultBatch) {
+    Config cfg = MakeCropConfig("classification", "mc-roi-v1", 1);
     cfg.Add("numContexts", 2);
 
-    auto src = std::make_shared<RoiSource>("src");
+    auto src = std::make_shared<CropSource>("src");
     auto module = std::make_shared<GpuInferModule>("MultiCtxRoi");
-    auto sink = std::make_shared<RoiCaptureSink>("sink");
+    auto sink = std::make_shared<CropCaptureSink>("sink");
     ASSERT_EQ(ErrorCode::SUCCESS, module->Configure(cfg));
 
     PipelineBuilder builder;
@@ -744,7 +744,7 @@ TEST(GpuInferRoiTest, MultiContextRoiChunksAggregateIntoSingleFrameResultBatch) 
         EXPECT_EQ("mc-roi-v1", out.objects[i].attrs[0].modelVersion);
     }
 
-    EXPECT_EQ(4u, ReadCounter(*pipeline, "MultiCtxRoi.roisExtractedTotal"));
+    EXPECT_EQ(4u, ReadCounter(*pipeline, "MultiCtxRoi.cropsExtractedTotal"));
     EXPECT_EQ(4u, ReadCounter(*pipeline, "MultiCtxRoi.batchesSubmittedTotal"));
     EXPECT_EQ(1u, ReadCounter(*pipeline, "MultiCtxRoi.batchesOutTotal"));
 
@@ -752,20 +752,20 @@ TEST(GpuInferRoiTest, MultiContextRoiChunksAggregateIntoSingleFrameResultBatch) 
     ASSERT_EQ(ErrorCode::SUCCESS, pipeline->DeInit());
 }
 
-TEST(GpuInferRoiTest, DagForkConcurrencySafetyAndZeroCopyFrameRefSharing) {
+TEST(GpuInferCropTest, DagForkConcurrencySafetyAndZeroCopyFrameRefSharing) {
     // Upstream fans out to TWO parallel ROI branches running on separate worker threads:
     //   BranchA (AttrBranch): classification -> appends AttrInfo onto objects[0].attrs
     //   BranchB (ChildBranch): xyxy6_det -> appends child ObjectInfo with parentIndex=0
     // Neither branch may mutate the shared upstream message or observe the other branch's writes,
     // and both branches must share the exact same GpuBuffer* zero-copy.
-    Config branchACfg = MakeRoiConfig("classification", "branchA-v1", 2);
-    Config branchBCfg = MakeRoiConfig("xyxy6_det", "branchB-v1", 2);
+    Config branchACfg = MakeCropConfig("classification", "branchA-v1", 2);
+    Config branchBCfg = MakeCropConfig("xyxy6_det", "branchB-v1", 2);
 
-    auto src = std::make_shared<RoiSource>("src");
+    auto src = std::make_shared<CropSource>("src");
     auto branchA = std::make_shared<GpuInferModule>("BranchA");
     auto branchB = std::make_shared<GpuInferModule>("BranchB");
-    auto sinkA = std::make_shared<RoiCaptureSink>("sinkA");
-    auto sinkB = std::make_shared<RoiCaptureSink>("sinkB");
+    auto sinkA = std::make_shared<CropCaptureSink>("sinkA");
+    auto sinkB = std::make_shared<CropCaptureSink>("sinkB");
     ASSERT_EQ(ErrorCode::SUCCESS, branchA->Configure(branchACfg));
     ASSERT_EQ(ErrorCode::SUCCESS, branchB->Configure(branchBCfg));
 

@@ -27,17 +27,17 @@ struct SampleTensorDesc {
 };
 
 /// Input to IPreprocessor::ProcessBatchAsync().
-/// Explicit @ref useRois distinguishes full-frame mode (useRois == false) from
-/// ROI mode with zero detections (useRois == true && rois.empty()).
+/// Explicit @ref useCrops distinguishes full-frame mode (useCrops == false) from
+/// crop mode with zero detections (useCrops == true && crops.empty()).
 struct PreprocessInput {
     std::vector<GpuFrame> frames;
-    bool useRois = false;
-    std::vector<RoiRect> rois;
+    bool useCrops = false;
+    std::vector<CropRect> crops;
 };
 
 /// Batched output produced by IPreprocessor::ProcessBatchAsync().
 /// Supports multi-input models via @ref tensors; @ref transforms is parallel to
-/// the processed samples (frames when useRois == false, rois when useRois == true).
+/// the processed samples (frames when useCrops == false, crops when useCrops == true).
 struct PreprocessBatchOutput {
     std::vector<GpuTensor> tensors;
     std::vector<CoordTransform> transforms;
@@ -65,7 +65,7 @@ public:
     /// acquired from @p outputPool on @p stream.
     ///
     /// Empty-input contract:
-    /// - When useRois == true && rois.empty(), or useRois == false && frames.empty(),
+    /// - When useCrops == true && crops.empty(), or useCrops == false && frames.empty(),
     ///   returns an empty PreprocessBatchOutput immediately without touching
     ///   @p outputPool, @p stream, frames, or ready events.
     /// - Null readyEvent pointers are treated as already ready and skipped.
@@ -78,10 +78,10 @@ protected:
     virtual std::vector<SampleTensorDesc> DescribeSampleOutput() const = 0;
 
     /// Writes one preprocessed sample at @p sampleIndex into @p batchOutputs and
-    /// populates @p outTransform. @p roi is nullptr for full-frame preprocessing
-    /// and points to the source-pixel ROI rectangle when cropping from ROIs.
+    /// populates @p outTransform. @p crop is nullptr for full-frame preprocessing
+    /// and points to the source-pixel crop rectangle when cropping from objects.
     virtual ErrorCode ProcessSampleAsync(const GpuFrame& frame,
-                                         const RoiRect* roi,
+                                         const CropRect* crop,
                                          std::size_t sampleIndex,
                                          std::vector<GpuTensor>& batchOutputs,
                                          CoordTransform& outTransform,

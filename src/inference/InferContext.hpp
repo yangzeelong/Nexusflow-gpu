@@ -25,7 +25,7 @@ namespace gpu {
 /// immediately.
 ///
 /// Completion contract:
-/// - InferAsync() rejects a busy context without disturbing the in-flight job.
+/// - InferAsync() rejects a busy context without disturbing the running job.
 /// - Outputs remain valid until the next successful InferAsync(). Parameter
 ///   validation failures (InferStatus::kInvalidInput) leave previously
 ///   completed Outputs() untouched and do NOT poison the context.
@@ -56,7 +56,7 @@ public:
 
     /// True while a submitted job has not yet been observed complete via
     /// QueryStatus(), Wait(), or a later InferAsync(). Non-blocking.
-    bool IsInFlight() const;
+    bool IsRunning() const;
 
     /// Non-blocking status of the current/last job. Discovers event errors and
     /// transitions this context into the failed state. Idle/no-job is kReady.

@@ -105,7 +105,7 @@ void GpuModuleBase::ReleaseBaseResources() {
     if (m_stream) {
         m_stream->Synchronize();
     }
-    m_inFlightInputs.clear();
+    m_retainedInputs.clear();
     m_timingEndEvent.reset();
     m_timingStartEvent.reset();
     m_stream.reset();
@@ -206,19 +206,19 @@ void GpuModuleBase::RetainInputUntil(const std::shared_ptr<GpuBuffer>& buffer,
         return;
     }
     buffer->AttachCompletionEvent(readyEvent);
-    m_inFlightInputs.emplace_back(readyEvent, buffer);
+    m_retainedInputs.emplace_back(readyEvent, buffer);
 }
 
 void GpuModuleBase::ReapRetainedInputs() {
-    if (m_inFlightInputs.empty()) {
+    if (m_retainedInputs.empty()) {
         return;
     }
 
     std::deque<std::pair<std::shared_ptr<GpuEvent>, std::shared_ptr<GpuBuffer>>> stillPending;
     bool sawError = false;
-    while (!m_inFlightInputs.empty()) {
-        auto entry = std::move(m_inFlightInputs.front());
-        m_inFlightInputs.pop_front();
+    while (!m_retainedInputs.empty()) {
+        auto entry = std::move(m_retainedInputs.front());
+        m_retainedInputs.pop_front();
 
         if (!entry.first) {
             continue;
@@ -235,7 +235,7 @@ void GpuModuleBase::ReapRetainedInputs() {
         // record the error metric, and throw after draining remaining entries.
         sawError = true;
     }
-    m_inFlightInputs.swap(stillPending);
+    m_retainedInputs.swap(stillPending);
 
     if (sawError) {
         ReportGpuSyncError();

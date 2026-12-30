@@ -278,7 +278,7 @@ TEST(GpuExtensionTest, BuiltinSchemasCoverAllFiveV040ModulesAndExactRegistrySet)
     ExpectSchemaParam(inferSchema, "cropFromObjects", ParamType::kBool, "false");
     ExpectSchemaParam(inferSchema, "filterClassIds", ParamType::kString, "");
     ExpectSchemaParam(inferSchema, "filterModelName", ParamType::kString, "");
-    ExpectSchemaParam(inferSchema, "maxPendingRoiBatches", ParamType::kInt, "4");
+    ExpectSchemaParam(inferSchema, "maxPendingCropBatches", ParamType::kInt, "4");
     ExpectSchemaParam(inferSchema, "preprocessor", ParamType::kString, "resize_norm");
     ExpectSchemaParam(inferSchema, "preprocess.<key>", ParamType::kString, "");
     ExpectSchemaParam(inferSchema, "postprocessor", ParamType::kString, "yolov8_det");

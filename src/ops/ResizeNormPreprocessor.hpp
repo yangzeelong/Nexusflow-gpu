@@ -44,7 +44,7 @@ protected:
     std::vector<SampleTensorDesc> DescribeSampleOutput() const override;
 
     ErrorCode ProcessSampleAsync(const GpuFrame& frame,
-                                 const RoiRect* roi,
+                                 const CropRect* crop,
                                  std::size_t sampleIndex,
                                  std::vector<GpuTensor>& batchOutputs,
                                  CoordTransform& outTransform,

@@ -74,8 +74,8 @@ protected:
     /// `<moduleName>.gpuSyncErrorsTotal`) if any retained event reports kError.
     void ReapRetainedInputs();
 
-    /// Number of currently retained in-flight input buffers.
-    std::size_t RetainedInputCount() const { return m_inFlightInputs.size(); }
+    /// Number of currently retained input buffers awaiting GPU completion.
+    std::size_t RetainedInputCount() const { return m_retainedInputs.size(); }
 
     GpuStream& GetStream() { return *m_stream; }
     const GpuStream& GetStream() const { return *m_stream; }
@@ -91,7 +91,7 @@ private:
     std::shared_ptr<GpuStream> m_stream;
     std::shared_ptr<GpuEvent> m_timingStartEvent;
     std::shared_ptr<GpuEvent> m_timingEndEvent;
-    std::deque<std::pair<std::shared_ptr<GpuEvent>, std::shared_ptr<GpuBuffer>>> m_inFlightInputs;
+    std::deque<std::pair<std::shared_ptr<GpuEvent>, std::shared_ptr<GpuBuffer>>> m_retainedInputs;
 
     std::string m_metricCountName;
     std::string m_metricHostMsName;

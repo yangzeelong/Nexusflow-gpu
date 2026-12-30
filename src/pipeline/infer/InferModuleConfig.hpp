@@ -34,7 +34,7 @@ struct InferModuleConfig {
     bool cropFromObjects = false;
     std::vector<int> filterClassIds;
     std::string filterModelName;
-    int maxPendingRoiBatches = 4;
+    int maxPendingCropBatches = 4;
 
     std::string preprocessor = "resize_norm";
     Config preprocessConfig;

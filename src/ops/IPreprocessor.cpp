@@ -31,13 +31,13 @@ void ValidateBaseFrame(const GpuFrame& frame) {
     }
 }
 
-void ValidateRoiAgainstFrame(const RoiRect& roi, const GpuFrame& frame) {
-    if (roi.x < 0 || roi.y < 0 || roi.width <= 0 || roi.height <= 0) {
-        throw std::runtime_error("IPreprocessor: invalid ROI rectangle");
+void ValidateCropAgainstFrame(const CropRect& crop, const GpuFrame& frame) {
+    if (crop.x < 0 || crop.y < 0 || crop.width <= 0 || crop.height <= 0) {
+        throw std::runtime_error("IPreprocessor: invalid crop rectangle");
     }
-    if (static_cast<long long>(roi.x) + static_cast<long long>(roi.width) > static_cast<long long>(frame.width) ||
-        static_cast<long long>(roi.y) + static_cast<long long>(roi.height) > static_cast<long long>(frame.height)) {
-        throw std::runtime_error("IPreprocessor: ROI rectangle exceeds source frame bounds");
+    if (static_cast<long long>(crop.x) + static_cast<long long>(crop.width) > static_cast<long long>(frame.width) ||
+        static_cast<long long>(crop.y) + static_cast<long long>(crop.height) > static_cast<long long>(frame.height)) {
+        throw std::runtime_error("IPreprocessor: crop rectangle exceeds source frame bounds");
     }
 }
 
@@ -46,8 +46,8 @@ void ValidateRoiAgainstFrame(const RoiRect& roi, const GpuFrame& frame) {
 PreprocessBatchOutput
 IPreprocessor::ProcessBatchAsync(const PreprocessInput& input, GpuMemoryPool& outputPool, GpuStream& stream) const {
     // Empty early return without touching pool, stream, frames, or events.
-    if (input.useRois) {
-        if (input.rois.empty()) {
+    if (input.useCrops) {
+        if (input.crops.empty()) {
             return PreprocessBatchOutput();
         }
     } else {
@@ -60,20 +60,20 @@ IPreprocessor::ProcessBatchAsync(const PreprocessInput& input, GpuMemoryPool& ou
         throw std::runtime_error("IPreprocessor: ProcessBatchAsync requires a valid GpuStream");
     }
 
-    const std::size_t sampleCount = input.useRois ? input.rois.size() : input.frames.size();
+    const std::size_t sampleCount = input.useCrops ? input.crops.size() : input.frames.size();
     std::vector<bool> referenced(input.frames.size(), false);
-    if (input.useRois) {
-        for (std::size_t i = 0; i < input.rois.size(); ++i) {
-            const RoiRect& roi = input.rois[i];
-            if (roi.frameIndex >= input.frames.size()) {
-                throw std::runtime_error("IPreprocessor: ROI frameIndex out of range");
+    if (input.useCrops) {
+        for (std::size_t i = 0; i < input.crops.size(); ++i) {
+            const CropRect& crop = input.crops[i];
+            if (crop.frameIndex >= input.frames.size()) {
+                throw std::runtime_error("IPreprocessor: crop frameIndex out of range");
             }
-            const GpuFrame& frame = input.frames[roi.frameIndex];
-            if (!referenced[roi.frameIndex]) {
+            const GpuFrame& frame = input.frames[crop.frameIndex];
+            if (!referenced[crop.frameIndex]) {
                 ValidateBaseFrame(frame);
-                referenced[roi.frameIndex] = true;
+                referenced[crop.frameIndex] = true;
             }
-            ValidateRoiAgainstFrame(roi, frame);
+            ValidateCropAgainstFrame(crop, frame);
         }
     } else {
         for (std::size_t i = 0; i < input.frames.size(); ++i) {
@@ -132,7 +132,7 @@ IPreprocessor::ProcessBatchAsync(const PreprocessInput& input, GpuMemoryPool& ou
         waitedEvents.push_back(ev);
     }
 
-    const GpuFrame& firstFrame = input.useRois ? input.frames[input.rois.front().frameIndex] : input.frames.front();
+    const GpuFrame& firstFrame = input.useCrops ? input.frames[input.crops.front().frameIndex] : input.frames.front();
     const FrameStamp firstStamp = firstFrame.EffectiveStamp();
 
     PreprocessBatchOutput output;
@@ -166,11 +166,11 @@ IPreprocessor::ProcessBatchAsync(const PreprocessInput& input, GpuMemoryPool& ou
     output.transforms.resize(sampleCount);
     try {
         for (std::size_t s = 0; s < sampleCount; ++s) {
-            const RoiRect* roiPtr = input.useRois ? &input.rois[s] : nullptr;
-            const GpuFrame& frame = input.useRois ? input.frames[roiPtr->frameIndex] : input.frames[s];
+            const CropRect* cropPtr = input.useCrops ? &input.crops[s] : nullptr;
+            const GpuFrame& frame = input.useCrops ? input.frames[cropPtr->frameIndex] : input.frames[s];
             std::string sampleError;
             const ErrorCode rc =
-                ProcessSampleAsync(frame, roiPtr, s, output.tensors, output.transforms[s], stream, &sampleError);
+                ProcessSampleAsync(frame, cropPtr, s, output.tensors, output.transforms[s], stream, &sampleError);
             if (rc != ErrorCode::SUCCESS) {
                 throw std::runtime_error(sampleError.empty() ? "IPreprocessor: ProcessSampleAsync failed"
                                                              : sampleError);

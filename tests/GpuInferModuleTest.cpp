@@ -821,7 +821,7 @@ TEST(GpuInferModuleTest, PreprocessSubmitValidationFailureSyncsBeforeReleasingFr
     ASSERT_EQ(ErrorCode::SUCCESS, module->DeInit());
 }
 
-TEST(GpuInferModuleTest, RouteRemovedPurgesBufferedAndStagedRoiWithoutLeak) {
+TEST(GpuInferModuleTest, RouteRemovedPurgesBufferedAndStagedCropWithoutLeak) {
     // 1. Full-frame buffered FrameBatcher purge releases FrameRef immediately.
     {
         Config cfg = MakeBaseConfig();
@@ -866,7 +866,7 @@ TEST(GpuInferModuleTest, RouteRemovedPurgesBufferedAndStagedRoiWithoutLeak) {
         cfg.Add("cropFromObjects", true);
         cfg.Add("maxBatchSize", 1);
         cfg.Add("numContexts", 1);
-        cfg.Add("maxPendingRoiBatches", 4);
+        cfg.Add("maxPendingCropBatches", 4);
 
         auto module = std::make_shared<GpuInferModule>("roiPurge");
         ASSERT_EQ(ErrorCode::SUCCESS, module->Configure(cfg));
@@ -931,7 +931,7 @@ TEST(GpuInferModuleTest, RouteRemovedPurgesBufferedAndStagedRoiWithoutLeak) {
     }
 }
 
-TEST(GpuInferModuleTest, RouteRemovedForwardsImmediatelyAndSinkDropsLateInFlightAndUnsentReadyByTombstone) {
+TEST(GpuInferModuleTest, RouteRemovedForwardsImmediatelyAndSinkDropsLateRunningAndUnsentReadyByTombstone) {
     // 3 contexts + kBlock synchronization deterministically guarantees that at the exact moment
     // kRouteRemoved(7, 1) is processed:
     //   1) f_unsent (route=7, epoch=1) is ALREADY completed and sitting unsent in readyEmissions_
@@ -978,15 +978,15 @@ TEST(GpuInferModuleTest, RouteRemovedForwardsImmediatelyAndSinkDropsLateInFlight
 
     // Occupy all 3 runners: r0=route 99 (gate), r1=route 7 (will become unsent ready), r2=route 7 (stays in-flight).
     std::weak_ptr<const FrameRecord> weakUnsent;
-    std::weak_ptr<const FrameRecord> weakInFlight;
+    std::weak_ptr<const FrameRecord> weakRunning;
     {
         ASSERT_EQ(PushResult::kOk, pipeline->Push("src", MakeMessage(MakeFrame(99, 1, 0))));
         GpuFrame fUnsent = MakeFrame(7, 201, 1);
         weakUnsent = fUnsent.frameRef;
         ASSERT_EQ(PushResult::kOk, pipeline->Push("src", MakeMessage(std::move(fUnsent))));
-        GpuFrame fInFlight = MakeFrame(7, 202, 1);
-        weakInFlight = fInFlight.frameRef;
-        ASSERT_EQ(PushResult::kOk, pipeline->Push("src", MakeMessage(std::move(fInFlight))));
+        GpuFrame fRunning = MakeFrame(7, 202, 1);
+        weakRunning = fRunning.frameRef;
+        ASSERT_EQ(PushResult::kOk, pipeline->Push("src", MakeMessage(std::move(fRunning))));
     }
     ASSERT_TRUE(WaitForGaugeAtLeast(*pipeline, "hotplugInfer.runningBatches", 3.0, std::chrono::seconds(5)));
 
@@ -1002,7 +1002,7 @@ TEST(GpuInferModuleTest, RouteRemovedForwardsImmediatelyAndSinkDropsLateInFlight
     GpuRouteControlSignal remSig{GpuRouteControlKind::kRouteRemoved, 7, 1, 2};
     ASSERT_EQ(PushResult::kOk, pipeline->Push("src", MakeMessage(remSig)));
 
-    // Release r0 (route 99) and r1 (route 7 fUnsent) together while keeping r2 (route 7 fInFlight) held:
+    // Release r0 (route 99) and r1 (route 7 fUnsent) together while keeping r2 (route 7 fRunning) held:
     // Process(f_block) polls BOTH r0 and r1 into readyEmissions_, emits r0 (leaving fUnsent sitting
     // unsent in readyEmissions_ with unsentBatches == 1), accepts f_block, and returns -> ModuleExecutor
     // immediately pops kRouteRemoved(7, 1) AHEAD of fUnsent!
@@ -1012,29 +1012,29 @@ TEST(GpuInferModuleTest, RouteRemovedForwardsImmediatelyAndSinkDropsLateInFlight
     ASSERT_TRUE(sink->WaitForControlCount(2, std::chrono::seconds(5)));
 
     // Verify pre-existing unsent readyEmissions_ batch (fUnsent) emits AFTER kRouteRemoved and is
-    // dropped by tombstone WHILE r2 (fInFlight) is STILL held pending!
+    // dropped by tombstone WHILE r2 (fRunning) is STILL held pending!
     ASSERT_TRUE(sink->WaitForDroppedStaleCount(1, std::chrono::seconds(5)));
     const auto unsentExpireDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
     while (!weakUnsent.expired() && std::chrono::steady_clock::now() < unsentExpireDeadline) {
         std::this_thread::sleep_for(std::chrono::milliseconds(5));
     }
     EXPECT_TRUE(weakUnsent.expired());
-    EXPECT_FALSE(weakInFlight.expired());
+    EXPECT_FALSE(weakRunning.expired());
 
     Summary unsentSummary;
     ASSERT_TRUE(ReadSummary(*pipeline, "hotplugInfer.unsentBatches", unsentSummary));
     EXPECT_GE(unsentSummary.max, 1.0);
 
-    // Now release r2 (fInFlight) -> completes, emits after kRouteRemoved, and is also tombstone-dropped.
+    // Now release r2 (fRunning) -> completes, emits after kRouteRemoved, and is also tombstone-dropped.
     runner2->SetTestStatusOverride(false);
     ASSERT_TRUE(sink->WaitForDroppedStaleCount(2, std::chrono::seconds(5)));
 
-    const auto inFlightExpireDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
-    while (!weakInFlight.expired() && std::chrono::steady_clock::now() < inFlightExpireDeadline) {
+    const auto runningExpireDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    while (!weakRunning.expired() && std::chrono::steady_clock::now() < runningExpireDeadline) {
         std::this_thread::sleep_for(std::chrono::milliseconds(5));
     }
     EXPECT_TRUE(weakUnsent.expired());
-    EXPECT_TRUE(weakInFlight.expired());
+    EXPECT_TRUE(weakRunning.expired());
     EXPECT_EQ(2u, sink->DroppedStaleByTombstone());
     EXPECT_GE(ReadCounter(*pipeline, "hotplugInfer.routeControlsForwardedTotal"), 2u);
 
@@ -1049,14 +1049,14 @@ TEST(GpuInferModuleTest, RouteRemovedForwardsImmediatelyAndSinkDropsLateInFlight
     // Verify backlog gauges observed non-zero peaks during execution and return to 0 after DeInit.
     Summary runningSummary;
     Summary bufferedSummary;
-    Summary waitingRoiSummary;
+    Summary waitingCropSummary;
     ASSERT_TRUE(ReadSummary(*pipeline, "hotplugInfer.runningBatches", runningSummary));
     ASSERT_TRUE(ReadSummary(*pipeline, "hotplugInfer.bufferedFrames", bufferedSummary));
-    ASSERT_TRUE(ReadSummary(*pipeline, "hotplugInfer.waitingRoiBatches", waitingRoiSummary));
+    ASSERT_TRUE(ReadSummary(*pipeline, "hotplugInfer.waitingCropBatches", waitingCropSummary));
     EXPECT_GE(runningSummary.max, 3.0);
     EXPECT_GE(bufferedSummary.max, 2.0);
     EXPECT_GE(unsentSummary.max, 1.0);
-    EXPECT_DOUBLE_EQ(0.0, waitingRoiSummary.last);
+    EXPECT_DOUBLE_EQ(0.0, waitingCropSummary.last);
 
     const std::shared_ptr<PipelineContext> ctx = pipeline->GetContext();
     ASSERT_NE(nullptr, ctx);
@@ -1067,11 +1067,11 @@ TEST(GpuInferModuleTest, RouteRemovedForwardsImmediatelyAndSinkDropsLateInFlight
     ASSERT_TRUE(ctx->GetMetrics().GetSummary("hotplugInfer.runningBatches", runningSummary));
     ASSERT_TRUE(ctx->GetMetrics().GetSummary("hotplugInfer.unsentBatches", unsentSummary));
     ASSERT_TRUE(ctx->GetMetrics().GetSummary("hotplugInfer.bufferedFrames", bufferedSummary));
-    ASSERT_TRUE(ctx->GetMetrics().GetSummary("hotplugInfer.waitingRoiBatches", waitingRoiSummary));
+    ASSERT_TRUE(ctx->GetMetrics().GetSummary("hotplugInfer.waitingCropBatches", waitingCropSummary));
     EXPECT_DOUBLE_EQ(0.0, runningSummary.last);
     EXPECT_DOUBLE_EQ(0.0, unsentSummary.last);
     EXPECT_DOUBLE_EQ(0.0, bufferedSummary.last);
-    EXPECT_DOUBLE_EQ(0.0, waitingRoiSummary.last);
+    EXPECT_DOUBLE_EQ(0.0, waitingCropSummary.last);
 }
 
 TEST(GpuInferModuleTest, RemoveAndImmediateReAddSameRouteNeverCrossTalks) {

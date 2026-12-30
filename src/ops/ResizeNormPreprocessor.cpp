@@ -117,63 +117,63 @@ bool ValidateFrameGeometry(const GpuFrame& frame, SourceGeometry* outGeometry, s
     return true;
 }
 
-bool ValidateRoi(const RoiRect& roi, const GpuFrame& frame, std::string* error) {
-    if (roi.x < 0 || roi.y < 0 || roi.width <= 0 || roi.height <= 0) {
+bool ValidateCrop(const CropRect& crop, const GpuFrame& frame, std::string* error) {
+    if (crop.x < 0 || crop.y < 0 || crop.width <= 0 || crop.height <= 0) {
         if (error != nullptr) {
-            *error = "ResizeNormPreprocessor: invalid ROI rectangle";
+            *error = "ResizeNormPreprocessor: invalid crop rectangle";
         }
         return false;
     }
-    if (static_cast<long long>(roi.x) + static_cast<long long>(roi.width) > static_cast<long long>(frame.width) ||
-        static_cast<long long>(roi.y) + static_cast<long long>(roi.height) > static_cast<long long>(frame.height)) {
+    if (static_cast<long long>(crop.x) + static_cast<long long>(crop.width) > static_cast<long long>(frame.width) ||
+        static_cast<long long>(crop.y) + static_cast<long long>(crop.height) > static_cast<long long>(frame.height)) {
         if (error != nullptr) {
-            *error = "ResizeNormPreprocessor: ROI rectangle exceeds source frame";
+            *error = "ResizeNormPreprocessor: crop rectangle exceeds source frame";
         }
         return false;
     }
     return true;
 }
 
-CoordTransform MakeTransform(const GpuFrame& frame, const RoiRect* roi, int targetWidth, int targetHeight) {
+CoordTransform MakeTransform(const GpuFrame& frame, const CropRect* crop, int targetWidth, int targetHeight) {
     CoordTransform transform;
     transform.srcWidth = frame.width;
     transform.srcHeight = frame.height;
     transform.dstWidth = targetWidth;
     transform.dstHeight = targetHeight;
-    if (roi == nullptr) {
+    if (crop == nullptr) {
         transform.scaleX = static_cast<float>(frame.width) / static_cast<float>(targetWidth);
         transform.scaleY = static_cast<float>(frame.height) / static_cast<float>(targetHeight);
         transform.offsetX = 0.0f;
         transform.offsetY = 0.0f;
     } else {
-        transform.scaleX = static_cast<float>(roi->width) / static_cast<float>(targetWidth);
-        transform.scaleY = static_cast<float>(roi->height) / static_cast<float>(targetHeight);
-        transform.offsetX = static_cast<float>(roi->x);
-        transform.offsetY = static_cast<float>(roi->y);
+        transform.scaleX = static_cast<float>(crop->width) / static_cast<float>(targetWidth);
+        transform.scaleY = static_cast<float>(crop->height) / static_cast<float>(targetHeight);
+        transform.offsetX = static_cast<float>(crop->x);
+        transform.offsetY = static_cast<float>(crop->y);
     }
     return transform;
 }
 
 void ConvertFrameHost(const SourceGeometry& geometry,
                       const ResizeNormConfig& config,
-                      int roiX,
-                      int roiY,
-                      int roiWidth,
-                      int roiHeight,
+                      int cropX,
+                      int cropY,
+                      int cropWidth,
+                      int cropHeight,
                       const std::uint8_t* hostSrc,
                       float* dstFrame,
                       std::size_t planeSize,
                       bool swapChannels) {
     for (int dy = 0; dy < config.targetHeight; ++dy) {
-        int sy = roiY + (dy * roiHeight) / config.targetHeight;
-        if (sy >= roiY + roiHeight) {
-            sy = roiY + roiHeight - 1;
+        int sy = cropY + (dy * cropHeight) / config.targetHeight;
+        if (sy >= cropY + cropHeight) {
+            sy = cropY + cropHeight - 1;
         }
         const std::uint8_t* srcRow = hostSrc + static_cast<std::size_t>(sy) * geometry.rowStride;
         for (int dx = 0; dx < config.targetWidth; ++dx) {
-            int sx = roiX + (dx * roiWidth) / config.targetWidth;
-            if (sx >= roiX + roiWidth) {
-                sx = roiX + roiWidth - 1;
+            int sx = cropX + (dx * cropWidth) / config.targetWidth;
+            if (sx >= cropX + cropWidth) {
+                sx = cropX + cropWidth - 1;
             }
             const std::uint8_t* px =
                 srcRow + static_cast<std::size_t>(sx) * static_cast<std::size_t>(geometry.channels);
@@ -296,7 +296,7 @@ std::vector<SampleTensorDesc> ResizeNormPreprocessor::DescribeSampleOutput() con
 }
 
 ErrorCode ResizeNormPreprocessor::ProcessSampleAsync(const GpuFrame& frame,
-                                                     const RoiRect* roi,
+                                                     const CropRect* crop,
                                                      std::size_t sampleIndex,
                                                      std::vector<GpuTensor>& batchOutputs,
                                                      CoordTransform& outTransform,
@@ -312,7 +312,7 @@ ErrorCode ResizeNormPreprocessor::ProcessSampleAsync(const GpuFrame& frame,
     if (!ValidateFrameGeometry(frame, &geometry, error)) {
         return ErrorCode::FAILURE;
     }
-    if (roi != nullptr && !ValidateRoi(*roi, frame, error)) {
+    if (crop != nullptr && !ValidateCrop(*crop, frame, error)) {
         return ErrorCode::FAILURE;
     }
     if (batchOutputs.size() != 1u || !batchOutputs[0].IsValid() || batchOutputs[0].dtype != DataType::kFloat32) {
@@ -355,14 +355,14 @@ ErrorCode ResizeNormPreprocessor::ProcessSampleAsync(const GpuFrame& frame,
 
     const bool implicitBgr = (frame.format == PixelFormat::kBGR8 || frame.format == PixelFormat::kBGRA8);
     const bool swapChannels = (m_config.swapRB != implicitBgr);
-    outTransform = MakeTransform(frame, roi, m_config.targetWidth, m_config.targetHeight);
+    outTransform = MakeTransform(frame, crop, m_config.targetWidth, m_config.targetHeight);
 
 #if NF_GPU_HAS_CUDA
     if (frame.buffer->Type() == MemoryType::kDevice && batchOutputs[0].buffer->Type() == MemoryType::kDevice) {
         const float invStd[3] = {1.0f / m_config.std[0], 1.0f / m_config.std[1], 1.0f / m_config.std[2]};
         float* dstSample = static_cast<float*>(batchOutputs[0].buffer->Data()) + sampleIndex * floatsPerSample;
         cudaError_t err = cudaSuccess;
-        if (roi == nullptr) {
+        if (crop == nullptr) {
             err = cuda::LaunchPreprocess(static_cast<const std::uint8_t*>(frame.buffer->Data()),
                                          frame.width,
                                          frame.height,
@@ -377,23 +377,23 @@ ErrorCode ResizeNormPreprocessor::ProcessSampleAsync(const GpuFrame& frame,
                                          invStd,
                                          static_cast<cudaStream_t>(stream.NativeHandle()));
         } else {
-            err = cuda::LaunchPreprocessRoi(static_cast<const std::uint8_t*>(frame.buffer->Data()),
-                                            frame.width,
-                                            frame.height,
-                                            geometry.rowStride,
-                                            geometry.channels,
-                                            swapChannels,
-                                            dstSample,
-                                            m_config.targetWidth,
-                                            m_config.targetHeight,
-                                            roi->x,
-                                            roi->y,
-                                            roi->width,
-                                            roi->height,
-                                            m_config.scale,
-                                            m_config.mean.data(),
-                                            invStd,
-                                            static_cast<cudaStream_t>(stream.NativeHandle()));
+            err = cuda::LaunchPreprocessCrop(static_cast<const std::uint8_t*>(frame.buffer->Data()),
+                                             frame.width,
+                                             frame.height,
+                                             geometry.rowStride,
+                                             geometry.channels,
+                                             swapChannels,
+                                             dstSample,
+                                             m_config.targetWidth,
+                                             m_config.targetHeight,
+                                             crop->x,
+                                             crop->y,
+                                             crop->width,
+                                             crop->height,
+                                             m_config.scale,
+                                             m_config.mean.data(),
+                                             invStd,
+                                             static_cast<cudaStream_t>(stream.NativeHandle()));
         }
         if (err != cudaSuccess) {
             if (error != nullptr) {
@@ -415,12 +415,12 @@ ErrorCode ResizeNormPreprocessor::ProcessSampleAsync(const GpuFrame& frame,
         return ErrorCode::FAILURE;
     }
     std::vector<float> hostDst(floatsPerSample, 0.0f);
-    const int roiX = roi != nullptr ? roi->x : 0;
-    const int roiY = roi != nullptr ? roi->y : 0;
-    const int roiW = roi != nullptr ? roi->width : frame.width;
-    const int roiH = roi != nullptr ? roi->height : frame.height;
+    const int cropX = crop != nullptr ? crop->x : 0;
+    const int cropY = crop != nullptr ? crop->y : 0;
+    const int cropW = crop != nullptr ? crop->width : frame.width;
+    const int cropH = crop != nullptr ? crop->height : frame.height;
     ConvertFrameHost(
-        geometry, m_config, roiX, roiY, roiW, roiH, hostSrc.data(), hostDst.data(), planeSize, swapChannels);
+        geometry, m_config, cropX, cropY, cropW, cropH, hostSrc.data(), hostDst.data(), planeSize, swapChannels);
 
     float* dstSample = static_cast<float*>(batchOutputs[0].buffer->Data()) + sampleIndex * floatsPerSample;
 #if NF_GPU_HAS_CUDA
@@ -446,8 +446,8 @@ ErrorCode ResizeNormPreprocessor::ProcessSampleAsync(const GpuFrame& frame,
 PreprocessBatchOutput ResizeNormPreprocessor::ProcessBatchAsync(const PreprocessInput& input,
                                                                 GpuMemoryPool& outputPool,
                                                                 GpuStream& stream) const {
-    if (input.useRois) {
-        if (input.rois.empty()) {
+    if (input.useCrops) {
+        if (input.crops.empty()) {
             return PreprocessBatchOutput();
         }
     } else {
@@ -460,24 +460,24 @@ PreprocessBatchOutput ResizeNormPreprocessor::ProcessBatchAsync(const Preprocess
         throw std::runtime_error("ResizeNormPreprocessor: ProcessBatchAsync requires a valid GpuStream");
     }
 
-    // Validate all referenced frames and ROIs before touching pool or stream.
+    // Validate all referenced frames and crops before touching pool or stream.
     std::vector<SourceGeometry> geometries(input.frames.size());
     std::vector<bool> referenced(input.frames.size(), false);
     std::string validationError;
-    if (input.useRois) {
-        for (std::size_t r = 0; r < input.rois.size(); ++r) {
-            const RoiRect& roi = input.rois[r];
-            if (roi.frameIndex >= input.frames.size()) {
-                throw std::runtime_error("ResizeNormPreprocessor: ROI frameIndex out of range");
+    if (input.useCrops) {
+        for (std::size_t r = 0; r < input.crops.size(); ++r) {
+            const CropRect& crop = input.crops[r];
+            if (crop.frameIndex >= input.frames.size()) {
+                throw std::runtime_error("ResizeNormPreprocessor: crop frameIndex out of range");
             }
-            const GpuFrame& frame = input.frames[roi.frameIndex];
-            if (!referenced[roi.frameIndex]) {
-                if (!ValidateFrameGeometry(frame, &geometries[roi.frameIndex], &validationError)) {
+            const GpuFrame& frame = input.frames[crop.frameIndex];
+            if (!referenced[crop.frameIndex]) {
+                if (!ValidateFrameGeometry(frame, &geometries[crop.frameIndex], &validationError)) {
                     throw std::runtime_error(validationError);
                 }
-                referenced[roi.frameIndex] = true;
+                referenced[crop.frameIndex] = true;
             }
-            if (!ValidateRoi(roi, frame, &validationError)) {
+            if (!ValidateCrop(crop, frame, &validationError)) {
                 throw std::runtime_error(validationError);
             }
         }
@@ -508,7 +508,7 @@ PreprocessBatchOutput ResizeNormPreprocessor::ProcessBatchAsync(const Preprocess
 
     // Single-batch Host/CPU-only fallback: copy each unique referenced frame once,
     // synchronize once, convert all samples into a packed host buffer, and upload once.
-    const std::size_t sampleCount = input.useRois ? input.rois.size() : input.frames.size();
+    const std::size_t sampleCount = input.useCrops ? input.crops.size() : input.frames.size();
     const std::size_t planeSize = CheckedMultiply(static_cast<std::size_t>(m_config.targetWidth),
                                                   static_cast<std::size_t>(m_config.targetHeight),
                                                   "output plane");
@@ -577,34 +577,34 @@ PreprocessBatchOutput ResizeNormPreprocessor::ProcessBatchAsync(const Preprocess
     output.transforms.reserve(sampleCount);
 
     for (std::size_t s = 0; s < sampleCount; ++s) {
-        const RoiRect* roiPtr = input.useRois ? &input.rois[s] : nullptr;
-        const std::size_t frameIdx = input.useRois ? roiPtr->frameIndex : s;
+        const CropRect* cropPtr = input.useCrops ? &input.crops[s] : nullptr;
+        const std::size_t frameIdx = input.useCrops ? cropPtr->frameIndex : s;
         const GpuFrame& frame = input.frames[frameIdx];
         const SourceGeometry& geometry = geometries[frameIdx];
         const bool implicitBgr = (frame.format == PixelFormat::kBGR8 || frame.format == PixelFormat::kBGRA8);
         const bool swapChannels = (m_config.swapRB != implicitBgr);
-        const int roiX = roiPtr != nullptr ? roiPtr->x : 0;
-        const int roiY = roiPtr != nullptr ? roiPtr->y : 0;
-        const int roiW = roiPtr != nullptr ? roiPtr->width : frame.width;
-        const int roiH = roiPtr != nullptr ? roiPtr->height : frame.height;
+        const int cropX = cropPtr != nullptr ? cropPtr->x : 0;
+        const int cropY = cropPtr != nullptr ? cropPtr->y : 0;
+        const int cropW = cropPtr != nullptr ? cropPtr->width : frame.width;
+        const int cropH = cropPtr != nullptr ? cropPtr->height : frame.height;
         ConvertFrameHost(geometry,
                          m_config,
-                         roiX,
-                         roiY,
-                         roiW,
-                         roiH,
+                         cropX,
+                         cropY,
+                         cropW,
+                         cropH,
                          hostSrcs[frameIdx].data(),
                          hostDst.data() + s * floatsPerSample,
                          planeSize,
                          swapChannels);
-        output.transforms.push_back(MakeTransform(frame, roiPtr, m_config.targetWidth, m_config.targetHeight));
+        output.transforms.push_back(MakeTransform(frame, cropPtr, m_config.targetWidth, m_config.targetHeight));
     }
 
     if (!outBuf->CopyFromHost(hostDst.data(), outBytes, &stream) || !stream.Synchronize()) {
         throw std::runtime_error("ResizeNormPreprocessor: failed to upload packed batch output tensor");
     }
 
-    const GpuFrame& firstFrame = input.useRois ? input.frames[input.rois.front().frameIndex] : input.frames.front();
+    const GpuFrame& firstFrame = input.useCrops ? input.frames[input.crops.front().frameIndex] : input.frames.front();
     const FrameStamp firstStamp = firstFrame.EffectiveStamp();
     GpuTensor tensor;
     tensor.name = m_config.outputName;

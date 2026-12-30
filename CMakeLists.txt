@@ -147,7 +147,7 @@ set(NF_GPU_SOURCES
   src/pipeline/infer/InferRunner.cpp
   src/pipeline/infer/ModelRuntime.cpp
   src/pipeline/infer/ReloadCoordinator.cpp
-  src/pipeline/infer/RoiBatchAggregator.cpp
+  src/pipeline/infer/CropBatchAggregator.cpp
   src/pipeline/sink/GpuStructuredOutputModule.cpp
   src/pipeline/sink/GpuTilingOsdModule.cpp
   src/pipeline/source/MultiStreamSourceConfig.cpp

@@ -49,8 +49,8 @@ Config MakeResizeNormConfig(int width, int height, bool swapRB = false) {
     return cfg;
 }
 
-RoiRect MakeRoi(std::size_t frameIndex, int x, int y, int width, int height) {
-    RoiRect roi;
+CropRect MakeCrop(std::size_t frameIndex, int x, int y, int width, int height) {
+    CropRect roi;
     roi.frameIndex = frameIndex;
     roi.x = x;
     roi.y = y;
@@ -182,7 +182,7 @@ void ExpectPoolStatsEqual(const GpuMemoryPoolStats& expected, const GpuMemoryPoo
     EXPECT_EQ(expected.peakInUseBytes, actual.peakInUseBytes);
 }
 
-/// Custom plugin testing multi-input non-FP32 DescribeSampleOutput and ProcessSampleAsync(const RoiRect*).
+/// Custom plugin testing multi-input non-FP32 DescribeSampleOutput and ProcessSampleAsync(const CropRect*).
 class MultiInputCustomPreprocessor : public IPreprocessor {
 public:
     std::string Name() const override { return "custom_multi_input"; }
@@ -208,7 +208,7 @@ protected:
     }
 
     ErrorCode ProcessSampleAsync(const GpuFrame& frame,
-                                 const RoiRect* roi,
+                                 const CropRect* roi,
                                  std::size_t sampleIndex,
                                  std::vector<GpuTensor>& batchOutputs,
                                  CoordTransform& outTransform,
@@ -394,7 +394,7 @@ TEST(GpuPreprocessorConfigTest, ResizeNormValidatesConfigAndWidensNumericsWithou
     }
 }
 
-TEST_F(GpuPreprocessorTest, CustomPluginMultiInputNonFp32FullFrameAndRoi) {
+TEST_F(GpuPreprocessorTest, CustomPluginMultiInputNonFp32FullFrameAndCrop) {
     MultiInputCustomPreprocessor custom;
     std::vector<std::uint8_t> pixels0;
     std::vector<std::uint8_t> pixels1;
@@ -405,11 +405,11 @@ TEST_F(GpuPreprocessorTest, CustomPluginMultiInputNonFp32FullFrameAndRoi) {
     frame0.readyEvent.reset();  // explicit nullptr readyEvent must be skipped silently
     frame1.readyEvent.reset();
 
-    // Full-frame mode (useRois == false)
+    // Full-frame mode (useCrops == false)
     PreprocessInput fullInput;
     fullInput.frames.push_back(frame0);
     fullInput.frames.push_back(frame1);
-    fullInput.useRois = false;
+    fullInput.useCrops = false;
 
     const PreprocessBatchOutput fullOut = custom.ProcessBatchAsync(fullInput, *m_pool, *m_stream);
     ASSERT_EQ(2u, fullOut.tensors.size());
@@ -434,12 +434,12 @@ TEST_F(GpuPreprocessorTest, CustomPluginMultiInputNonFp32FullFrameAndRoi) {
     EXPECT_EQ(-1, i32Host[0]);
     EXPECT_EQ(1, i32Host[5]);
 
-    // ROI mode (useRois == true)
+    // ROI mode (useCrops == true)
     PreprocessInput roiInput;
     roiInput.frames = fullInput.frames;
-    roiInput.useRois = true;
-    roiInput.rois.push_back(MakeRoi(1, 3, 2, 4, 4));
-    roiInput.rois.push_back(MakeRoi(0, 1, 1, 2, 2));
+    roiInput.useCrops = true;
+    roiInput.crops.push_back(MakeCrop(1, 3, 2, 4, 4));
+    roiInput.crops.push_back(MakeCrop(0, 1, 1, 2, 2));
 
     const PreprocessBatchOutput roiOut = custom.ProcessBatchAsync(roiInput, *m_pool, *m_stream);
     ASSERT_EQ(2u, roiOut.tensors.size());
@@ -457,7 +457,7 @@ TEST_F(GpuPreprocessorTest, CustomPluginMultiInputNonFp32FullFrameAndRoi) {
     EXPECT_FLOAT_EQ(2.0f, roiOut.transforms[0].offsetY);
 }
 
-TEST_F(GpuPreprocessorTest, ZeroRoiAndEmptyFullFrameReturnEmptyWithoutTouchingPoolOrEvents) {
+TEST_F(GpuPreprocessorTest, ZeroCropAndEmptyFullFrameReturnEmptyWithoutTouchingPoolOrEvents) {
     ResizeNormPreprocessor pre;
     ASSERT_EQ(ErrorCode::SUCCESS, pre.Configure(MakeResizeNormConfig(4, 3)));
 
@@ -471,25 +471,25 @@ TEST_F(GpuPreprocessorTest, ZeroRoiAndEmptyFullFrameReturnEmptyWithoutTouchingPo
 
     const GpuMemoryPoolStats before = m_pool->GetStats();
 
-    // 1. useRois == true && rois.empty() must NOT touch pool, stream, or frame events.
+    // 1. useCrops == true && rois.empty() must NOT touch pool, stream, or frame events.
     PreprocessInput zeroRoi;
     zeroRoi.frames.push_back(frame);
-    zeroRoi.useRois = true;
+    zeroRoi.useCrops = true;
     const PreprocessBatchOutput zeroRoiOut = pre.ProcessBatchAsync(zeroRoi, *m_pool, *m_stream);
     EXPECT_TRUE(zeroRoiOut.tensors.empty());
     EXPECT_TRUE(zeroRoiOut.transforms.empty());
     ExpectPoolStatsEqual(before, m_pool->GetStats());
 
-    // 2. useRois == false && frames.empty() must NOT touch pool or stream.
+    // 2. useCrops == false && frames.empty() must NOT touch pool or stream.
     PreprocessInput emptyFull;
-    emptyFull.useRois = false;
+    emptyFull.useCrops = false;
     const PreprocessBatchOutput emptyFullOut = pre.ProcessBatchAsync(emptyFull, *m_pool, *m_stream);
     EXPECT_TRUE(emptyFullOut.tensors.empty());
     EXPECT_TRUE(emptyFullOut.transforms.empty());
     ExpectPoolStatsEqual(before, m_pool->GetStats());
 
     // Confirm the errored event actually fails when a real ROI is submitted.
-    zeroRoi.rois.push_back(MakeRoi(0, 0, 0, 2, 2));
+    zeroRoi.crops.push_back(MakeCrop(0, 0, 0, 2, 2));
     EXPECT_THROW(pre.ProcessBatchAsync(zeroRoi, *m_pool, *m_stream), std::runtime_error);
 }
 
@@ -515,7 +515,7 @@ TEST_F(GpuPreprocessorTest, NullAndDuplicateReadyEventsHandledCleanly) {
     input.frames.push_back(frame0);
     input.frames.push_back(frame1);
     input.frames.push_back(frame2);
-    input.useRois = false;
+    input.useCrops = false;
 
     const PreprocessBatchOutput output = pre.ProcessBatchAsync(input, *m_pool, *m_stream);
     ASSERT_EQ(1u, output.tensors.size());
@@ -523,7 +523,7 @@ TEST_F(GpuPreprocessorTest, NullAndDuplicateReadyEventsHandledCleanly) {
     ASSERT_EQ(3u, output.transforms.size());
 }
 
-TEST_F(GpuPreprocessorTest, InvalidRoisAndFramesRejectedBeforePoolAllocation) {
+TEST_F(GpuPreprocessorTest, InvalidCropsAndFramesRejectedBeforePoolAllocation) {
     ResizeNormPreprocessor pre;
     ASSERT_EQ(ErrorCode::SUCCESS, pre.Configure(MakeResizeNormConfig(4, 3)));
 
@@ -531,19 +531,19 @@ TEST_F(GpuPreprocessorTest, InvalidRoisAndFramesRejectedBeforePoolAllocation) {
     FillPattern(10, 8, 30, PixelFormat::kRGB8, &pixels);
     GpuFrame frame = MakeFrame(10, 8, 30, PixelFormat::kRGB8, MemoryType::kPinnedHost, pixels, 1, 1);
 
-    std::vector<RoiRect> badRois;
-    badRois.push_back(MakeRoi(1, 0, 0, 1, 1));
-    badRois.push_back(MakeRoi(0, -1, 0, 1, 1));
-    badRois.push_back(MakeRoi(0, 0, 0, 0, 1));
-    badRois.push_back(MakeRoi(0, 9, 0, 2, 1));
-    badRois.push_back(MakeRoi(0, 0, 7, 1, 2));
-    badRois.push_back(MakeRoi(0, std::numeric_limits<int>::max(), 0, 1, 1));
+    std::vector<CropRect> badRois;
+    badRois.push_back(MakeCrop(1, 0, 0, 1, 1));
+    badRois.push_back(MakeCrop(0, -1, 0, 1, 1));
+    badRois.push_back(MakeCrop(0, 0, 0, 0, 1));
+    badRois.push_back(MakeCrop(0, 9, 0, 2, 1));
+    badRois.push_back(MakeCrop(0, 0, 7, 1, 2));
+    badRois.push_back(MakeCrop(0, std::numeric_limits<int>::max(), 0, 1, 1));
 
     for (std::size_t i = 0; i < badRois.size(); ++i) {
         PreprocessInput input;
         input.frames.push_back(frame);
-        input.useRois = true;
-        input.rois.push_back(badRois[i]);
+        input.useCrops = true;
+        input.crops.push_back(badRois[i]);
         const GpuMemoryPoolStats before = m_pool->GetStats();
         EXPECT_THROW(pre.ProcessBatchAsync(input, *m_pool, *m_stream), std::runtime_error) << "bad ROI " << i;
         ExpectPoolStatsEqual(before, m_pool->GetStats());
@@ -553,13 +553,13 @@ TEST_F(GpuPreprocessorTest, InvalidRoisAndFramesRejectedBeforePoolAllocation) {
     badFormat.format = PixelFormat::kNV12;
     PreprocessInput badFormatInput;
     badFormatInput.frames.push_back(badFormat);
-    badFormatInput.useRois = false;
+    badFormatInput.useCrops = false;
     const GpuMemoryPoolStats beforeFormat = m_pool->GetStats();
     EXPECT_THROW(pre.ProcessBatchAsync(badFormatInput, *m_pool, *m_stream), std::runtime_error);
     ExpectPoolStatsEqual(beforeFormat, m_pool->GetStats());
 }
 
-TEST_F(GpuPreprocessorTest, HostFallbackNumericalParityAllFormatsAndRois) {
+TEST_F(GpuPreprocessorTest, HostFallbackNumericalParityAllFormatsAndCrops) {
     ResizeNormPreprocessor pre;
     ASSERT_EQ(ErrorCode::SUCCESS, pre.Configure(MakeResizeNormConfig(4, 3, true)));
     const ResizeNormConfig& cfg = pre.GetConfig();
@@ -571,7 +571,7 @@ TEST_F(GpuPreprocessorTest, HostFallbackNumericalParityAllFormatsAndRois) {
 
     std::vector<std::vector<std::uint8_t>> hostPixels(4);
     PreprocessInput fullInput;
-    fullInput.useRois = false;
+    fullInput.useCrops = false;
     for (int i = 0; i < 4; ++i) {
         FillPattern(widths[i], heights[i], pitches[i], formats[i], &hostPixels[i]);
         fullInput.frames.push_back(
@@ -608,10 +608,10 @@ TEST_F(GpuPreprocessorTest, HostFallbackNumericalParityAllFormatsAndRois) {
     // ROI batch over the same host-resident frames.
     PreprocessInput roiInput;
     roiInput.frames = fullInput.frames;
-    roiInput.useRois = true;
-    roiInput.rois.push_back(MakeRoi(0, 1, 2, 5, 3));
-    roiInput.rois.push_back(MakeRoi(2, 2, 1, 6, 4));
-    roiInput.rois.push_back(MakeRoi(0, 6, 4, 2, 2));
+    roiInput.useCrops = true;
+    roiInput.crops.push_back(MakeCrop(0, 1, 2, 5, 3));
+    roiInput.crops.push_back(MakeCrop(2, 2, 1, 6, 4));
+    roiInput.crops.push_back(MakeCrop(0, 6, 4, 2, 2));
 
     const PreprocessBatchOutput roiOut = pre.ProcessBatchAsync(roiInput, *m_pool, *m_stream);
     ASSERT_EQ(1u, roiOut.tensors.size());
@@ -623,8 +623,8 @@ TEST_F(GpuPreprocessorTest, HostFallbackNumericalParityAllFormatsAndRois) {
     EXPECT_FLOAT_EQ(2.0f, roiOut.transforms[0].offsetY);
 
     const std::vector<float> roiVals = ReadFloatTensor(roiOut.tensors[0]);
-    for (std::size_t r = 0; r < roiInput.rois.size(); ++r) {
-        const RoiRect& roi = roiInput.rois[r];
+    for (std::size_t r = 0; r < roiInput.crops.size(); ++r) {
+        const CropRect& roi = roiInput.crops[r];
         const std::size_t f = roi.frameIndex;
         for (int dy = 0; dy < cfg.targetHeight; ++dy) {
             for (int dx = 0; dx < cfg.targetWidth; ++dx) {
@@ -639,7 +639,7 @@ TEST_F(GpuPreprocessorTest, HostFallbackNumericalParityAllFormatsAndRois) {
     }
 }
 
-TEST_F(GpuPreprocessorTest, CudaDevicePathNumericalParityFullFrameAndRoi) {
+TEST_F(GpuPreprocessorTest, CudaDevicePathNumericalParityFullFrameAndCrop) {
 #if !NF_GPU_HAS_CUDA
     GTEST_SKIP() << "CUDA device preprocess test requires NF_GPU_HAS_CUDA=1";
 #else
@@ -658,7 +658,7 @@ TEST_F(GpuPreprocessorTest, CudaDevicePathNumericalParityFullFrameAndRoi) {
     PreprocessInput fullInput;
     fullInput.frames.push_back(frame0);
     fullInput.frames.push_back(frame1);
-    fullInput.useRois = false;
+    fullInput.useCrops = false;
     const PreprocessBatchOutput fullOut = pre.ProcessBatchAsync(fullInput, *m_pool, *m_stream);
     ASSERT_EQ(1u, fullOut.tensors.size());
     EXPECT_EQ((std::vector<std::int64_t>{2, 3, 4, 5}), fullOut.tensors[0].shape);
@@ -666,10 +666,10 @@ TEST_F(GpuPreprocessorTest, CudaDevicePathNumericalParityFullFrameAndRoi) {
     // ROI CUDA path
     PreprocessInput roiInput;
     roiInput.frames = fullInput.frames;
-    roiInput.useRois = true;
-    roiInput.rois.push_back(MakeRoi(0, 2, 1, 5, 3));
-    roiInput.rois.push_back(MakeRoi(1, 0, 3, 4, 2));
-    roiInput.rois.push_back(MakeRoi(0, 6, 5, 3, 2));
+    roiInput.useCrops = true;
+    roiInput.crops.push_back(MakeCrop(0, 2, 1, 5, 3));
+    roiInput.crops.push_back(MakeCrop(1, 0, 3, 4, 2));
+    roiInput.crops.push_back(MakeCrop(0, 6, 5, 3, 2));
     const PreprocessBatchOutput roiOut = pre.ProcessBatchAsync(roiInput, *m_pool, *m_stream);
     ASSERT_EQ(1u, roiOut.tensors.size());
     EXPECT_EQ((std::vector<std::int64_t>{3, 3, 4, 5}), roiOut.tensors[0].shape);
@@ -695,8 +695,8 @@ TEST_F(GpuPreprocessorTest, CudaDevicePathNumericalParityFullFrameAndRoi) {
     }
 
     const std::vector<float> roiVals = ReadFloatTensor(roiOut.tensors[0]);
-    for (std::size_t r = 0; r < roiInput.rois.size(); ++r) {
-        const RoiRect& roi = roiInput.rois[r];
+    for (std::size_t r = 0; r < roiInput.crops.size(); ++r) {
+        const CropRect& roi = roiInput.crops[r];
         const std::size_t f = roi.frameIndex;
         for (int dy = 0; dy < cfg.targetHeight; ++dy) {
             for (int dx = 0; dx < cfg.targetWidth; ++dx) {
@@ -727,7 +727,7 @@ protected:
     }
 
     ErrorCode ProcessSampleAsync(const GpuFrame& /*frame*/,
-                                 const RoiRect* /*roi*/,
+                                 const CropRect* /*roi*/,
                                  std::size_t sampleIndex,
                                  std::vector<GpuTensor>& batchOutputs,
                                  CoordTransform& outTransform,
@@ -762,7 +762,7 @@ TEST_F(GpuPreprocessorTest, MidBatchSampleFailureSynchronizesAndReleasesPoolBuff
     PreprocessInput input;
     input.frames.push_back(frame0);
     input.frames.push_back(frame1);
-    input.useRois = false;
+    input.useCrops = false;
 
     EXPECT_THROW(failing.ProcessBatchAsync(input, *m_pool, *m_stream), std::runtime_error);
     const GpuMemoryPoolStats stats = m_pool->GetStats();
@@ -789,7 +789,7 @@ TEST_F(GpuPreprocessorTest, PreprocessConvertsBgr8ToNormalizedNchwRgb) {
     }
 
     PreprocessInput input;
-    input.useRois = false;
+    input.useCrops = false;
     input.frames.push_back(MakeFrame(2, 2, 6, PixelFormat::kBGR8, MemoryType::kDevice, bgr, 1u, 0u));
 
     const PreprocessBatchOutput out = pre.ProcessBatchAsync(input, *m_pool, *m_stream);
@@ -829,7 +829,7 @@ TEST_F(GpuPreprocessorTest, PreprocessRetainsInputIndependentlyWithoutFrameCache
         inputRawPtr = frame.buffer->Data();
 
         PreprocessInput input;
-        input.useRois = false;
+        input.useCrops = false;
         input.frames.push_back(frame);
         const PreprocessBatchOutput out = pre.ProcessBatchAsync(input, *m_pool, *m_stream);
         ASSERT_EQ(1u, out.tensors.size());
